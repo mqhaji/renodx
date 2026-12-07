@@ -7,7 +7,10 @@
 // FOG_BIN_SLICES deep. One thread per bin keeps the lights whose reach
 // touches the bin (for a spot, whose cone does), and of those the
 // FOG_BIN_LIGHTS that light the bin most. Choosing by strength and not by
-// order keeps a crowded bin's choice the same from frame to frame.
+// order keeps a crowded bin's choice the same from frame to frame. In a full
+// bin the weakest kept light fades out over the last doubling above the
+// strongest one left out, so the two trade places as the camera moves without
+// the bin's block of cells changing at once.
 //
 // A group's 64 bins lie side by side at one depth or two, and most lights
 // reach only a few depths. So the group first goes through the lights once,
@@ -21,7 +24,11 @@
 
 #include "./fog_lights.hlsli"
 
-RWTexture2D<uint> bins : register(u0);
+RWTexture2D<uint2> bins : register(u0);
+
+// The strength (in the entry's units, 16 to a doubling) over which a kept
+// light fades in above the strongest light left out.
+static const uint FADE_STRENGTH = 16u;
 
 // The group's lights: position and reach, and index with the shadow tile in
 // an entry's place.
@@ -94,6 +101,8 @@ void FogBinBox(uint3 first, uint3 last, uint2 cells, out float3 lower, out float
   const float radius = 0.5 * length(upper - lower);
   uint kept_entries[FOG_BIN_LIGHTS];
   uint kept = 0u;
+  // The strongest entry left out; 0 while none is.
+  uint left_out = 0u;
   const uint listed_count = group_count;
   [loop] for (uint listed = 0u; listed < listed_count; ++listed) {
     const float4 sphere = group_spheres[listed];
@@ -101,7 +110,8 @@ void FogBinBox(uint3 first, uint3 last, uint2 cells, out float3 lower, out float
     const float distance_squared = dot(from_light, from_light);
     if (distance_squared >= (sphere.w + radius) * (sphere.w + radius)) continue;
     const uint light = group_lights[listed] & FOG_BIN_LIGHT_MASK;
-    if ((asuint(FogLightVector(light, FOG_LIGHT_KIND).x) & 1u) != 0u) {
+    const uint type = asuint(FogLightVector(light, FOG_LIGHT_KIND).x);
+    if ((type & 1u) != 0u) {
       // A spot: skip a bin wholly outside its cone. The cone's edge is where
       // its light starts, at the cosine in [7].x against the axis in [5].
       const float3 axis = FogLightVector(light, 5u).xyz;
@@ -112,11 +122,17 @@ void FogBinBox(uint3 first, uint3 last, uint2 cells, out float3 lower, out float
         if (along < -radius || cosine * sqrt(max(distance_squared - along * along, 0.0)) - along * sine > radius) continue;
       }
     }
-    // Its light at the bin's nearest point, as a strength to rank by: sixteen
-    // steps to a doubling, over a range far wider than lights span.
+    // Its light at the bin's nearest point, faded toward its reach as the
+    // cells fade it, as a strength to rank by: sixteen steps to a doubling,
+    // over a range far wider than lights span. With the fade, a light that
+    // starts to reach a full bin comes in with almost no strength, so what
+    // the bin keeps changes smoothly.
     const float nearest = max(sqrt(distance_squared) - radius, 0.1);
+    const float fade_base = nearest / sphere.w;
+    const float fade_power = fade_base * fade_base * fade_base * fade_base;
+    const float fade = saturate(1.0 - (type >= 3u ? fade_power * fade_power * fade_power * fade_power : fade_power));
     const float3 color = FogLightVector(light, 4u).xyz * FogLightVector(light, 8u).y;
-    const uint entry = (uint(clamp(log2(max(max(color.r, max(color.g, color.b)) / (nearest * nearest), 1.0e-20)) * 16.0 + 32768.0, 1.0, 65534.0)) << 16u)
+    const uint entry = (uint(clamp(log2(max(max(color.r, max(color.g, color.b)) * fade / (nearest * nearest), 1.0e-20)) * 16.0 + 32768.0, 1.0, 65534.0)) << 16u)
                        | group_lights[listed];
     if (kept < FOG_BIN_LIGHTS) {
       kept_entries[kept] = entry;
@@ -129,18 +145,25 @@ void FogBinBox(uint3 first, uint3 last, uint2 cells, out float3 lower, out float
           weakest = slot;
         }
       }
-      if (entry > kept_entries[weakest]) {
-        kept_entries[weakest] = entry;
-      }
+      left_out = max(left_out, min(entry, kept_entries[weakest]));
+      kept_entries[weakest] = max(entry, kept_entries[weakest]);
     }
   }
-  // The strength has done its work; the cells need the light's reach in its place.
+  // The strength has done its work; the cells need the light's reach in its
+  // place, and beside it how much of the light to take.
   const uint row = (bin.z * bin_count.y + bin.y) * bin_count.x + bin.x;
+  uint weakest_kept = 0u;
+  for (uint candidate = 1u; candidate < kept; ++candidate) {
+    if (kept_entries[candidate] < kept_entries[weakest_kept]) {
+      weakest_kept = candidate;
+    }
+  }
   for (uint slot = 0u; slot < kept; ++slot) {
     const uint light = kept_entries[slot] & FOG_BIN_LIGHT_MASK;
-    bins[uint2(slot, row)] = (f32tof16(FogLightReach(light, asuint(FogLightVector(light, FOG_LIGHT_KIND).x))) << 16u) | (kept_entries[slot] & 0xFFFFu);
+    const float share = left_out == 0u || slot != weakest_kept ? 1.0 : saturate(float((kept_entries[slot] >> 16u) - (left_out >> 16u)) / float(FADE_STRENGTH));
+    bins[uint2(slot, row)] = uint2((f32tof16(FogLightReach(light, asuint(FogLightVector(light, FOG_LIGHT_KIND).x))) << 16u) | (kept_entries[slot] & 0xFFFFu), asuint(share));
   }
   if (kept < FOG_BIN_LIGHTS) {
-    bins[uint2(kept, row)] = FOG_BIN_END;
+    bins[uint2(kept, row)] = uint2(FOG_BIN_END, 0u);
   }
 }

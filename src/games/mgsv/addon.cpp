@@ -437,6 +437,7 @@ void OnPresent(
       mgsv::lighting::indirect_lighting_enhanced.store(lighting_enabled, std::memory_order_release);
       // Leaving Enhanced fog releases the fog passes' images and the game's
       // images they kept, and clears the history.
+      mgsv::engine::render_targets::enlarge_fog_volume.store(fog_volumetric, std::memory_order_release);
       if (mgsv::atmosphere::fog::volumetric.exchange(fog_volumetric, std::memory_order_acq_rel) && !fog_volumetric) {
         mgsv::atmosphere::fog::Destroy();
       }
@@ -612,6 +613,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     mgsv::output::SyncOutputMode(&shader_injection, output_state);
+    // The engine creates the fog volume before the first Present.
+    mgsv::engine::render_targets::enlarge_fog_volume.store(shader_injection.fog_mode >= 0.5f, std::memory_order_release);
   }
 
   if (fdw_reason == DLL_PROCESS_ATTACH) {

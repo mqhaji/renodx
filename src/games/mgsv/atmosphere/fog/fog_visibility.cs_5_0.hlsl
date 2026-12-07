@@ -7,8 +7,17 @@
 // Each cell takes a few points spread through it, at places that change every
 // frame, and asks two things of each: the light's cascade shadow maps, as the
 // game shadows a surface there, and the terrain shadow image, which covers
-// the whole map. The result is one frame's estimate; the volume pass blends
+// the whole map. The result is one frame's estimate; the history pass blends
 // it over time.
+//
+// Beside it goes the cell's optical thickness on the game's curve, which the
+// local lights pass and the volume pass read. The game's fog is as thick on a
+// mountain top as in the valley below it. Here its density falls off with
+// height, as haze does: the game's density holds at the map's lowest ground
+// (sea level on a map without terrain) and thins by a fixed share per unit of
+// height above it. And where the game's fog is dense (its range under a few
+// thousand units) the density is varied by a drifting noise, around the
+// game's value as the mean; clear-weather haze stays even.
 
 #include "./fog_volume.hlsli"
 
@@ -22,10 +31,12 @@ Texture2D<float> shadow_map : register(t0);
 Texture2D<float4> cloud_shadow : register(t1);
 Texture2D<float4> world_shadow_mask : register(t5);
 Texture2D<float2> terrain_shadow : register(t6);
+Texture3D<float> noise : register(t11);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState less_linear_clamp : register(s1);
 SamplerState linear_wrap : register(s2);
-RWTexture2D<float> estimate : register(u0);
+// The visibility, and the cell's slab thickness for the later passes.
+RWTexture2D<float2> estimate : register(u0);
 
 static const uint TAPS = 4u;
 // A terrain shadow fades in over at least this many world units of height
@@ -37,17 +48,51 @@ static const float TERRAIN_EDGE = 8.0;
 // this much of the distance to the ground that casts the shadow.
 static const float LIGHT_WIDTH = 0.0093;
 
-// Three values in [0, 1) per cell (Jarzynski and Olano's pcg3d).
-float3 CellRandom(uint2 cell) {
-  uint3 v = uint3(cell, 0x9E3779B9u) * 1664525u + 1013904223u;
-  v.x += v.y * v.z;
-  v.y += v.z * v.x;
-  v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z;
-  v.y += v.z * v.x;
-  v.z += v.x * v.y;
-  return float3(v) * (1.0 / 4294967296.0);
+// Uneven fog. The fog's range (where the game's fog turns opaque) at which
+// the unevenness starts and at which it is full: clear and rainy days have
+// ranges over 6,000 units, fog under 800, a sandstorm under 100.
+static const float UNEVEN_FROM_RANGE = 5000.0;
+static const float UNEVEN_FULL_RANGE = 1000.0;
+// The noise is read at two sizes: banks (one texel of the noise per this
+// many units) and wisps. Each drifts along the wind at its own pace, the
+// wisps faster, so the pattern changes as it moves.
+static const float2 UNEVEN_TEXEL = float2(6.0, 1.5);
+static const float3 UNEVEN_WIND = float3(0.94, 0.05, 0.34);
+static const float2 UNEVEN_SPEED = float2(1.5, 2.5);
+
+// The thickness of a column's slab between two view depths, ray being the
+// column's view ray at a view depth of 1. The game's optical depth is a
+// scattering coefficient times a power of the distance past the start
+// distance; this is that power's part, which the coefficients multiply.
+float FogSlabThickness(float3 ray, float near_depth, float far_depth) {
+  const float ray_length = length(ray);
+  const float game_thickness = pow(max(far_depth * ray_length - fog_materials[0].z, 0.0), fog_materials[1].w)
+                               - pow(max(near_depth * ray_length - fog_materials[0].z, 0.0), fog_materials[1].w);
+  // Its thickness falls off with height above a reference: the eye's height,
+  // plus the ray's climb per unit of view depth. Over a slab whose height
+  // changes from a to b the mean of exp(-f h) is (exp(-f a) - exp(-f b)) /
+  // (f (b - a)). Below the reference the density stays the game's, which makes
+  // the mean approximate for the one slab that crosses it.
+  const float eye_height = fog_object.m_localParam[0].y - ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u ? terrain_object.m_localParam[2].y : 0.0);
+  const float climb = mul(float4(ray, 0.0), fog_scene.m_view).y;
+  const float low = fog_height_falloff * max(eye_height + climb * near_depth, 0.0);
+  const float high = fog_height_falloff * max(eye_height + climb * far_depth, 0.0);
+  float thickness = game_thickness * (abs(high - low) > 1.0e-3 ? (exp(-low) - exp(-high)) / (high - low) : exp(-0.5 * (low + high)));
+  // How uneven the fog is: none in clear weather, full in thick fog.
+  const float uneven = fog_unevenness * saturate(log2(UNEVEN_FROM_RANGE / exp2(1.0 / fog_scene.m_fogParam[1].x)) / log2(UNEVEN_FROM_RANGE / UNEVEN_FULL_RANGE));
+  if (uneven > 0.0) {
+    // The noise at the slab's middle, blurred to the slab's length so a long
+    // slab takes its mean. The noise's mean is a half, so at full unevenness
+    // the density runs from almost none to twice the game's with the game's
+    // value as its mean. The floor keeps a slab from emptying; it rarely acts.
+    const float3 drift = UNEVEN_WIND * fog_time;
+    const float3 middle = mul(float4(ray * (0.5 * (near_depth + far_depth)), 1.0), fog_scene.m_view).xyz;
+    const float2 blur = log2(max((far_depth - near_depth) * ray_length / UNEVEN_TEXEL, 1.0));
+    const float banks = noise.SampleLevel(linear_wrap, (middle - drift * UNEVEN_SPEED.x) / (UNEVEN_TEXEL.x * 64.0), blur.x);
+    const float wisps = noise.SampleLevel(linear_wrap, (middle - drift * UNEVEN_SPEED.y) / (UNEVEN_TEXEL.y * 64.0), blur.y);
+    thickness *= max(1.0 + uneven * (1.3 * (banks - 0.5) + 0.7 * (wisps - 0.5)), 0.05);
+  }
+  return thickness;
 }
 
 // The share of the sun's or moon's light reaching a view-space point, as the
@@ -97,6 +142,14 @@ float SunVisibility(float3 view_position) {
   estimate.GetDimensions(width, height);
   if (id.x >= width || id.y >= height) return;
 
+  const float2 cells = float2(width, height) / FOG_TILES;
+  const float2 tile = floor(float2(id.xy) / cells);
+  const float2 cell = float2(id.xy) - tile * cells;
+  const float slice = tile.y * FOG_TILES.x + tile.x;
+  const float far_depth = FogSliceDepth(slice);
+  const float near_depth = slice == 0.0 ? 0.0 : FogSliceDepth(slice - 1.0);
+  const float thickness = FogSlabThickness(FogViewPosition(FogClip((cell + 0.5) / cells), 1.0), near_depth, far_depth);
+
   // 1. Whose shadows these are. Around dawn and dusk the shadow maps belong
   // to one body (the moon, or a sun the engine holds well above the horizon)
   // while the fog is lit from another direction (the rising or setting sun).
@@ -109,25 +162,17 @@ float SunVisibility(float3 view_position) {
                               : 0.0;
   const float from_terrain = (fog_flags & FOG_FLAG_TERRAIN) != 0u ? fog_shadow_strength : 0.0;
   if (from_maps <= 0.0 && from_terrain <= 0.0) {
-    estimate[id.xy] = 1.0;
+    estimate[id.xy] = float2(1.0, thickness);
     return;
   }
-
-  const float2 cells = float2(width, height) / FOG_TILES;
-  const float2 tile = floor(float2(id.xy) / cells);
-  const float2 cell = float2(id.xy) - tile * cells;
-  const float slice = tile.y * FOG_TILES.x + tile.x;
-  const float far_depth = FogSliceDepth(slice);
-  const float near_depth = slice == 0.0 ? 0.0 : FogSliceDepth(slice - 1.0);
 
   uint terrain_width, terrain_height;
   terrain_shadow.GetDimensions(terrain_width, terrain_height);
   const float2 terrain_texels = float2(terrain_width, terrain_height);
   const float2 terrain_spacing = FogTerrainSpacing(terrain_texels);
 
-  // 2. The points move every frame along a low-discrepancy sequence (Roberts'
-  // R3), offset per cell.
-  const float3 offset = frac(CellRandom(id.xy) + float(fog_frame & 1023u) * float3(0.8191725134, 0.6710436067, 0.5497004779));
+  // 2. The points, which move every frame.
+  const float3 offset = CellPoints(id.xy);
   float lit = 0.0;
   for (uint tap = 0u; tap < TAPS; ++tap) {
     // A second sequence spreads the taps across the cell while the first
@@ -151,5 +196,5 @@ float SunVisibility(float3 view_position) {
     }
     lit += reached;
   }
-  estimate[id.xy] = lit / float(TAPS);
+  estimate[id.xy] = float2(lit / float(TAPS), thickness);
 }

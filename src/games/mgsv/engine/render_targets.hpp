@@ -78,6 +78,14 @@ inline constexpr uint8_t SCENE_IMAGE = 1u;
 inline constexpr uint8_t SCENE_COPY = 2u;
 inline constexpr uint8_t EXPOSURE_SOURCE = 3u;
 
+// The fog volume's cells per slice side to side with Fog on Enhanced; Vanilla
+// keeps the game's 16. The size is chosen when the engine creates the volume,
+// from enlarge_fog_volume, which the addon keeps equal to the Fog setting.
+inline constexpr uint32_t ENHANCED_FOG_CELLS = 240u;
+inline std::atomic<bool> enlarge_fog_volume = false;
+// The cells per slice side to side of the volume the engine created; 0 before it exists.
+inline std::atomic<uint32_t> fog_volume_cells = 0u;
+
 // The engine targets temporal reconstruction reads, in the order
 // ReadFrameImages returns them.
 enum class FrameTarget : uint8_t {
@@ -162,12 +170,12 @@ static FrameImages frame_images;
 // reads it addresses a tile by fractions, and the vertex shader that fills it
 // places cell centers by fractions too, so more cells per slice need no shader
 // change; atmosphere/fog/volume.hpp widens the fixed viewport of the draw
-// that fills it.
+// that fills it. Only Enhanced fog gets the larger size.
 inline constexpr uint64_t FOG_VOLUME_NAME = 0xD65871AB6B08ull;
 inline constexpr uint32_t FOG_VOLUME_NATIVE_WIDTH = 32u * 16u;
 inline constexpr uint32_t FOG_VOLUME_NATIVE_HEIGHT = 4u * 64u;
-inline constexpr uint32_t FOG_VOLUME_WIDTH = 32u * 160u;
-inline constexpr uint32_t FOG_VOLUME_HEIGHT = 4u * 90u;
+inline constexpr uint32_t FOG_VOLUME_WIDTH = 32u * ENHANCED_FOG_CELLS;
+inline constexpr uint32_t FOG_VOLUME_HEIGHT = 4u * (ENHANCED_FOG_CELLS * 9u / 16u);
 // Private data on the D3D texture of an image with a scene role; it lives and dies with the texture.
 inline constexpr GUID SCENE_ROLE_GUID = {
     .Data1 = 0x3E8C1D54u, .Data2 = 0x7A21u, .Data3 = 0x4F0Bu, .Data4 = {0x9C, 0x35, 0x6D, 0x1E, 0xB2, 0x40, 0x8A, 0x17}};
@@ -253,7 +261,8 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
   // A private image already asks for the float code; it still gets its tags below.
   const bool is_float = float_target != nullptr && (parameter->format_code == BGRA8_CODE || parameter->format_code == FLOAT_CODE);
   const bool is_fog_volume = (parameter->name & NAME_MASK) == FOG_VOLUME_NAME;
-  const bool enlarges_fog_volume = !is_float && is_fog_volume && parameter->width == FOG_VOLUME_NATIVE_WIDTH && parameter->height == FOG_VOLUME_NATIVE_HEIGHT;
+  const bool native_fog_volume = is_fog_volume && parameter->width == FOG_VOLUME_NATIVE_WIDTH && parameter->height == FOG_VOLUME_NATIVE_HEIGHT;
+  const bool enlarges_fog_volume = !is_float && native_fog_volume && enlarge_fog_volume.load(std::memory_order_acquire);
   if (is_float) {
     // Callers reuse one parameter for several targets, and the manager compares
     // its stored copy when a name is created twice. Only this call sees the
@@ -270,9 +279,14 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
   } else {
     hooks.initialize(target, parameter, texture_handle);
   }
+  if (is_fog_volume) {
+    fog_volume_cells.store((enlarges_fog_volume ? FOG_VOLUME_WIDTH : parameter->width) / 32u, std::memory_order_release);
+  }
   if (is_fog_volume && !logged_fog_volume.exchange(true, std::memory_order_acq_rel)) {
     if (enlarges_fog_volume) {
-      reshade::log::message(reshade::log::level::info, "MgsvTargets: fog volume created with 160 x 90 cells per slice.");
+      reshade::log::message(reshade::log::level::info, "MgsvTargets: fog volume created with 240 x 135 cells per slice.");
+    } else if (native_fog_volume) {
+      reshade::log::message(reshade::log::level::info, "MgsvTargets: Fog is Vanilla; the fog volume keeps the game's 16 x 64 cells per slice.");
     } else {
       reshade::log::message(reshade::log::level::warning, "MgsvTargets: the engine's fog volume is not the expected 512 x 256 image; it keeps its size.");
     }

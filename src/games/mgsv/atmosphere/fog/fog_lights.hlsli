@@ -27,10 +27,12 @@ static const uint FOG_BIN_CELLS = 8u;
 static const uint FOG_BIN_SLICES = 4u;
 static const uint FOG_BIN_LIGHTS = 12u;
 static const uint FOG_BIN_END = 0xFFFFFFFFu;
-// A bin entry: the light's index in its low 10 bits, then 5 bits of its kept
-// shadow map's tile plus one (zero without one), and in its high 16 bits the
-// light's reach (FogLightReach) as a 16-bit float. While the bins pass ranks
-// a bin's lights, those bits hold the light's strength there instead.
+// A bin entry, x: the light's index in its low 10 bits, then 5 bits of its
+// kept shadow map's tile plus one (zero without one), and in its high 16 bits
+// the light's reach (FogLightReach) as a 16-bit float. While the bins pass
+// ranks a bin's lights, those bits hold the light's strength there instead.
+// y: the share of the light the bin's cells take, as float bits; below 1 only
+// for the weakest light of a full bin.
 static const uint FOG_BIN_LIGHT_MASK = 0x3FFu;
 static const uint FOG_BIN_SHADOW_SHIFT = 10u;
 static const uint FOG_BIN_SHADOW_MASK = 0x1Fu;

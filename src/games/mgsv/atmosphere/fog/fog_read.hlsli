@@ -3,7 +3,7 @@
 #define SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_READ_HLSLI_
 
 // The game's shaders read the fog volume with one bilinear lookup in each of
-// two slices. A cell is 1/160 of the view wide, and a bilinear read shows the
+// two slices. A cell is 1/240 of the view wide, and a bilinear read shows the
 // grid as the fog moves across it: a lamp's glow changes shape from cell to
 // cell. The ports read the same place through a cubic B-spline over 4 x 4
 // cells instead, in four bilinear lookups, kept inside the slice's tile so no
@@ -12,6 +12,8 @@
 float4 FogVolumeSample(Texture2D<float4> volume, SamplerState linear_clamp, float2 uv) {
   float2 size;
   volume.GetDimensions(size.x, size.y);
+  // Fog on Vanilla at startup keeps the game's 16 cells a side, read as the game does.
+  if (size.x <= 512.0) return volume.SampleLevel(linear_clamp, uv, 0.0);
   // The volume is 32 x 4 tiles, one per slice. The lookups stay between the
   // centers of the tile's first and last texels.
   const float2 tiles = float2(32.0, 4.0);
