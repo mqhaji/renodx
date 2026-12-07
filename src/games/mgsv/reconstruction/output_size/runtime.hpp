@@ -256,7 +256,10 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
   if (const size_t slash = name.find_last_of("/\\"); slash != std::string_view::npos) {
     name.remove_prefix(slash + 1u);
   }
-  if (!name.starts_with("Draw2D") || !name.ends_with("_vs.hlsl")) return;
+  // Target markers (a marked enemy's outline seen through cover) are skinned
+  // meshes drawn over the finished image after FXAA, so they route as interface.
+  const bool target_marker = name == "tpp3dfw_TargetMaker_vs.hlsl";
+  if (!target_marker && (!name.starts_with("Draw2D") || !name.ends_with("_vs.hlsl"))) return;
   // These Draw2D programs prepare packed material data, not scene color or UI.
   // Their native textures can later be reused as scene-color storage.
   if (name == "Draw2D_BlendNormal_vs.hlsl" || name == "Draw2D_BlendNormal_ln_vs.hlsl"
@@ -264,7 +267,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
   auto* vertex = reinterpret_cast<ID3D11VertexShader*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
   // Plain Draw2D and Ui variants draw the native interface. Other Draw2D
   // variants include scene effects and still need a qualified scene route.
-  const uint32_t draw_2d = (name == "Draw2D_vs.hlsl" || name.starts_with("Draw2D_Ui") ? 2u : 1u);
+  const uint32_t draw_2d = (target_marker || name == "Draw2D_vs.hlsl" || name.starts_with("Draw2D_Ui") ? 2u : 1u);
   vertex->SetPrivateData(DRAW_2D_SHADER_GUID, sizeof(draw_2d), &draw_2d);
 }
 
