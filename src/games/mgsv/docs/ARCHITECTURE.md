@@ -66,7 +66,7 @@ Reconstruction runs where the engine starts a view's post-processing (`DgDx11::S
 - `ShaderInjectData` contains 51 floats: 204 CPU bytes and 208 bytes after GPU alignment at `b13`. Shader controls use its defines in `shared.h`. Effect-local copies carry scale, noise phase, and light type without modifying user settings.
 - Lighting reuses the native scatter pass's 64-byte geometry buffer at compute `b0`. Pixel `b0` has a different meaning. Reflection preparation copies the native 480-byte scene block. Preserve actual D3D11.1 buffer ranges when copying and restoring them.
 - FSR/DLSS share a 96-byte preparation layout. Post-processing copy helpers use their own 32-byte layout, not a second settings buffer.
-- Native albedo's sRGB view decodes color once. Diffuse/specular lighting and prepared outgoing diffuse are linear and pre-exposed. Later floating-point scene color may be encoded. Depth, normals, visibility, motion, material record codes, and masks are data, not color.
+- Native albedo's sRGB view decodes color once. Diffuse/specular lighting and prepared outgoing diffuse are linear and pre-exposed. Scene color from deferred composition on is sRGB-encoded, in the game's 8-bit target and in the mod's float copy alike; the render map lists the color domain of every pass. Depth, normals, visibility, motion, material record codes, and masks are data, not color.
 - Feature guides own image formats, missing-data markers, binding slots, and filtering rules. Do not infer those contracts from texture format alone or reuse an output as an unused fallback input.
 
 ## Submission and lifetime

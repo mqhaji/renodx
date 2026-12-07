@@ -44,7 +44,7 @@ Optional coarse depth sampling builds nearest reverse-Z reductions. A GI lookup 
 
 ## Color and missing inputs
 
-Native albedo's sRGB view decodes base color once. Native diffuse/specular lighting is already linear and pre-exposed. The source, trace, and final light arithmetic all use linear light. Depth, normal, visibility, and material record data receive no gamma conversion. Later scene textures may contain encoded color despite their floating-point format.
+Native albedo's sRGB view decodes base color once. Native diffuse/specular lighting is already linear and pre-exposed. The source, trace, and final light arithmetic all use linear light. Depth, normal, visibility, and material record data receive no gamma conversion. Scene color from deferred composition on is sRGB-encoded despite its floating-point format; the render map lists the color domain of every pass.
 
 In a view that uses Enhanced indirect lighting, the six supported deferred compositions skip native diffuse AO; custom AO was applied to reconstructed ambient earlier. They take that path only when Global Illumination is Enhanced and the host bound the environment capture for the draw, so a view without the custom passes keeps the native composition, including native AO. Missing ambient reconstruction skips AO while allowing valid GI. Vanilla restores native composition. Native AO producers still run in both modes: their result scales the environment light that unresolved reflection rays fall back to.
 
