@@ -16,7 +16,12 @@
 
 namespace mgsv::shadows {
 
-inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection) {
+// Controls only the CPU reads.
+struct State {
+  float sun_moon_movement = 1.f;
+};
+
+inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection, State* settings_state) {
   if (std::ranges::any_of(*registry, [](auto* setting) {
         return setting->key == "DirectLightingShadowsMode";
       })) return;
@@ -40,6 +45,17 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .on_change_value = [](float, float value) {
                 reshade::log::message(reshade::log::level::info, value >= 0.5f ? "Shadows = Enhanced" : "Shadows = Vanilla");
               },
+          },
+          new renodx::utils::settings::Setting{
+              .key = "DirectLightingSunMoonMovement",
+              .binding = &settings_state->sun_moon_movement,
+              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+              .default_value = 1.f,
+              .label = "Sun / Moon Movement",
+              .section = "Direct Lighting",
+              .tooltip = "Weathers can move the sun and moon in steps, so their shadows hop. Continuous lets them follow the game's clock in small, frequent updates, so shadows glide instead.",
+              .labels = {"Stepped", "Continuous"},
+              .is_visible = is_shadows_enhanced,
           },
           new renodx::utils::settings::Setting{
               .key = "DirectLightingShadowSoftness",

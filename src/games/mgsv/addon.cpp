@@ -49,6 +49,7 @@
 #include "engine/motion_vectors.hpp"
 #include "engine/post_filter.hpp"
 #include "engine/render_targets.hpp"
+#include "engine/sun_steps.hpp"
 #include "engine/views.hpp"
 #include "lighting/environment_specular.hpp"
 #include "lighting/indirect/ambient_diffuse.hpp"
@@ -88,6 +89,7 @@ namespace {
 ShaderInjectData shader_injection = {};
 mgsv::output::State output_state;
 mgsv::reconstruction::settings::State reconstruction_settings;
+mgsv::shadows::State shadow_settings;
 renodx::utils::settings::Settings settings;
 renodx::mods::shader::CustomShaders custom_shaders = mgsv::game::CreateShaders(&shader_injection);
 
@@ -396,6 +398,7 @@ void OnPresent(
     const reshade::api::rect* dirty_rects) {
   bool lighting_enabled = false;
   bool fog_volumetric = false;
+  bool sun_continuous = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
   uint32_t shadow_noise_frame = 0u;
@@ -405,6 +408,7 @@ void OnPresent(
     // host side of CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING in shared.h.
     lighting_enabled = shader_injection.indirect_lighting_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
+    sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     fog_controls = {
         .shadow_strength = shader_injection.fog_shadow_strength,
         .terrain_shadows = shader_injection.fog_terrain_shadows >= 0.5f,
@@ -445,6 +449,9 @@ void OnPresent(
       {
         const std::unique_lock fog_lock(mgsv::atmosphere::fog::state.mutex);
         mgsv::atmosphere::fog::state.controls = fog_controls;
+      }
+      if (!mgsv::engine::sun_steps::continuous.exchange(sun_continuous, std::memory_order_relaxed) && sun_continuous) {
+        mgsv::engine::sun_steps::Install();
       }
       mgsv::engine::motion_vectors::wanted.store(lighting_enabled || mgsv::reconstruction::state::IsEnabled(), std::memory_order_release);
       shadow_noise_frame = mgsv::lighting::noise_frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -510,7 +517,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       // controls among them in Effects; each other feature appends its section.
       mgsv::settings::AppendSettings(&settings, &shader_injection, &output_state);
       mgsv::bloom::AppendSettings(&settings, &shader_injection);
-      mgsv::shadows::AppendSettings(&settings, &shader_injection);
+      mgsv::shadows::AppendSettings(&settings, &shader_injection, &shadow_settings);
       mgsv::reconstruction::settings::AppendSettings(&settings, &shader_injection, &reconstruction_settings);
       mgsv::lighting::AppendSettings(&settings, &shader_injection);
       mgsv::atmosphere::fog::AppendSettings(&settings, &shader_injection);
@@ -528,6 +535,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::reconstruction::resolution::REQUIREMENT,
                  mgsv::engine::local_lights::REQUIREMENT,
                  mgsv::engine::local_lights::BOX_REQUIREMENT,
+                 mgsv::engine::sun_steps::REQUIREMENT,
              }) {
           if (mgsv::engine::Verified(requirement)) continue;
           unavailable.append(unavailable.empty() ? "" : ", ").append(requirement.feature);
@@ -597,6 +605,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       break;
     case DLL_PROCESS_DETACH:
+      mgsv::engine::sun_steps::Detach();
       mgsv::engine::post_filter::Detach();
       mgsv::engine::motion_vectors::Detach();
       mgsv::engine::views::Shutdown();

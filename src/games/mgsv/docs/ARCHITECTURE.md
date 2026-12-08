@@ -26,6 +26,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `materials/brdf.hlsli`, `lighting/reflections/sssr_brdf.cs_6_6.hlsl` | Native material decoding, reciprocal GGX response, and one-time integration table; [material contracts](../materials/README.md) describe producers, palette fields, and conversion limits |
 | `lighting/native/` | Native direct/environment light ports |
 | `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, the CPU light constants the shadow batch reads, and the light draw hooks that give each light's clipping box |
+| `engine/sun_steps.hpp` | The hook on the sun and moon direction update that moves them continuously instead of in steps |
 | `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, and controls |
 | `lighting/indirect/runtime.hpp` | Combined resources, controls, input checks, scheduling, and dispatches |
 | `lighting/indirect/ambient_diffuse.hpp` | Native ambient snapshots and diffuse-copy observation |

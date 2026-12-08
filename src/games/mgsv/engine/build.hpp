@@ -69,6 +69,9 @@ enum class Entry : uint8_t {
   POINT_LIGHT_DRAW,
   SPOT_LIGHT_DRAW,
 
+  // The sun's and moon's direction (engine/sun_steps.hpp).
+  DIRECTIONAL_LIGHT_UPDATE_DIRECTION,
+
   // Render size, and depth of field and level of detail at output size
   // (reconstruction/resolution.hpp).
   DG_START,
@@ -195,6 +198,9 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     // The light being drawn, for its clipping box (engine/local_lights.hpp).
     {.entry = Entry::POINT_LIGHT_DRAW, .name = "fox::gr::dg::plugins::PointLightRenderer::Draw", .rva = 0x2F9D00u, .bytes = "40 55 56 57 41 56 41 57 B8 B0 1A 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8D 6C 24 40"},
     {.entry = Entry::SPOT_LIGHT_DRAW, .name = "fox::gr::dg::plugins::SpotLightRenderer::Draw", .rva = 0x2FA0B0u, .bytes = "40 55 56 57 41 56 41 57 B8 D0 1A 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8D 6C 24 40"},
+
+    // The sun's and moon's direction (engine/sun_steps.hpp).
+    {.entry = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .name = "tpp::ef::atmosphere::impl::DirectionalLightController::UpdateLightDirection", .rva = 0x79D330u, .bytes = "4C 8B DC 49 89 73 20 57 48 81 EC B0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4"},
 
     // Render size, and depth of field and level of detail at output size
     // (reconstruction/resolution.hpp).
@@ -419,6 +425,10 @@ enum class Field : uint8_t {
   LIGHT_BOX_SIZE,
   LIGHT_BOX_ROTATION,
 
+  // The controller that sets the sun's and moon's direction.
+  DIRECTIONAL_LIGHT_FLAGS,
+  DIRECTIONAL_LIGHT_FLAG_STEPS_SHIFT,
+
   COUNT,
 };
 inline constexpr size_t FIELD_COUNT = static_cast<size_t>(Field::COUNT);
@@ -524,6 +534,10 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
     {.field = Field::LIGHT_FLAG_CLIPPING_SHIFT, .name = "light parameter flags: position of the bit that turns the clipping box on", .value = 0x2u, .source = Entry::LIGHT_HAS_CLIPPING_BOUND, .instruction = 0x7u, .position = 2u, .size = 1u},
     {.field = Field::LIGHT_BOX_SIZE, .name = "light parameter block: clipping box size, after its center at the block's start", .value = 0x10u, .source = Entry::LIGHT_SET_CLIPPING_BOUND, .instruction = 0xEu, .position = 3u, .size = 1u},
     {.field = Field::LIGHT_BOX_ROTATION, .name = "light parameter block: clipping box rotation", .value = 0x20u, .source = Entry::LIGHT_SET_CLIPPING_BOUND, .instruction = 0x16u, .position = 3u, .size = 1u},
+
+    // The controller that sets the sun's and moon's direction.
+    {.field = Field::DIRECTIONAL_LIGHT_FLAGS, .name = "tpp::ef::atmosphere::impl::DirectionalLightController: flags", .value = 0xCCu, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x1EDu, .position = 2u, .size = 4u},
+    {.field = Field::DIRECTIONAL_LIGHT_FLAG_STEPS_SHIFT, .name = "directional light controller flags: position of the bit that moves the light in steps", .value = 0x3u, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x1F6u, .position = 2u, .size = 1u},
 }};
 
 inline constexpr bool FIELDS_WELL_FORMED = [] {
