@@ -31,6 +31,8 @@ The following are shader-visible RGBA channels, after any view conversion. BGRA 
 | Native `g_lut1` | 64×64 Fresnel lookup | Native consumers retain it; enhanced GGX evaluates Schlick from authored F0 |
 | Native `g_lut2` | 64×16×16 power lookup | Native direct-light consumers use both roughness inputs; its captured values inform the analytical conversion |
 
+The palette index also tells foliage apart: at the Afghanistan hillside, index 43 marked every grass, bush and tree-leaf pixel and nothing else (checked with a debug marker in game, 2026-12-08), and the diffuse gather treats it as foliage. In the same frames Material A was about 0.4 on tree leaves and 0 on grass and bushes.
+
 The ordinary `fox3ddf_blin` writer takes specular rate from SRM R, roughness from SRM G, and `CalcedReflectionTh` from SRM B. This is a producer-specific mapping, not permission to assume every shader's input textures or output alpha mean the same thing. Terrain can blend the SRM/material selection differently, and hair has additional directional work.
 
 The native albedo and clean-color result are also not guaranteed to be intrinsic diffuse reflectance. Incidence tint, dirt, native diffuse allocation, baked lighting, and specialized shaders can alter them. Do not infer conductor/dielectric class or IOR from their brightness. The palette supplies a specular-color workflow; a physical metallic workflow would need an explicit material classification and conversion.

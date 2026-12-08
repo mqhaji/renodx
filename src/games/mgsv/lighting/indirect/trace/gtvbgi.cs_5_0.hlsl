@@ -34,6 +34,13 @@
 // across a shaded pixel's hemisphere and lit it with a sunlit surface it cannot
 // see: red specks that flashed from frame to frame. Up to 4 units they are gone.
 #define AO_MAX_OCCLUDER_THICKNESS 4.0
+// Foliage (grass, bushes and tree leaves) is G-buffer material 43. A direction
+// that only foliage blocks keeps this share of the ambient light, through the
+// leaves and the gaps between them smaller than a pixel; where two or more
+// separate leafy occluders cover it, its square. Opaque blocking turned bushes
+// into dark blobs.
+#define AO_FOLIAGE_MATERIAL 43u
+#define AO_FOLIAGE_PASS     0.5
 
 Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> normal_buffer : register(t1);
@@ -359,7 +366,13 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     // A set bit means a nearer sampled surface already owns this angular band.
     // Share one mask across both search sides so GI cannot count it twice.
     uint occupied = 0u;
-    [loop] for (int side = 0; side < 2 && occupied != 0xFFFFFFFFu; ++side) {
+    // Sectors blocked by anything but foliage, by one foliage occluder, and by
+    // more than one. A solid found later still blocks a leafy sector, so the
+    // search stops only when solids cover every sector.
+    uint solid = 0u;
+    uint one_leaf = 0u;
+    uint more_leaves = 0u;
+    [loop] for (int side = 0; side < 2 && solid != 0xFFFFFFFFu; ++side) {
       const float side_sign = side == 0 ? -1.0 : 1.0;
       const float2 ray_direction = screen_direction * side_sign;
       const float side_phase = side == 0 ? radial_phase : 1.0 - radial_phase;
@@ -373,6 +386,9 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
       // the next surface then starts a new occluder, so objects with sky
       // between them are not joined into one.
       bool crossed_background = false;
+      // Sectors the current occluder's foliage samples cover. Its samples
+      // overlap, so they count as one leafy occluder.
+      uint occluder_leaves = 0u;
       [loop] for (int step = 0; step < steps; ++step) {
         const float sample_distance = distance_px;
         distance_px *= step_multiplier;
@@ -389,6 +405,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
         const float sample_depth = LoadTraceDepth(sample_pixel, mip_level);
         const float sample_z = LinearZ(sample_depth);
         uint covered = 0u;
+        bool foliage = false;
         // The sectors whose light this sample sends: its own slab.
         uint lit_sectors = 0u;
         // Native reverse-Z zero is background, not a finite surface slab.
@@ -408,6 +425,9 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           if (crossed_background || toward_camera * toward_camera > 0.81 * dot(step_offset, step_offset)) {
             occluder_start = sample_point;
             skipped_run = 0.5 * gap_px * sample_z * gap_scale;
+            more_leaves |= one_leaf & occluder_leaves;
+            one_leaf |= occluder_leaves;
+            occluder_leaves = 0u;
           }
           crossed_background = false;
           previous_point = sample_point;
@@ -415,6 +435,11 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
                                               position, view_direction, side_sign, normal_angle, cos_n, sector_offset);
           covered = masks.x;
           lit_sectors = masks.y;
+          // With coarse depth, read at the sample's own pixel, which need not
+          // be the block's nearest surface.
+          [branch] if (covered != 0u) {
+            foliage = (uint)round(saturate(native_material.Load(int3(sample_pixel, 0)).b) * 255.0) == AO_FOLIAGE_MATERIAL;
+          }
         }
         // 5. Gather radiance only for newly covered diffuse sectors. A coarse
         // depth has no color, so descend to its full-size owner first.
@@ -457,7 +482,10 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
               const float3 radiance = LoadTraceSource(owner, sample_depth, prepared_available).rgb;
               if (all(isfinite(radiance))) {
                 const float fresh_coverage = float(countbits(fresh)) / float(AO_SECTORS);
-                indirect += max(radiance, 0.0) * fresh_coverage;
+                // Foliage sends its light from the share it does not pass. A
+                // solid behind it still blocks the passed share, which then
+                // stays dark: tracking it cost more than the light it adds.
+                indirect += max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
                 accepted_coverage += fresh_coverage;
               }
             }
@@ -465,12 +493,21 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
         }
         // Rejected or invalid source radiance must not make geometry transparent.
         occupied |= covered;
-        if (occupied == 0xFFFFFFFFu) break;
+        if (foliage) {
+          occluder_leaves |= covered;
+        } else {
+          solid |= covered;
+        }
+        if (solid == 0xFFFFFFFFu) break;
       }
+      more_leaves |= one_leaf & occluder_leaves;
+      one_leaf |= occluder_leaves;
     }
 
     // Importance sampling already weights the slices, so each counts equally.
-    visibility += 1.0 - float(countbits(occupied)) / float(AO_SECTORS);
+    const float passed = AO_FOLIAGE_PASS * float(countbits(one_leaf & ~more_leaves & ~solid))
+                         + AO_FOLIAGE_PASS * AO_FOLIAGE_PASS * float(countbits(more_leaves & ~solid));
+    visibility += 1.0 - (float(countbits(occupied)) - passed) / float(AO_SECTORS);
   }
 
   // 6. Average the slices. Open sectors count as ambient visibility; blocked
