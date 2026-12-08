@@ -190,12 +190,14 @@ void main(
 
   r1.rgb = ApplyTppTonemap(r1.rgb, g_psMaterial.m_materials[0].xyz);
 
-  r0.xy = float2(0.125, 0.125) * r0.xy;
-  r0.xy = frac(r0.xy);
-  r0.x = inMesh.Sample(g_samplerPoint_Wrap_s, r0.xy).x;
-  r0.x = -0.5 + r0.x;
-  r0.x = r0.x / 128;
-  r2.xyz = r1.xyz + r0.xxx;
+  // Mod edit: the game's 8x8 dither is kept only without temporal
+  // reconstruction, which would take its fixed pattern for detail. The target
+  // is float, so nothing bands without it.
+  r0.xy = frac(0.125 * r0.xy);
+  r2.xyz = r1.xyz +
+           (CUSTOM_RECONSTRUCTION_MODE == 0.0
+                ? (inMesh.Sample(g_samplerPoint_Wrap_s, r0.xy).x - 0.5) / 128
+                : 0.0);
   r2.xyz = r2.xyz;
   r2.w = r2.w;
   o0.xyzw = r2.xyzw;

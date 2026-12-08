@@ -354,14 +354,13 @@ void main(
   r1.xyz = r1.xyz;
   r1.xyz = r1.xyz;
 
-  // NDithering2: add blue-noise dither from mesh texture.
-  r0.zw = r0.zw;
-  r1.xyz = r1.xyz;
-  r0.zw = r0.zw;
-  r0.x = inMesh.Sample(g_samplerPoint_Wrap_s, r0.zw).x;
-  r0.x = -0.5 + r0.x;
-  r0.x = r0.x / 128;
-  r0.xyz = r1.xyz + r0.xxx;
+  // Mod edit: the game's 8x8 dither is kept only without temporal
+  // reconstruction, which would take its fixed pattern for detail. The target
+  // is float, so nothing bands without it.
+  r0.xyz = r1.xyz +
+           (CUSTOM_RECONSTRUCTION_MODE == 0.0
+                ? (inMesh.Sample(g_samplerPoint_Wrap_s, r0.zw).x - 0.5) / 128
+                : 0.0);
   r0.xyz = r0.xyz;
   r0.xyz = r0.xyz;
   r0.xyz = r0.xyz;
