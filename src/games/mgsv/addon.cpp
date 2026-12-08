@@ -62,6 +62,7 @@
 #include "materials/capture.hpp"
 #include "output/output.hpp"
 #include "postprocess/bloom/bloom.hpp"
+#include "postprocess/depth_of_field/depth_of_field.hpp"
 #include "reconstruction/d3d12.hpp"
 #include "reconstruction/dispatch.hpp"
 #include "reconstruction/input_capture.hpp"
@@ -642,6 +643,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             reconstruction::input_capture::probe_fill_only.store(value >= 0.5f, std::memory_order_release);
             return true;
           }
+          // Not a saved setting: 0 adds the game's far depth-of-field layer unsteadied.
+          if (key == "DepthOfFieldSteadyEdges") {
+            mgsv::depth_of_field::steady_far_edges.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
           if (key != "FxTemporalReconstructionMode") return false;
           const auto mode = reconstruction::state::NormalizeTemporalMode(value);
           const auto* option = reconstruction::transitions::FindTemporalModeOption(mode);
@@ -742,11 +748,13 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::mods::swapchain::v2::Use(fdw_reason, &shader_injection);
 
   if (fdw_reason == DLL_PROCESS_DETACH) {
+    mgsv::depth_of_field::Use(fdw_reason);
     mgsv::reconstruction::output_size::Use(fdw_reason);
   }
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     mgsv::reconstruction::output_size::Use(fdw_reason);
+    mgsv::depth_of_field::Use(fdw_reason);
   }
 
   return TRUE;

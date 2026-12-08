@@ -39,7 +39,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `sky/native/`, `water/native/`, `effects/` | Existing sky/cloud, ocean, and wormhole/sand-wind ports, not new rendering models |
 | `copy/` | Native image-copy shader edits |
 | `reconstruction/` | Methods, native camera and motion precision, sizing, backend lifecycle, submission, and output-sized post-processing support |
-| `postprocess/`, `postprocess/bloom/` | Native DoF/motion-blur ports and bloom, including the gate that limits the shared bloom shader replacements to the bloom chain |
+| `postprocess/`, `postprocess/bloom/` | Native DoF/motion-blur ports and bloom, including the gate that limits the shared bloom shader replacements to the bloom chain; `depth_of_field/depth_of_field.hpp` steadies the far blur's coverage while temporal reconstruction is on |
 | `tonemap/` | Two named late Tonemap/1DLUT shaders and shared curve/grading helpers |
 | `output/`, `ui/` | Display state, SDR/HDR encoding, and native UI compatibility |
 
