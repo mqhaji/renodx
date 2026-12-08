@@ -39,7 +39,7 @@ Receiver-slope comparisons reduce self-shadowing. Each blocker sample gathers th
 
 ### Sampling and reconstruction
 
-PCSS uses golden-angle disk directions with square-root radial spacing. The shared IS-FAST texture rotates the disk and shifts samples within their radial bands: a 128-by-128 tile with 32 temporal layers, uploaded once per device and reused with GT-VBGI Off. Sampling is fixed at eight sun/moon and four local blocker gathers, each plus one at the pixel, and four filter samples.
+PCSS uses golden-angle disk directions with square-root radial spacing. The shared IS-FAST texture rotates the disk and shifts samples within their radial bands: a 128-by-128 tile with 32 temporal layers, uploaded once per device and reused with GT-VBGI Off. Sampling is fixed at eight sun/moon and four local blocker gathers, each plus one at the pixel, and four filter samples. Up to 12 sun filter samples in wide soft edges were tried in game (Mother Base and Africa, 2026-12-08): they smooth the shadow before reconstruction, but after DLSS the edges could not be told apart, at rest or in fast camera turns, so four stay.
 
 The selected swapchain's Present bookkeeping advances the noise layer. This moves shadow-map samples within the filter disk; camera jitter separately offsets the camera projection. Later temporal reconstruction helps stabilize the resulting lighting. There is no dedicated shadow history or denoising pass, and moving objects or newly revealed surfaces can still expose noise. The pattern also animates with reconstruction Off.
 
