@@ -133,16 +133,18 @@ float2 SampleCosineSliceDirection(float2 normal_xy, float phase) {
 
 // Cumulative cosine-weighted measure along a slice. x spans the receiver's
 // hemisphere; endpoints must be handled before evaluating the interior formula.
-float GetSliceCosineCDF(float x, float normal_angle, float cos_n, bool direction_is_right) {
+// sin_n and cdf_scale (the reciprocal of the measure's total) are fixed per
+// slice, so the caller computes them once.
+float GetSliceCosineCDF(float x, float normal_angle, float cos_n, float sin_n, float cdf_scale,
+                        bool direction_is_right) {
   if (x <= 0.0 || x >= 1.0) return x;
   const float phi = x * AO_PI - AO_PI * 0.5;
   const float constant_weight = direction_is_right ? 3.0 : 1.0;
   const float cosine_weight = direction_is_right ? -1.0 : 1.0;
   const float angle_weight = direction_is_right ? 4.0 : 0.0;
-  const float sin_n = sin(normal_angle);
   return (constant_weight * cos_n + cosine_weight * cos(normal_angle - 2.0 * phi)
           + (angle_weight * normal_angle + cosine_weight * 2.0 * phi + AO_PI) * sin_n)
-         / (4.0 * (cos_n + normal_angle * sin_n));
+         * cdf_scale;
 }
 
 // Mip level 0 is full-resolution depth; level N is depth_mips slice N - 1.
@@ -168,7 +170,7 @@ float LoadTraceDepth(int2 sample_pixel, int mip_level) {
 // sample's own slab sends its light (y).
 uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_start,
                       float3 position, float3 view_direction, float side, float normal_angle, float cos_n,
-                      float sector_offset) {
+                      float sin_n, float cdf_scale, float sector_offset) {
   // Project the slab's ends into the slice. A coarse depth still blocks
   // conservatively even though its radiance is read from its owner pixel.
   // Moving a view-space point back along its camera ray scales it.
@@ -180,9 +182,9 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
   const float3 cosines = clamp(float3(dot(front, view_direction), dot(back, view_direction), dot(start_back, view_direction)) * rsqrt(lengths_squared), -1.0, 1.0);
   // Front, own back, and the occluder's back.
   float3 horizon = saturate(acos(float3(cosines.x, cosines.y, min(cosines.y, cosines.z))) * (side / AO_PI) + normal_angle / AO_PI + 0.5);
-  horizon.x = GetSliceCosineCDF(horizon.x, normal_angle, cos_n, side > 0.0);
-  horizon.y = GetSliceCosineCDF(horizon.y, normal_angle, cos_n, side > 0.0);
-  horizon.z = GetSliceCosineCDF(horizon.z, normal_angle, cos_n, side > 0.0);
+  horizon.x = GetSliceCosineCDF(horizon.x, normal_angle, cos_n, sin_n, cdf_scale, side > 0.0);
+  horizon.y = GetSliceCosineCDF(horizon.y, normal_angle, cos_n, sin_n, cdf_scale, side > 0.0);
+  horizon.z = GetSliceCosineCDF(horizon.z, normal_angle, cos_n, sin_n, cdf_scale, side > 0.0);
   const uint3 sectors = (uint3)floor(saturate(horizon + sector_offset) * float(AO_SECTORS));
   // The search's direction decides which end is which.
   return side < 0.0 ? uint2(GetSectorMask(sectors.z, sectors.x), GetSectorMask(sectors.y, sectors.x))
@@ -279,7 +281,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   const int slices = (int)max(CUSTOM_MGSV_DIFFUSE_DIRECTION_COUNT, 1.0);
   const int steps = (int)max(CUSTOM_MGSV_DIFFUSE_SAMPLES_PER_SIDE, 1.0);
   const float radius_px = max(CUSTOM_MGSV_DIFFUSE_SEARCH_RADIUS_PIXELS, 1.0);
-  const float step_multiplier = pow(radius_px, 1.0 / float(steps));
+  const float inverse_steps = rcp(float(steps));
 
   // 3. Build a basis around the view direction; slices rotate about it. The
   // basis is singular only when view_direction is +Z. Positive view depth
@@ -302,7 +304,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
 
   // 4. Rotate each slice using IS-FAST noise (EA's importance-sampled
   // filter-adapted spatiotemporal noise). Each slice searches both screen
-  // directions with exponentially increasing distances.
+  // directions, with distances growing as the cube of the step.
   [loop] for (int slice = 0; slice < slices; ++slice) {
     // The noise texel holds two uniform values: slice angle and step phase.
     // A second read at an R2-sequence offset supplies the sector offset and
@@ -336,6 +338,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     const float cos_n = clamp(dot(projected_normal, view_direction) * projected_inverse_length, 0.0, 1.0);
     const float normal_sign = dot(view_direction, projected_tangent) < 0.0 ? -1.0 : 1.0;
     const float normal_angle = normal_sign * acos(cos_n);
+    const float sin_n = sin(normal_angle);
+    const float cdf_scale = 0.25 / (cos_n + normal_angle * sin_n);
     const float sector_offset = phases.z / float(AO_SECTORS);
     const float radial_phase = phases.y;
     // Auto thickness, after bjornornorn's GT-VBAO thickness heuristic
@@ -376,7 +380,6 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
       const float side_sign = side == 0 ? -1.0 : 1.0;
       const float2 ray_direction = screen_direction * side_sign;
       const float side_phase = side == 0 ? radial_phase : 1.0 - radial_phase;
-      float distance_px = pow(step_multiplier, side_phase);
       float3 occluder_start = position;
       float3 previous_point = position;
       float previous_distance_px = 0.0;
@@ -390,8 +393,11 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
       // overlap, so they count as one leafy occluder.
       uint occluder_leaves = 0u;
       [loop] for (int step = 0; step < steps; ++step) {
-        const float sample_distance = distance_px;
-        distance_px *= step_multiplier;
+        // Cube spacing, at least a pixel per step near the receiver. Growing by
+        // a constant factor spent most steps within a few pixels, many on the
+        // same pixel, and missed more occlusion at the same step count.
+        const float step_position = (float(step) + side_phase) * inverse_steps;
+        const float sample_distance = max(radius_px * step_position * step_position * step_position, float(step) + 1.0);
         const float gap_px = sample_distance - previous_distance_px;
         previous_distance_px = sample_distance;
         // One shared geometry sample supplies both visibility and bounce.
@@ -432,7 +438,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           crossed_background = false;
           previous_point = sample_point;
           const uint2 masks = GetCoverageMask(sample_point, min(thickness_scale * (skipped_run + length(sample_point - occluder_start)), AO_MAX_OCCLUDER_THICKNESS), occluder_start,
-                                              position, view_direction, side_sign, normal_angle, cos_n, sector_offset);
+                                              position, view_direction, side_sign, normal_angle, cos_n, sin_n, cdf_scale,
+                                              sector_offset);
           covered = masks.x;
           lit_sectors = masks.y;
           // With coarse depth, read at the sample's own pixel, which need not
@@ -467,7 +474,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
                                                -1.0, 1.0);
                 float cutoff = acos(source_cos) / AO_PI;
                 if (flip_t) cutoff = 1.0 - cutoff;
-                cutoff = GetSliceCosineCDF(cutoff, normal_angle, cos_n,
+                cutoff = GetSliceCosineCDF(cutoff, normal_angle, cos_n, sin_n, cdf_scale,
                                            cutoff * AO_PI - AO_PI * 0.5 > normal_angle);
                 const uint first = (uint)floor(saturate(cutoff + sector_offset) * float(AO_SECTORS));
                 uint source_mask = GetSectorMask(first, AO_SECTORS);

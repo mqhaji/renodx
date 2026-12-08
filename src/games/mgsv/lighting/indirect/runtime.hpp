@@ -863,7 +863,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseSamplesPerSide",
           .binding = &shader_injection->diffuse_samples_per_side,
-          .default_value = 40.f,
+          .default_value = 32.f,
           .label = "Diffuse Samples per Side",
           .section = "Indirect Lighting (Advanced)",
           .tooltip = "Depth samples on each side of every search line, spaced closer near the pixel. More samples find smaller and thinner surfaces at proportionally more cost.",
