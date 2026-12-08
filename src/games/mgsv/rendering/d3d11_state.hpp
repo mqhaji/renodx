@@ -4,10 +4,13 @@
 // Saves and restores the D3D11 state that added compute work can disturb: every
 // compute binding, shader resources of all stages, and the output-merger state.
 // Reconstruction, shadows and the added lighting passes wrap their dispatches
-// in the game's command list with Capture and Restore.
+// in the game's command list with Capture and Restore. CopyConstants keeps
+// copies of a draw's bound constants for added passes in later lists.
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <vector>
 
 #include <d3d11_1.h>
@@ -277,5 +280,52 @@ inline void Restore(reshade::api::command_list* cmd_list, const State& state) {
 }
 
 }  // namespace mgsv::rendering::d3d11_compute_state
+
+// Copies of a draw's bound constants, recorded in the draw's command list, so
+// a later list reads the values of the latest executed draw.
+namespace mgsv::rendering::d3d11_constants {
+
+struct ConstantRange {
+  UINT slot = 0u;
+  UINT bytes = 0u;
+};
+
+// ID3D11DeviceContext1's PSGetConstantBuffers1 or VSGetConstantBuffers1.
+using BoundConstants = void (STDMETHODCALLTYPE ID3D11DeviceContext1::*)(UINT, UINT, ID3D11Buffer**, UINT*, UINT*);
+
+// Records copies of one stage's bound constants into buffers that persist,
+// one per range, from the start of each bound range. False when a range is not
+// bound in full. The caller serializes access to the copies.
+inline bool CopyConstants(ID3D11DeviceContext* context, BoundConstants bound, std::span<const ConstantRange> ranges,
+                          std::span<Microsoft::WRL::ComPtr<ID3D11Buffer>> copies) {
+  Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ranged;
+  if (FAILED(context->QueryInterface(IID_PPV_ARGS(&ranged)))) return false;
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  context->GetDevice(&device);
+  for (size_t index = 0u; index < ranges.size(); ++index) {
+    const auto& range = ranges[index];
+    Microsoft::WRL::ComPtr<ID3D11Buffer> source;
+    UINT first = 0u;
+    UINT count = 0u;
+    (ranged.Get()->*bound)(range.slot, 1u, &source, &first, &count);
+    if (source == nullptr) return false;
+    D3D11_BUFFER_DESC source_description;
+    source->GetDesc(&source_description);
+    if (first > source_description.ByteWidth / 16u || source_description.ByteWidth - (first * 16u) < range.bytes) return false;
+    if (copies[index] == nullptr) {
+      // Zeros until the list holding the first copy has run; readers treat
+      // zeros as a draw not yet seen.
+      const std::vector<uint8_t> zeros(range.bytes);
+      const D3D11_BUFFER_DESC copy = {.ByteWidth = range.bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = zeros.data()};
+      if (FAILED(device->CreateBuffer(&copy, &initial, &copies[index]))) return false;
+    }
+    const D3D11_BOX box = {.left = first * 16u, .top = 0u, .front = 0u, .right = (first * 16u) + range.bytes, .bottom = 1u, .back = 1u};
+    context->CopySubresourceRegion(copies[index].Get(), 0u, 0u, 0u, 0u, source.Get(), 0u, &box);
+  }
+  return true;
+}
+
+}  // namespace mgsv::rendering::d3d11_constants
 
 #endif  // RENODX_GAMES_MGSV_RENDERING_D3D11_STATE_HPP_

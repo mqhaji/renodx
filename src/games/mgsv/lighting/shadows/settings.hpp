@@ -40,7 +40,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Shadows",
               .section = "Direct Lighting",
-              .tooltip = "Vanilla keeps the game's shadows. Enhanced softens shadow-map edges by how far each shadow falls from its caster and adds screen-space contact shadows, for the sun, the moon and spot and point lights.",
+              .tooltip = "Vanilla keeps the game's shadows. Enhanced softens shadow-map edges by how far each shadow falls from its caster and adds screen-space contact shadows, for the sun, the moon and spot and point lights. Hills and mountains also cast the sun's and moon's shadow beyond the reach of the game's shadows.",
               .labels = {"Vanilla", "Enhanced"},
               .on_change_value = [](float, float value) {
                 reshade::log::message(reshade::log::level::info, value >= 0.5f ? "Shadows = Enhanced" : "Shadows = Vanilla");
@@ -113,6 +113,17 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .section = "Direct Lighting (Advanced)",
               .tooltip = "Replaces the Debug Light's direct light with contact-shadow information; other lights stay visible. Without Contact Shadows removes them from every light while their passes keep running, for comparisons. Traced Pixels marks the pixels the trace evaluated. Toward Light draws arrows pointing at the light; shadows fall the other way. Magenta marks missing inputs.",
               .labels = {"Off", "Visibility", "Depth Edges", "Ray Layout", "Without Contact Shadows", "Traced Pixels", "Toward Light"},
+              .is_visible = is_shadows_enhanced,
+          },
+          new renodx::utils::settings::Setting{
+              .key = "DirectLightingTerrainShadowDebugView",
+              .binding = &shader_injection->terrain_shadow_debug_view,
+              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+              .default_value = 0.f,
+              .label = "Terrain Shadow Debug View",
+              .section = "Direct Lighting (Advanced)",
+              .tooltip = "Replaces the sun's or moon's direct light with the terrain's shadow alone: white lit, black shaded. Magenta where the terrain shadow is not available, such as on maps without terrain.",
+              .labels = {"Off", "On"},
               .is_visible = is_shadows_enhanced,
           },
           new renodx::utils::settings::Setting{

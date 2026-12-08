@@ -49,7 +49,8 @@ struct ShaderInjectData {
   float contact_shadow_spotlight_limit;  // Spotlights traced per lighting pass; 0 = no count, 13 screens of masks.
   float shadow_map_debug_view;
   float contact_shadow_debug_view;
-  float shadow_debug_light;  // Light the shadow debug views show: 0 = sun or moon, 1 = spot, 2 = point.
+  float shadow_debug_light;         // Light the shadow debug views show: 0 = sun or moon, 1 = spot, 2 = point.
+  float terrain_shadow_debug_view;  // 0 = Off, 1 = the terrain's sun shadow in place of the sun's direct light.
   // Set by the host, not by the menu.
   float contact_shadow_render_scale;  // Render pixels per output pixel along each axis; 1 without upscaling.
   float shadow_noise_frame;           // IS-FAST layer (0 to 31) for shadow-map filtering, advanced once per Present.
@@ -123,6 +124,7 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_SHADOW_MAP_DEBUG_VIEW          shader_injection.shadow_map_debug_view
 #define CUSTOM_CONTACT_SHADOW_DEBUG_VIEW      shader_injection.contact_shadow_debug_view
 #define CUSTOM_SHADOW_DEBUG_LIGHT             shader_injection.shadow_debug_light
+#define CUSTOM_TERRAIN_SHADOW_DEBUG_VIEW      shader_injection.terrain_shadow_debug_view
 #define CUSTOM_CONTACT_SHADOW_RENDER_SCALE    shader_injection.contact_shadow_render_scale
 #define CUSTOM_SHADOW_NOISE_FRAME             shader_injection.shadow_noise_frame
 

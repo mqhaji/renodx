@@ -60,6 +60,7 @@
 #include "lighting/reflections/runtime.hpp"
 #include "lighting/shadows/screen_space_shadows.hpp"
 #include "lighting/shadows/settings.hpp"
+#include "lighting/shadows/terrain_shadows.hpp"
 #include "materials/capture.hpp"
 #include "output/output.hpp"
 #include "postprocess/bloom/bloom.hpp"
@@ -79,6 +80,7 @@
 #include "rendering/probe_controls.hpp"
 #include "rendering/producer_records.hpp"
 #include "rendering/submission.hpp"
+#include "rendering/terrain.hpp"
 #include "settings.hpp"
 #include "shaders.hpp"
 #include "shared.h"
@@ -399,6 +401,7 @@ void OnPresent(
   bool lighting_enabled = false;
   bool fog_volumetric = false;
   bool sun_continuous = false;
+  bool terrain_shadows = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
   uint32_t shadow_noise_frame = 0u;
@@ -409,6 +412,7 @@ void OnPresent(
     lighting_enabled = shader_injection.indirect_lighting_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
+    terrain_shadows = shader_injection.shadows_mode >= 0.5f;
     fog_controls = {
         .shadow_strength = shader_injection.fog_shadow_strength,
         .terrain_shadows = shader_injection.fog_terrain_shadows >= 0.5f,
@@ -450,6 +454,16 @@ void OnPresent(
         const std::unique_lock fog_lock(mgsv::atmosphere::fog::state.mutex);
         mgsv::atmosphere::fog::state.controls = fog_controls;
       }
+      // Turning off what reads the terrain drops the mod's references to its
+      // images and the game's terrain textures; recorded lists, and the views
+      // each deferred context bound last, hold theirs until recorded again.
+      if (mgsv::shadows::terrain::enabled.exchange(terrain_shadows, std::memory_order_acq_rel) && !terrain_shadows) {
+        mgsv::shadows::terrain::Destroy();
+      }
+      if (const bool terrain_wanted = fog_volumetric || terrain_shadows;
+          mgsv::rendering::terrain::wanted.exchange(terrain_wanted, std::memory_order_acq_rel) && !terrain_wanted) {
+        mgsv::rendering::terrain::Destroy();
+      }
       if (!mgsv::engine::sun_steps::continuous.exchange(sun_continuous, std::memory_order_relaxed) && sun_continuous) {
         mgsv::engine::sun_steps::Install();
       }
@@ -489,6 +503,8 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::views::Shutdown();
   mgsv::lighting::reflections::Destroy();
   mgsv::atmosphere::fog::Destroy();
+  mgsv::shadows::terrain::Destroy();
+  mgsv::rendering::terrain::Destroy();
   mgsv::inputs::OnDestroyDevice(device);
   mgsv::lighting::environment_specular::Reset();
   mgsv::lighting::material_inputs::Reset();

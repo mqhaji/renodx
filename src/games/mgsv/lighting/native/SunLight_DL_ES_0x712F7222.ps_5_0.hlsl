@@ -1,8 +1,9 @@
 #include "../shadows/screen_space_shadows.hlsli"
+#include "../shadows/terrain_shadows.hlsli"
 
 // Port of a native sun light without a shadow map. The mod adds Bend Studio's
-// contact shadows, writes the environment specular term to an extra output
-// before it is added, and clears reflection readiness.
+// contact shadows and the terrain's shadow, writes the environment specular
+// term to an extra output before it is added, and clears reflection readiness.
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:27 2026
 
 cbuffer cPSScene : register(b2) {
@@ -113,6 +114,7 @@ void main(
   r3.xy = r3.xy;
   r3.z = r3.z;
   r3.xyz = r3.xyz;
+  const float3 view_position = r3.xyz;
   r0.x = dot(r3.xyz, r3.xyz);
   r0.x = rsqrt(r0.x);
   r0.xzw = r3.xyz * r0.xxx;
@@ -285,14 +287,18 @@ void main(
   r1.xyz = r1.xyz;
   r2.xyz = r2.xyz;
   r0.xyz = r0.xyz;
-  r0.w = max(1, g_psLight.m_lightParams[2].x);
+  // The terrain shades this light as the shadowed sun's port shades its
+  // light past the cascades: diffuse in full, direct specular and the
+  // environment term down to the light's floors.
+  const float terrain_visibility = TerrainSunVisibility(mul(float4(view_position, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
+  r0.w = max(g_psLight.m_lightParams[2].x, terrain_visibility);
   r0.w = g_psLight.m_lightParams[2].y * r0.w;
   r1.xyz = float3(-0, -0, -0) + r1.xyz;
   r0.xyz = r0.xyz * r0.www;
   const float3 environment_specular = r0.xyz;
   const BendShadow contact_shadow = ReadBendShadow(v0.xy, 0u, g_DepthTexture);
-  r1.xyz *= contact_shadow.visibility;
-  r2.xyz *= contact_shadow.visibility;
+  r1.xyz *= contact_shadow.visibility * terrain_visibility;
+  r2.xyz *= contact_shadow.visibility * max(g_psLight.m_lightParams[7].x, terrain_visibility);
   ApplyBendDebug(contact_shadow, r1.xyz, r2.xyz);
   r0.xyz = r2.xyz + r0.xyz;
   r1.xyz = r1.xyz;
@@ -313,6 +319,9 @@ void main(
   r1.xyzw = r1.xyzw;
   o0.xyzw = r1.xyzw;
   o1.xyzw = r0.xyzw;
+  if (CUSTOM_TERRAIN_SHADOW_DEBUG) {
+    o0.rgb = TerrainShadowDebug(terrain_visibility);
+  }
   o2 = float4(environment_specular, 1.0);
   specular_reset = 0.0;
   return;

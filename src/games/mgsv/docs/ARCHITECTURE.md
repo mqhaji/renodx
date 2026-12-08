@@ -21,13 +21,14 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `engine/motion_vectors.hpp` | Hooks that keep the engine drawing motion vectors without the game's motion blur, note which view builds drew them, and report each recorded camera-velocity pass to the lighting history |
 | `engine/post_filter.hpp` | The hook where the engine starts a view's post-processing, and its start and cut counts |
 | `rendering/submission.hpp` | The D3D11 submission bridge: cuts a recorded list where a feature schedules a job and runs the job when the game executes the list, with D3D11 state preserved; contact shadows, the diffuse gather, reflections and reconstruction use it |
-| `rendering/d3d11_state.hpp`, `rendering/geometry.hlsli` | D3D11 state preservation and native geometry reconstruction |
+| `rendering/d3d11_state.hpp`, `rendering/geometry.hlsli` | D3D11 state preservation, copies of a draw's bound constants for later passes, and native geometry reconstruction |
+| `rendering/terrain.hpp`, `rendering/terrain.hlsli` | The terrain's tile map, height atlas and constants kept from the game's terrain draws, the mark of each main view build that drew terrain, and the height lookup; the fog and the terrain's sun shadow read them |
 | `materials/capture.hpp`, `materials/native/` | Records for the 59 materials that bake a cube map into albedo, their ports, the two rain ports, and the registration inventory |
 | `materials/brdf.hlsli`, `lighting/reflections/sssr_brdf.cs_6_6.hlsl` | Native material decoding, reciprocal GGX response, and one-time integration table; [material contracts](../materials/README.md) describe producers, palette fields, and conversion limits |
 | `lighting/native/` | Native direct/environment light ports |
 | `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, the CPU light constants the shadow batch reads, and the light draw hooks that give each light's clipping box |
 | `engine/sun_steps.hpp` | The hook on the sun and moon direction update that moves them continuously instead of in steps |
-| `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, and controls |
+| `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, the terrain's sun shadow past the cascades, and controls |
 | `lighting/indirect/runtime.hpp` | Combined resources, controls, input checks, scheduling, and dispatches |
 | `lighting/indirect/ambient_diffuse.hpp` | Native ambient snapshots and diffuse-copy observation |
 | `lighting/indirect/source_preparation.hpp`, `source_radiance.hlsli` | Shared outgoing diffuse radiance beside the native diffuse copy |

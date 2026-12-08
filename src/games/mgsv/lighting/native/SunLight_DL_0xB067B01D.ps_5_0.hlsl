@@ -1,6 +1,8 @@
 // Port of a native sun light without a shadow map. The mod adds Bend Studio's
-// contact shadows and clears the environment and readiness outputs.
+// contact shadows and the terrain's shadow, and clears the environment and
+// readiness outputs.
 #include "../shadows/screen_space_shadows.hlsli"
+#include "../shadows/terrain_shadows.hlsli"
 
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:31 2026
 
@@ -111,6 +113,7 @@ void main(
   r4.xy = r4.xy;
   r4.z = r4.z;
   r4.xyz = r4.xyz;
+  const float3 view_position = r4.xyz;
   r0.x = dot(r4.xyz, r4.xyz);
   r0.x = rsqrt(r0.x);
   r0.xyz = r4.xyz * r0.xxx;
@@ -257,8 +260,18 @@ void main(
   r1.xyzw = r1.xyzw;
   o0.xyzw = r1.xyzw;
   o1.xyzw = r0.xyzw;
+  // The terrain shades this light as the shadowed sun's port shades its
+  // light past the cascades: diffuse in full, specular down to the light's
+  // floor.
+  const float terrain_visibility = TerrainSunVisibility(mul(float4(view_position, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
+  o0.rgb *= terrain_visibility;
+  o1.rgb *= max(g_psLight.m_lightParams[7].x, terrain_visibility);
   // Contact shadows darken RGB only; native output alpha stays as written.
   ApplyBendShadow(v0.xy, 0u, g_DepthTexture, o0.rgb, o1.rgb);
+  if (CUSTOM_TERRAIN_SHADOW_DEBUG) {
+    o0.rgb = TerrainShadowDebug(terrain_visibility);
+    o1.rgb = 0.0;
+  }
   o2 = float4(0.0, 0.0, 0.0, 1.0);
   specular_reset = 0.0;
   return;

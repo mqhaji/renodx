@@ -300,6 +300,20 @@ inline bool IsPresentedMainView(const Owner& owner) {
   return owner.scene != 0u && owner.main_view && owner.active_member && owner.presentation_matches;
 }
 
+// The latest main view builds a draw was recorded for. A build without the
+// draw (the game's fog is off, a view without a shadowed sun, a map without
+// terrain) is not in the list.
+struct RecordedScenes {
+  std::array<uint64_t, 4> scenes = {};
+
+  void Add(uint64_t scene) {
+    if (Has(scene)) return;
+    std::ranges::rotate(scenes, scenes.begin() + 1);
+    scenes.back() = scene;
+  }
+  [[nodiscard]] bool Has(uint64_t scene) const { return std::ranges::find(scenes, scene) != scenes.end(); }
+};
+
 inline Owner GetPresentationOwner() {
   if (shared.data == nullptr || shared.data->read_presentation_owner == nullptr) return {};
   return shared.data->read_presentation_owner();

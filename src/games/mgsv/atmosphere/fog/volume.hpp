@@ -29,6 +29,7 @@
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
+#include "../../rendering/terrain.hpp"
 #include "../../shared.h"
 
 // The engine's fog volume, which engine/render_targets.hpp creates with more
@@ -86,43 +87,20 @@ struct Controls {
   float unevenness = 1.f;
 };
 
-struct ConstantRange {
-  UINT slot = 0u;
-  UINT bytes = 0u;
-};
 // The pixel-stage constants kept from two draws, by register. The fog draw:
 // system, scene, fog material, object (eye position and sun direction). The
 // shadowed sun or moon draw: scene (cascade matrices), light (where its
 // shadows end), object (cloud shadow).
-inline constexpr std::array<ConstantRange, 4> FOG_DRAW_RANGES = {{
+inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 4> FOG_DRAW_RANGES = {{
     {.slot = 0u, .bytes = 64u},
     {.slot = 2u, .bytes = 480u},
     {.slot = 4u, .bytes = 128u},
     {.slot = 5u, .bytes = 208u},
 }};
-inline constexpr std::array<ConstantRange, 3> SUN_DRAW_RANGES = {{{.slot = 2u, .bytes = 480u}, {.slot = 3u, .bytes = 176u}, {.slot = 5u, .bytes = 208u}}};
-// The vertex-stage constants kept from a terrain draw: the material's first
-// vector (the map's tiles and a page's share of the height atlas) and the
-// object (the map's place and size in the world).
-inline constexpr std::array<ConstantRange, 2> TERRAIN_DRAW_RANGES = {{{.slot = 4u, .bytes = 16u}, {.slot = 5u, .bytes = 208u}}};
-// Terrain draws refresh the kept textures and constants this often.
-inline constexpr auto TERRAIN_CAPTURE_INTERVAL = std::chrono::milliseconds(250);
+inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 3> SUN_DRAW_RANGES = {{{.slot = 2u, .bytes = 480u}, {.slot = 3u, .bytes = 176u}, {.slot = 5u, .bytes = 208u}}};
 // The terrain images' side in texels. The game's maps hold 4096 heights a
 // side at full detail and 256 at the coarsest level, which covers the map.
 inline constexpr UINT TERRAIN_TEXELS = 256u;
-
-// The latest main view builds a draw was recorded for. A build without the
-// draw (the game's fog is off, a view without a shadowed sun) is not in the list.
-struct RecordedScenes {
-  std::array<uint64_t, 4> scenes = {};
-
-  void Add(uint64_t scene) {
-    if (Has(scene)) return;
-    std::ranges::rotate(scenes, scenes.begin() + 1);
-    scenes.back() = scene;
-  }
-  [[nodiscard]] bool Has(uint64_t scene) const { return std::ranges::find(scenes, scene) != scenes.end(); }
-};
 
 // The local lights' bins, as in fog_lights.hlsli: a bin's side in cells, its
 // depth in slices, and the lights it keeps.
@@ -177,20 +155,13 @@ struct State {
   // hold the latest executed draw's values when a later list reads them.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, FOG_DRAW_RANGES.size()> fog_constants;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
-  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, TERRAIN_DRAW_RANGES.size()> terrain_constants;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> engine_volume;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_occlusion;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_map;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cloud_shadow;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> world_shadow_mask;
-  RecordedScenes fog_scenes;
-  RecordedScenes shadow_scenes;
-  // A terrain draw's tile map (each tile's page in the height atlas and its
-  // level) and height atlas. They stay until another map's terrain replaces
-  // them; a view build uses them only when it drew terrain itself.
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> terrain_tiles;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> terrain_atlas;
-  RecordedScenes terrain_scenes;
+  engine::views::RecordedScenes fog_scenes;
+  engine::views::RecordedScenes shadow_scenes;
 
   // The passes' resources, used on the immediate context. The volume is
   // computed here and copied into the engine's, which cannot be written from a
@@ -254,12 +225,6 @@ struct State {
   bool local_history = false;
 };
 inline State state;
-
-// When a terrain draw last tried to refresh the kept terrain inputs, as a
-// steady clock count, and the main view build a terrain draw was last
-// recorded for. Every terrain draw reads them, so they stay outside the lock.
-inline std::atomic<std::chrono::steady_clock::rep> terrain_capture_tried = 0;
-inline std::atomic<uint64_t> terrain_scene = 0u;
 
 // The viewport the engine set for the draw in progress on this thread. The
 // draw and both callbacks run in sequence on the thread that records it.
@@ -376,7 +341,6 @@ inline void Destroy() {
   const std::unique_lock lock(state.mutex);
   state.fog_constants = {};
   state.sun_constants = {};
-  state.terrain_constants = {};
   state.engine_volume.Reset();
   state.rain_occlusion.Reset();
   state.shadow_map.Reset();
@@ -384,9 +348,6 @@ inline void Destroy() {
   state.world_shadow_mask.Reset();
   state.fog_scenes = {};
   state.shadow_scenes = {};
-  state.terrain_tiles.Reset();
-  state.terrain_atlas.Reset();
-  state.terrain_scenes = {};
   state.volume.Reset();
   state.volume_output.Reset();
   state.estimate_output.Reset();
@@ -431,42 +392,6 @@ inline void Destroy() {
   state.local_history = false;
 }
 
-// ID3D11DeviceContext1's PSGetConstantBuffers1 or VSGetConstantBuffers1.
-using BoundConstants = void (STDMETHODCALLTYPE ID3D11DeviceContext1::*)(UINT, UINT, ID3D11Buffer**, UINT*, UINT*);
-
-// Records copies of one stage's bound constants into buffers that persist,
-// one per range. False when a range is not bound in full. Call with
-// state.mutex held.
-inline bool CopyConstants(ID3D11DeviceContext* context, BoundConstants bound, std::span<const ConstantRange> ranges,
-                          std::span<Microsoft::WRL::ComPtr<ID3D11Buffer>> copies) {
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ranged;
-  if (FAILED(context->QueryInterface(IID_PPV_ARGS(&ranged)))) return false;
-  Microsoft::WRL::ComPtr<ID3D11Device> device;
-  context->GetDevice(&device);
-  for (size_t index = 0u; index < ranges.size(); ++index) {
-    const auto& range = ranges[index];
-    Microsoft::WRL::ComPtr<ID3D11Buffer> source;
-    UINT first = 0u;
-    UINT count = 0u;
-    (ranged.Get()->*bound)(range.slot, 1u, &source, &first, &count);
-    if (source == nullptr) return false;
-    D3D11_BUFFER_DESC source_description;
-    source->GetDesc(&source_description);
-    if (first > source_description.ByteWidth / 16u || source_description.ByteWidth - (first * 16u) < range.bytes) return false;
-    if (copies[index] == nullptr) {
-      // Zeros until the list holding the first copy has run; the passes
-      // treat zeros as a draw not yet seen.
-      const std::vector<uint8_t> zeros(range.bytes);
-      const D3D11_BUFFER_DESC copy = {.ByteWidth = range.bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = zeros.data()};
-      if (FAILED(device->CreateBuffer(&copy, &initial, &copies[index]))) return false;
-    }
-    const D3D11_BOX box = {.left = first * 16u, .top = 0u, .front = 0u, .right = (first * 16u) + range.bytes, .bottom = 1u, .back = 1u};
-    context->CopySubresourceRegion(copies[index].Get(), 0u, 0u, 0u, 0u, source.Get(), 0u, &box);
-  }
-  return true;
-}
-
 inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
@@ -493,7 +418,7 @@ inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_occlusion;
   context->PSGetShaderResources(0u, 1u, &rain_occlusion);
   const std::unique_lock lock(state.mutex);
-  if (rain_occlusion == nullptr || !CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
+  if (rain_occlusion == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
   state.rain_occlusion = std::move(rain_occlusion);
   state.engine_volume = texture;
   state.fog_scenes.Add(owner.scene);
@@ -523,41 +448,11 @@ inline void OnShadowedSunDraw(reshade::api::command_list* cmd_list, bool has_wor
     context->PSGetShaderResources(13u, 1u, &world_shadow_mask);
   }
   const std::unique_lock lock(state.mutex);
-  if (shadow_map == nullptr || !CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return;
+  if (shadow_map == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return;
   state.shadow_map = std::move(shadow_map);
   state.cloud_shadow = std::move(cloud_shadow);
   state.world_shadow_mask = std::move(world_shadow_mask);
   state.shadow_scenes.Add(owner.scene);
-}
-
-// Draw callback of the terrain depth and shadow shaders, in any view. Every
-// terrain draw binds the same tile map (VS t0) and height atlas (VS t1), and
-// map-wide values in its material and object constants, so one draw a few
-// times a second keeps them current. A main view build that draws terrain is
-// marked as one, which stays true for every replay of its lists; a map
-// without terrain builds none so marked.
-inline bool OnTerrainDraw(reshade::api::command_list* cmd_list) {
-  if (!volumetric.load(std::memory_order_acquire)) return true;
-  if (const auto owner = engine::views::GetScope().owner; engine::views::IsPresentedMainView(owner) && terrain_scene.exchange(owner.scene, std::memory_order_relaxed) != owner.scene) {
-    const std::unique_lock lock(state.mutex);
-    state.terrain_scenes.Add(owner.scene);
-  }
-  const auto now = std::chrono::steady_clock::now();
-  auto tried = terrain_capture_tried.load(std::memory_order_relaxed);
-  if (now.time_since_epoch().count() - tried < std::chrono::steady_clock::duration(TERRAIN_CAPTURE_INTERVAL).count()
-      || !terrain_capture_tried.compare_exchange_strong(tried, now.time_since_epoch().count(), std::memory_order_relaxed)) {
-    return true;
-  }
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tiles;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> atlas;
-  context->VSGetShaderResources(0u, 1u, &tiles);
-  context->VSGetShaderResources(1u, 1u, &atlas);
-  const std::unique_lock lock(state.mutex);
-  if (tiles == nullptr || atlas == nullptr || !CopyConstants(context, &ID3D11DeviceContext1::VSGetConstantBuffers1, TERRAIN_DRAW_RANGES, state.terrain_constants)) return true;
-  state.terrain_tiles = std::move(tiles);
-  state.terrain_atlas = std::move(atlas);
-  return true;
 }
 
 // Draw callbacks of the lit particle shaders the game draws without the sun's
@@ -970,7 +865,8 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     // 2. What this view build recorded. Without a shadowed sun draw and
     // without terrain every cell is lit, which gives the game's fog.
     const bool shadow_maps = state.shadow_scenes.Has(scene) && state.shadow_map != nullptr;
-    const bool terrain_map = state.terrain_scenes.Has(scene) && state.terrain_tiles != nullptr;
+    const auto terrain_inputs = rendering::terrain::Read(scene);
+    const bool terrain_map = terrain_inputs.drawn;
     const bool terrain = state.controls.terrain_shadows && terrain_map;
     // The local lights of this view build, if Enhanced shadows gathered any:
     // their batch fills its light buffer before the lights draw, which is
@@ -1015,14 +911,14 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     const size_t result = state.frame & 1u;
     const std::array<ID3D11Buffer*, 11> buffers = {
         state.fog_constants[0].Get(),
-        state.terrain_constants[0].Get(),
+        terrain_inputs.constants[0].Get(),
         state.fog_constants[1].Get(),
         state.sun_constants[1].Get(),
         state.fog_constants[2].Get(),
         state.fog_constants[3].Get(),
         state.sun_constants[0].Get(),
         state.sun_constants[2].Get(),
-        state.terrain_constants[1].Get(),
+        terrain_inputs.constants[1].Get(),
         state.previous_scene.Get(),
         state.pass_constants.Get(),
     };
@@ -1041,7 +937,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
     };
     if (terrain) {
-      run(state.terrain_heights_shader.Get(), {state.terrain_tiles.Get(), state.terrain_atlas.Get()}, {state.terrain_heights_output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
+      run(state.terrain_heights_shader.Get(), {terrain_inputs.tiles.Get(), terrain_inputs.atlas.Get()}, {state.terrain_heights_output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
       run(state.terrain_shadow_shader.Get(), {state.terrain_heights_input.Get()}, {state.terrain_shadow_output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
     }
     run(state.visibility_shader.Get(),

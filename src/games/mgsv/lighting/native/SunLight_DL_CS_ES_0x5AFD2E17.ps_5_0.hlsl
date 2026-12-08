@@ -4,6 +4,7 @@
 #include "../../shared.h"
 #include "../shadows/pcss.hlsli"
 #include "../shadows/screen_space_shadows.hlsli"
+#include "../shadows/terrain_shadows.hlsli"
 
 cbuffer cPSScene : register(b2) {
   struct
@@ -294,8 +295,15 @@ void main(
   r0.z = r0.z ? 1 : 0;
   r0.y = r0.y * r0.z;
   r0.y = r0.y * r0.y;
+  // Past the cascades' reach the shadow fades to the terrain's shadow rather
+  // than to full light.
+  float terrain_visibility = 1.0;
+  [branch]
+  if (r0.y > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
+    terrain_visibility = TerrainSunVisibility(mul(float4(r5.xyz, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
+  }
   r0.z = -r0.x;
-  r0.z = 1 + r0.z;
+  r0.z = terrain_visibility + r0.z;
   r0.y = r0.y * r0.z;
   r0.x = r0.x + r0.y;
   r0.y = g_psLight.m_lightParams[6].w;
@@ -460,6 +468,9 @@ void main(
   // captured environment term.
   if (map_debug) {
     o0.rgb = PcssDebug(sun_pcss, uint(CUSTOM_SHADOW_MAP_DEBUG_VIEW), PCSS_MAX_RADIUS);
+  }
+  if (CUSTOM_TERRAIN_SHADOW_DEBUG) {
+    o0.rgb = TerrainShadowDebug(terrain_visibility);
   }
 #ifdef MGSV_CAPTURE_ENVIRONMENT_SPECULAR
   o2 = float4(environment_specular, 1.0);

@@ -1,6 +1,7 @@
 // Port of a native shadowed sun light. The mod adds PCSS shadow-map filtering and
 // Bend Studio's contact shadows, and clears the environment and readiness outputs.
 #include "../shadows/screen_space_shadows.hlsli"
+#include "../shadows/terrain_shadows.hlsli"
 
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:35 2026
 
@@ -367,8 +368,15 @@ void main(
   r0.z = r0.z ? 1 : 0;
   r0.y = r0.y * r0.z;
   r0.y = r0.y * r0.y;
+  // Past the cascades' reach the shadow fades to the terrain's shadow rather
+  // than to full light.
+  float terrain_visibility = 1.0;
+  [branch]
+  if (r0.y > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
+    terrain_visibility = TerrainSunVisibility(mul(float4(r6.xyz, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
+  }
   r0.z = -r0.x;
-  r0.z = 1 + r0.z;
+  r0.z = terrain_visibility + r0.z;
   r0.y = r0.y * r0.z;
   r0.x = r0.x + r0.y;
   r0.y = g_psLight.m_lightParams[6].w;
@@ -555,6 +563,10 @@ void main(
   ApplyBendDebug(contact_shadow, o0.rgb, o1.rgb);
   if (map_debug) {
     o0.rgb = PcssDebug(filtered_shadow, uint(CUSTOM_SHADOW_MAP_DEBUG_VIEW), PCSS_MAX_RADIUS);
+    o1.rgb = 0.0;
+  }
+  if (CUSTOM_TERRAIN_SHADOW_DEBUG) {
+    o0.rgb = TerrainShadowDebug(terrain_visibility);
     o1.rgb = 0.0;
   }
   o2 = float4(0.0, 0.0, 0.0, 1.0);

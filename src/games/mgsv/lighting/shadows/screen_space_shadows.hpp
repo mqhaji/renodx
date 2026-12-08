@@ -20,11 +20,13 @@
 #include "../../rendering/inputs.hpp"
 #include "../../shared.h"
 #include "batch.hpp"
+#include "terrain_shadows.hpp"
 
 // Per-draw setup for Enhanced shadows. Begin runs before each native sun, spot,
 // or point light draw: it checks the draw and binds its contact-shadow mask and
 // light record at t18-t19 for the replacement light shader, which also does the
-// PCSS filtering. End restores the displaced inputs after the draw.
+// PCSS filtering, and for the sun the terrain's shadow at t21-t23
+// (terrain_shadows.hpp). End restores the displaced inputs after the draw.
 namespace mgsv::shadows::screen_space {
 
 inline constexpr GUID SPOTLIGHT_COUNTER_ID = {
@@ -54,6 +56,10 @@ struct __declspec(uuid("F5591171-16BF-4AC9-B341-D74C1F56BDE2")) DrawState {
   uint64_t sun_pass = 0u;
   const ID3D11ShaderResourceView* sun_depth = nullptr;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> sun_views;
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> sun_terrain_views;
+  // A sun draw's inputs at terrain::INPUT_SLOT before Begin took them.
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> displaced_terrain;
+  bool terrain_active = false;
 };
 
 inline void OnInitDevice(reshade::api::device* device) {
@@ -90,6 +96,8 @@ inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
     state->replacement_safe = false;
     state->displaced_pcss_noise.Reset();
     state->pcss_noise_active = false;
+    state->displaced_terrain = {};
+    state->terrain_active = false;
   }
 }
 
@@ -104,6 +112,12 @@ inline void End(reshade::api::command_list* cmd_list) {
     context->PSSetShaderResources(20u, 1u, state->displaced_pcss_noise.GetAddressOf());
     state->displaced_pcss_noise.Reset();
     state->pcss_noise_active = false;
+  }
+  if (state->terrain_active) {
+    const std::array<ID3D11ShaderResourceView*, 3> original = {state->displaced_terrain[0].Get(), state->displaced_terrain[1].Get(), state->displaced_terrain[2].Get()};
+    context->PSSetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(original.size()), original.data());
+    state->displaced_terrain = {};
+    state->terrain_active = false;
   }
   if (!state->active) return;
   const std::array<ID3D11ShaderResourceView*, 2> original = {state->displaced[0].Get(), state->displaced[1].Get()};
@@ -193,8 +207,18 @@ inline void Begin(reshade::api::command_list* cmd_list, const ShaderInjectData& 
     state->displaced[index].Attach(previous[index]);
   }
   state->active = true;
-  constexpr std::array<ID3D11ShaderResourceView*, 2> empty = {};
-  context->PSSetShaderResources(18u, static_cast<UINT>(empty.size()), empty.data());
+  constexpr std::array<ID3D11ShaderResourceView*, 3> empty = {};
+  context->PSSetShaderResources(18u, 2u, empty.data());
+  // The sun's terrain shadow inputs likewise, null until the sweep provides them.
+  if (light_type == 0u) {
+    std::array<ID3D11ShaderResourceView*, 3> previous_terrain = {};
+    context->PSGetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(previous_terrain.size()), previous_terrain.data());
+    for (size_t index = 0u; index < previous_terrain.size(); ++index) {
+      state->displaced_terrain[index].Attach(previous_terrain[index]);
+    }
+    state->terrain_active = true;
+    context->PSSetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(empty.size()), empty.data());
+  }
   const auto describe = []<typename View>(View* view, ViewDescription* result) {
     UINT bytes = sizeof(*result);
     if (SUCCEEDED(view->GetPrivateData(__uuidof(ViewDescription), &bytes, result)) && bytes == sizeof(*result)) return true;
@@ -329,9 +353,15 @@ inline void Begin(reshade::api::command_list* cmd_list, const ShaderInjectData& 
       state->sun_pass = sun_pass;
       state->sun_depth = depth.Get();
       state->sun_views = {result[0], result[1]};
+      state->sun_terrain_views = terrain::Record(cmd_list);
     }
   }
   context->PSSetShaderResources(18u, static_cast<UINT>(result.size()), result.data());
+  if (light_type == 0u) {
+    const std::array<ID3D11ShaderResourceView*, 3> terrain_views = {
+        state->sun_terrain_views[0].Get(), state->sun_terrain_views[1].Get(), state->sun_terrain_views[2].Get()};
+    context->PSSetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(terrain_views.size()), terrain_views.data());
+  }
   // Replace the shader only when the game binds no third target, because the
   // sun replacements write extra outputs there. Failed or stencil-only draws
   // keep their original shader and skip settings injection.

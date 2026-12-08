@@ -34,6 +34,7 @@
 #include "reconstruction/state.hpp"
 #include "rendering/inputs.hpp"
 #include "rendering/producer_records.hpp"
+#include "rendering/terrain.hpp"
 #include "shared.h"
 
 // The game shaders the mod replaces or watches, each with the callbacks that run
@@ -402,10 +403,10 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                           });
   }
   // The terrain depth and shadow draws (NewTerrain_Depth, NewTerrain_Shadow
-  // and the _ln variant of each) show the fog volume where the map's height
-  // textures are.
+  // and the _ln variant of each) show the fog volume and the terrain's sun
+  // shadow where the map's height textures are.
   for (const uint32_t hash : {0x4710870Eu, 0xFC72369Au, 0xD68FF97Au, 0xEAF0D644u}) {
-    shaders.emplace(hash, renodx::mods::shader::CustomShader{.crc32 = hash, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::atmosphere::fog::OnTerrainDraw});
+    shaders.emplace(hash, renodx::mods::shader::CustomShader{.crc32 = hash, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::rendering::terrain::OnTerrainDraw});
   }
   // Enhanced reflections cancel both the general and the sortie-floor native
   // traces. The shared filters are skipped only when they follow a canceled trace.
