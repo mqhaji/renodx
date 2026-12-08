@@ -166,6 +166,13 @@ void main(
   r0.xyw = r0.xyw;
   r2.xyz = r2.xyz;
   r0.x = dot(r0.xyw, r2.xyz);
+  // Skip quads this light adds nothing to.
+  [branch]
+  if (LocalLightSkipsQuad(r0.x, r0.z, 1u)) {
+    o0 = float4(0.0, 0.0, 0.0, 1.0);
+    o1 = float4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
   r1.x = r1.x;
   r1.y = 0.25;
   r0.y = g_MaterialTexture.Sample(g_samplerPoint_Clamp_s, r1.xy).w;

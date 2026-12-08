@@ -249,4 +249,22 @@ void ApplyBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth, ino
   }
 }
 
+// A local light adds nothing where the surface faces away from it (N·L <= 0)
+// and lets none through (translucency t = 0): diffuse is
+// saturate(max(t (1 - (N·L)²) + N·L, t m)) and specular is gated by
+// saturate(4 N·L). Returns true in all four pixels of a 2x2 quad when that
+// holds for each, so the quad can exit before its shadow work. The quad leaves
+// as a whole because the compiler moves later ddx/ddy, and the values they
+// read, past an exit. Debug views that draw this light keep every pixel.
+bool LocalLightSkipsQuad(float n_dot_l, float translucency, uint light_type) {
+  const uint contact_debug = (uint)CUSTOM_CONTACT_SHADOW_DEBUG_VIEW;
+  const bool debug = CUSTOM_MGSV_ENHANCED_SHADOWS && uint(CUSTOM_SHADOW_DEBUG_LIGHT) == light_type
+                     && (CUSTOM_SHADOW_MAP_DEBUG_VIEW >= 0.5 || (contact_debug != 0u && contact_debug != 4u));
+  const float unlit = n_dot_l <= 0.0 && translucency == 0.0 && !debug ? 1.0 : 0.0;
+  // With this pixel unlit, zero differences along its column and along both
+  // rows (the row difference does not change down a column) mean all four are.
+  const float row_difference = ddx_fine(unlit);
+  return unlit == 1.0 && row_difference == 0.0 && ddy_fine(row_difference) == 0.0 && ddy_fine(unlit) == 0.0;
+}
+
 #endif

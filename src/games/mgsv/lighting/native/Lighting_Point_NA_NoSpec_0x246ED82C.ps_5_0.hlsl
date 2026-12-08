@@ -234,6 +234,13 @@ void main(
   r5.xy = r5.xy;
   r5.z = r6.w;
   r7.xyz = r5.xyz / float3(1, 1, 1);
+  // Skip quads this light adds nothing to.
+  [branch]
+  if (LocalLightSkipsQuad(dot(r1.xyw, r3.xyz), r1.z, 2u)) {
+    o0 = float4(0.0, 0.0, 0.0, 1.0);
+    o1 = float4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
   const BendShadow contact_shadow = ReadBendShadow(v0.xy, 2u, g_DepthTexture);
   const bool map_debug = CUSTOM_MGSV_ENHANCED_SHADOWS && CUSTOM_SHADOW_MAP_DEBUG_VIEW >= 0.5
                          && uint(CUSTOM_SHADOW_DEBUG_LIGHT) == 2u;

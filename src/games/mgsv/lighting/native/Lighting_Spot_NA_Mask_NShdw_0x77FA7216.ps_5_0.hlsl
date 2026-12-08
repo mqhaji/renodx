@@ -200,6 +200,13 @@ void main(
   r1.xyz = r1.xyz;
   r7.xyz = r5.xyz;
   r0.w = dot(r7.xyz, r1.xyz);
+  // Skip quads this light adds nothing to.
+  [branch]
+  if (LocalLightSkipsQuad(r0.w, r2.w, 1u)) {
+    o0 = float4(0.0, 0.0, 0.0, 1.0);
+    o1 = float4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
   r0.xyz = -r0.xyz;
   r1.w = dot(r0.xyz, r1.xyz);
   r1.w = r1.w + r1.w;
