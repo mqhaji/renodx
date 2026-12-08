@@ -179,7 +179,7 @@ void main(
   if (shadow_required) {
     [branch]
     if (CUSTOM_MGSV_ENHANCED_SHADOWS) {
-      spot_pcss = FilterSpotShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s,
+      spot_pcss = FilterSpotShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s, g_samplerPoint_Clamp_s,
                                    r9, shadow_projected_dx, shadow_projected_dy,
                                    ReadPcssProjection(g_psScene.m_shadowProjection, (float4x4)0, false), PcssNoise(v0.xy));
     }

@@ -259,7 +259,7 @@ void main(
   if (shadow_required) {
     [branch]
     if (CUSTOM_MGSV_ENHANCED_SHADOWS) {
-      sun_pcss = FilterSunShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s,
+      sun_pcss = FilterSunShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s, g_samplerPoint_Clamp_s,
                                  shadow_projected,
                                  mul(float4(receiver_dx, 0.0), g_psScene.m_shadowProjection).xyz,
                                  mul(float4(receiver_dy, 0.0), g_psScene.m_shadowProjection).xyz, r4.yz,

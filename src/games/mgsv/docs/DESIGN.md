@@ -154,7 +154,7 @@ Where the rays run is decided in section 3.1: in the main block, reading last fr
 
 ### 4.4 Direct light
 
-Enhanced shadows stay as they are. Shadows for the local lights the engine leaves unshadowed need rays, and belong to the ray-traced method.
+Enhanced shadows keep their method: soft filtering of the engine's shadow maps plus contact shadows. Within it they get cheaper and steadier where the maps allow, in the order of [stage 4 step 5](../ROADMAP.md#stage-4-raster-lighting-and-materials). Shadows for the local lights the engine leaves unshadowed need rays, and belong to the ray-traced method.
 
 ### 4.5 Forward-drawn surfaces
 

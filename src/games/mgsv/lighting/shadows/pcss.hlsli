@@ -5,20 +5,31 @@
 // PCSS (percentage-closer soft shadows) for the game's sun/moon, spot, and
 // point-light shadow maps, used by the native light shader replacements. Each
 // filter searches the map for blockers, sizes the soft edge from their distance
-// to the receiver, then filters with hardware depth comparisons. When it cannot
-// (no blocker found, a filter radius under one texel, or no usable projection),
-// it returns filtered = false and the caller runs the native four-tap filter.
-// Shadow-map depth is reversed in all three: larger values are nearer the light.
+// to the receiver, then filters with hardware depth comparisons. A search that
+// finds only blockers is in the umbra and skips the filter. When it cannot
+// filter (no blocker found, a radius under one texel, a receiver plane that
+// reaches a blocker, local-light softness off, or no usable sample), it returns
+// filtered = false and the caller runs the native four-tap filter; with no
+// usable projection the result is also invalid. Shadow-map depth is reversed
+// in all three: larger values are nearer the light.
+// How a valid result was reached, for the Native Fallback debug view.
+static const uint PCSS_OUTCOME_NATIVE = 0u;  // Softness off or no usable sample.
+static const uint PCSS_OUTCOME_FILTERED = 1u;
+static const uint PCSS_OUTCOME_NO_BLOCKER = 2u;
+static const uint PCSS_OUTCOME_UMBRA = 3u;
+static const uint PCSS_OUTCOME_SUBTEXEL = 4u;
+static const uint PCSS_OUTCOME_PLANE = 5u;
 struct PcssResult {
   // The native light shaders square the map visibility they are given, a
   // shaping of their four-tap result. A filtered result is the square root of
   // the share of the source the pixel sees, so that share is what lights it.
   float visibility;
   float blocker_gap;  // Receiver-to-blocker distance in game units.
-  float radius;  // Soft edge radius in game units, before projection to texture UV.
-  uint region;   // Sun cascade or point-light hemisphere, for diagnostics.
+  float radius;       // Soft edge radius in game units, before projection to texture UV.
+  uint region;        // Sun cascade or point-light hemisphere, for diagnostics.
+  uint outcome;       // PCSS_OUTCOME_*, when valid.
   bool valid;
-  bool filtered;  // False asks the caller to evaluate the native four-tap fallback.
+  bool filtered;  // False asks the caller to evaluate the native four-tap filter.
 };
 
 // The native four taps sit about 0.73 texel from the pixel (root mean square),
@@ -26,8 +37,9 @@ struct PcssResult {
 // native filter is the softer of the two, so a soft edge never gets sharper as
 // its radius grows past the switch.
 static const float PCSS_MINIMUM_TEXELS = 1.0;
-// Fixed sample counts keep the shadow path small and predictable.
-static const uint PCSS_SUN_BLOCKER_SAMPLES = 12u;
+// Fixed sample counts keep the shadow path small and predictable. Each blocker
+// sample gathers four texels, and one more gather covers the pixel's own texels.
+static const uint PCSS_SUN_BLOCKER_SAMPLES = 8u;
 static const uint PCSS_LOCAL_BLOCKER_SAMPLES = 4u;
 static const uint PCSS_FILTER_SAMPLES = 4u;
 static const float PCSS_MAX_RADIUS = 0.25;
@@ -82,18 +94,19 @@ PcssProjection CalculatePcssProjection(float4x4 projection, float4x4 cascades, b
 // Golden-angle directions form a disk when combined with the radial spacing below.
 // Precomputing them avoids trigonometry for every sample.
 static const float2 PCSS_DIRECTIONS[12] = {
-    float2(1.00000000, 0.00000000),
-    float2(-0.73736888, 0.67549029),
-    float2(0.08742572, -0.99617104),
-    float2(0.60843886, 0.79360075),
-    float2(-0.98471349, -0.17418195),
-    float2(0.84375529, -0.53672805),
-    float2(-0.25960430, 0.96571507),
-    float2(-0.46090702, -0.88744843),
-    float2(0.93932130, 0.34303863),
-    float2(-0.92434556, 0.38155641),
-    float2(0.42384600, -0.90573427),
-    float2(0.29928386, 0.95416412)};
+  float2(1.00000000, 0.00000000),
+  float2(-0.73736888, 0.67549029),
+  float2(0.08742572, -0.99617104),
+  float2(0.60843886, 0.79360075),
+  float2(-0.98471349, -0.17418195),
+  float2(0.84375529, -0.53672805),
+  float2(-0.25960430, 0.96571507),
+  float2(-0.46090702, -0.88744843),
+  float2(0.93932130, 0.34303863),
+  float2(-0.92434556, 0.38155641),
+  float2(0.42384600, -0.90573427),
+  float2(0.29928386, 0.95416412)
+};
 
 Texture2DArray<float2> shadow_noise : register(t20);
 
@@ -144,17 +157,41 @@ float PcssReceiverBias(float2 depth_gradient, float2 texel) {
   return 2.0 / 16777215.0 + 0.5 * dot(abs(depth_gradient), texel);
 }
 
+// Gather returns the four texels around the queried point in the order
+// (-u, +v), (+u, +v), (+u, -v), (-u, -v), each half a texel away (gather4
+// reference). Querying a texel corner makes those centers exact.
+static const float4 PCSS_GATHER_U = float4(-0.5, 0.5, 0.5, -0.5);
+static const float4 PCSS_GATHER_V = float4(0.5, 0.5, -0.5, -0.5);
+
+float2 PcssGatherCorner(float2 uv, float2 size) {
+  return (floor(uv * size - 0.5) + 1.0) / size;
+}
+
 // Shadow-map debug views: 1 blocker distance, 2 filter radius, 3 visibility,
-// 4 cascade or hemisphere. Magenta means no PCSS result.
+// 4 cascade or hemisphere, 5 native fallback. Magenta means no PCSS result.
+// value.visibility is the map visibility the caller used, filtered or native.
 float3 PcssDebug(PcssResult value, uint view, float max_radius) {
   if (!value.valid) return float3(1.0, 0.0, 1.0);
   switch (view) {
+    case 5u: {
+      // Green filtered; dark green umbra; black no blocker and lit; orange no
+      // blocker but the native taps found shadow (a missed caster); blue under
+      // one texel; red the receiver plane reached a blocker; yellow other native.
+      switch (value.outcome) {
+        case PCSS_OUTCOME_FILTERED:   return float3(0.0, 1.0, 0.0);
+        case PCSS_OUTCOME_UMBRA:      return float3(0.0, 0.35, 0.0);
+        case PCSS_OUTCOME_NO_BLOCKER: return value.visibility < 0.999 ? float3(1.0, 0.5, 0.0) : 0.0;
+        case PCSS_OUTCOME_SUBTEXEL:   return float3(0.0, 0.0, 1.0);
+        case PCSS_OUTCOME_PLANE:      return float3(1.0, 0.0, 0.0);
+      }
+      return float3(1.0, 1.0, 0.0);
+    }
     case 1u: return value.blocker_gap / (1.0 + value.blocker_gap);
     case 2u: return value.radius / max(max_radius, 1e-6);
     case 3u: return value.visibility;
     case 4u: {
-      const float3 colors[4] = {float3(1.0, 0.2, 0.2), float3(0.2, 1.0, 0.2),
-                                float3(0.2, 0.4, 1.0), float3(1.0, 0.8, 0.2)};
+      const float3 colors[4] = { float3(1.0, 0.2, 0.2), float3(0.2, 1.0, 0.2),
+                                 float3(0.2, 0.4, 1.0), float3(1.0, 0.8, 0.2) };
       return colors[value.region];
     }
   }
@@ -164,7 +201,7 @@ float3 PcssDebug(PcssResult value, uint view, float max_radius) {
 // Sun or moon: four cascades share one atlas, one quadrant each. native_uv
 // picks the starting cascade.
 PcssResult FilterSunShadow(Texture2D<float4> shadow_map, SamplerComparisonState comparison,
-                           float3 projected, float3 projected_dx, float3 projected_dy,
+                           SamplerState gather_sampler, float3 projected, float3 projected_dx, float3 projected_dy,
                            float2 native_uv,
                            PcssProjection projection, float4x4 cascades, float2 noise) {
   PcssResult result = (PcssResult)0;
@@ -172,7 +209,8 @@ PcssResult FilterSunShadow(Texture2D<float4> shadow_map, SamplerComparisonState 
 
   uint width, height;
   shadow_map.GetDimensions(width, height);
-  float2 texel = rcp(float2(width, height));
+  float2 size = float2(width, height);
+  float2 texel = rcp(size);
   float2 base_scale = projection.uv_scale;
   float depth_scale = projection.depth_scale;
   float max_radius = PCSS_MAX_RADIUS;
@@ -219,35 +257,48 @@ PcssResult FilterSunShadow(Texture2D<float4> shadow_map, SamplerComparisonState 
   float closest_blocker_gap = 1.0;
   uint blockers = 0u;
   result.valid = true;
-  // Reverse depth grows toward the light. Only samples closer than the biased
-  // receiver count as blockers; measure their gap from the actual receiver.
+  // The last gather covers the pixel's own texels, the rest the disk (min keeps
+  // the unused disk lookup in bounds; fxc evaluates both sides). Reverse depth
+  // grows toward the light. Only texels closer than the biased receiver plane
+  // at their centers count as blockers; measure their gap from the receiver.
   [loop]
-  for (uint sample_index = 0u; sample_index < blocker_samples; ++sample_index) {
-    float2 offset = PcssDisk(sample_index, blocker_samples, rotation, radial_jitter) * max_radius * uv_scale;
-    float2 sample_uv = clamp(uv + offset, tile_min, tile_max);
-    int2 pixel = int2(sample_uv * float2(width, height));
-    float2 center = (float2(pixel) + 0.5) * texel;
-    float reference = receiver_depth + dot(depth_gradient, center - uv) + bias;
-    float blocker_depth = shadow_map.Load(int3(pixel, 0)).x;
-    float depth_gap = blocker_depth - receiver_depth;
-    if (blocker_depth > reference && depth_gap > 0.0) {
-      // Slope correction identifies self-shadowing; it must not move the actual
-      // receiver when measuring how far away a blocker is.
-      gap_sum += depth_gap;
-      closest_blocker_gap = min(closest_blocker_gap, depth_gap);
-      ++blockers;
-    }
+  for (uint sample_index = 0u; sample_index <= blocker_samples; ++sample_index) {
+    float2 offset = sample_index < blocker_samples
+                        ? PcssDisk(min(sample_index, blocker_samples - 1u), blocker_samples, rotation, radial_jitter) * max_radius * uv_scale
+                        : 0.0;
+    float2 corner = PcssGatherCorner(clamp(uv + offset, tile_min + 0.5 * texel, tile_max - 0.5 * texel), size);
+    float4 reference = receiver_depth + bias
+                       + depth_gradient.x * (corner.x - uv.x + PCSS_GATHER_U * texel.x)
+                       + depth_gradient.y * (corner.y - uv.y + PCSS_GATHER_V * texel.y);
+    float4 depth = shadow_map.GatherRed(gather_sampler, corner);
+    // Slope correction identifies self-shadowing; it must not move the actual
+    // receiver when measuring how far away a blocker is.
+    float4 depth_gap = depth - receiver_depth;
+    float4 blocker = float4(depth > reference) * float4(depth_gap > 0.0);
+    gap_sum += dot(blocker, depth_gap);
+    float4 gaps = blocker * depth_gap + (1.0 - blocker);
+    closest_blocker_gap = min(closest_blocker_gap, min(min(gaps.x, gaps.y), min(gaps.z, gaps.w)));
+    blockers += uint(dot(blocker, 1.0));
   }
-  // Sparse searches can miss thin casters. Keep the native filter on a miss.
+  // The native taps read a wider footprint than the pixel's own gather, and a
+  // finer cascade when the search moved, so keep them on a miss.
+  result.outcome = PCSS_OUTCOME_NO_BLOCKER;
   if (blockers == 0u) return result;
   result.blocker_gap = gap_sum / (float(blockers) * depth_per_unit);
   result.radius = min(max_radius, result.blocker_gap * tan(CUSTOM_SHADOW_SOFTNESS * SHADOW_DIRECTIONAL_ANGULAR_RADIUS));
   float2 uv_radius = result.radius * uv_scale;
+  result.outcome = PCSS_OUTCOME_SUBTEXEL;
   if (max(uv_radius.x / texel.x, uv_radius.y / texel.y) <= PCSS_MINIMUM_TEXELS) return result;
   // A local plane is unreliable if extending it across the filter reaches a
   // blocker. Retain native filtering instead of erasing that shadow with bias.
+  result.outcome = PCSS_OUTCOME_PLANE;
   if (dot(abs(depth_gradient), uv_radius) + bias >= closest_blocker_gap) return result;
+  // Every searched texel blocks, and the filter disk lies inside the search.
+  result.filtered = true;
+  result.outcome = PCSS_OUTCOME_UMBRA;
+  if (blockers == 4u * (blocker_samples + 1u)) return result;
 
+  result.outcome = PCSS_OUTCOME_FILTERED;
   float occlusion = 0.0;
   // Sample the estimated source footprint with hardware depth comparisons.
   // Convert native occlusion to visibility; the caller keeps native masks/fades.
@@ -259,12 +310,11 @@ PcssResult FilterSunShadow(Texture2D<float4> shadow_map, SamplerComparisonState 
     occlusion += shadow_map.SampleCmpLevelZero(comparison, sample_uv, reference).x;
   }
   result.visibility = sqrt(saturate(1.0 - occlusion / float(filter_samples)));
-  result.filtered = true;
   return result;
 }
 
 PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState comparison,
-                            float4 projected, float4 projected_dx, float4 projected_dy,
+                            SamplerState gather_sampler, float4 projected, float4 projected_dx, float4 projected_dy,
                             PcssProjection projection, float2 noise) {
   PcssResult result = (PcssResult)0;
   uint width, height;
@@ -277,7 +327,8 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
   if (any(coordinate.xy < 0.0) || any(coordinate.xy > 1.0) || coordinate.z < 0.0 || coordinate.z > 1.0) return result;
   float receiver_distance = projected.w / w_scale;
   float2 focal = projection.uv_scale;
-  float2 texel = rcp(float2(width, height));
+  float2 size = float2(width, height);
+  float2 texel = rcp(size);
   float3 dx = (projected_dx.xyz - coordinate * projected_dx.w) / projected.w;
   float3 dy = (projected_dy.xyz - coordinate * projected_dy.w) / projected.w;
   float2 gradient = PcssDepthGradient(dx.xy, dy.xy, dx.z, dy.z);
@@ -294,21 +345,24 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
   uint blockers = 0u;
   result.valid = true;
   if (light_radius == 0.0) return result;
-  // Convert each blocking depth through z = a + b/w before averaging distance.
-  // Averaging nonlinear depth first would produce a different penumbra size.
+  // As in the sun search, the last gather covers the pixel's own texels.
+  // Convert each blocking depth through z = a + b/w before averaging distance;
+  // averaging nonlinear depth first would produce a different penumbra size.
   [loop]
-  for (uint blocker_index = 0u; blocker_index < blocker_samples; ++blocker_index) {
-    float2 offset = PcssDisk(blocker_index, blocker_samples, rotation, radial_jitter) * max_radius * uv_per_unit;
-    float2 uv = clamp(coordinate.xy + offset, 0.5 * texel, 1.0 - 0.5 * texel);
-    int2 pixel = int2(uv * float2(width, height));
-    float2 center = (float2(pixel) + 0.5) * texel;
-    float reference = coordinate.z + dot(gradient, center - coordinate.xy) + bias;
-    float depth = shadow_map.Load(int3(pixel, 0)).x;
-    if (depth > reference && depth > a) {
-      blocker_sum += b / ((depth - a) * w_scale);
-      ++blockers;
-    }
+  for (uint blocker_index = 0u; blocker_index <= blocker_samples; ++blocker_index) {
+    float2 offset = blocker_index < blocker_samples
+                        ? PcssDisk(min(blocker_index, blocker_samples - 1u), blocker_samples, rotation, radial_jitter) * max_radius * uv_per_unit
+                        : 0.0;
+    float2 corner = PcssGatherCorner(clamp(coordinate.xy + offset, texel, 1.0 - texel), size);
+    float4 reference = coordinate.z + bias
+                       + gradient.x * (corner.x - coordinate.x + PCSS_GATHER_U * texel.x)
+                       + gradient.y * (corner.y - coordinate.y + PCSS_GATHER_V * texel.y);
+    float4 depth = shadow_map.GatherRed(gather_sampler, corner);
+    float4 blocker = float4(depth > reference) * float4(depth > a);
+    blocker_sum += dot(blocker, b / (max(depth - a, 1e-7) * w_scale));
+    blockers += uint(dot(blocker, 1.0));
   }
+  result.outcome = PCSS_OUTCOME_NO_BLOCKER;
   if (blockers == 0u) return result;
   float blocker_distance = blocker_sum / float(blockers);
   result.blocker_gap = max(receiver_distance - blocker_distance, 0.0);
@@ -316,7 +370,13 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
   // blocker. Keep the search bound separate from the calculated filter radius.
   result.radius = min(max_radius, light_radius * result.blocker_gap / max(blocker_distance, 1e-6));
   float2 uv_radius = result.radius * uv_per_unit;
+  result.outcome = PCSS_OUTCOME_SUBTEXEL;
   if (max(uv_radius.x / texel.x, uv_radius.y / texel.y) <= PCSS_MINIMUM_TEXELS) return result;
+  result.filtered = true;
+  result.outcome = PCSS_OUTCOME_UMBRA;
+  if (blockers == 4u * (blocker_samples + 1u)) return result;
+
+  result.outcome = PCSS_OUTCOME_FILTERED;
   float occlusion = 0.0;
   [loop]
   for (uint filter_index = 0u; filter_index < filter_samples; ++filter_index) {
@@ -326,7 +386,6 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
     occlusion += shadow_map.SampleCmpLevelZero(comparison, uv, reference).x;
   }
   result.visibility = sqrt(saturate(1.0 - occlusion / float(filter_samples)));
-  result.filtered = true;
   return result;
 }
 
@@ -350,7 +409,7 @@ float3 UnprojectPointShadow(float2 uv, float2 size) {
 }
 
 PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonState comparison,
-                             float3 position, float3 position_dx, float3 position_dy,
+                             SamplerState gather_sampler, float3 position, float3 position_dx, float3 position_dy,
                              float inverse_range, float2 noise) {
   PcssResult result = (PcssResult)0;
   result.region = position.z > 0.0 ? 1u : 0u;
@@ -397,30 +456,50 @@ PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonStat
   // Bound the angular footprint before projecting it. This also avoids a
   // search spanning most of the sphere when a receiver is inside the light.
   float search_spread = min(max_radius / receiver_distance, 0.5);
+  // As in the sun search, the last gather covers the pixel's own texels. Each
+  // texel is tested along its own direction. Each hemisphere's last column and
+  // the last row lie outside its disk; the native taps never read them.
+  float half_corner_limit = 0.5 - 2.0 * texel.x;
   [loop]
-  for (uint blocker_index = 0u; blocker_index < blocker_samples; ++blocker_index) {
-    float2 offset = PcssDisk(blocker_index, blocker_samples, float2(1.0, 0.0), radial_jitter) * search_spread;
+  for (uint blocker_index = 0u; blocker_index <= blocker_samples; ++blocker_index) {
+    float2 offset = blocker_index < blocker_samples
+                        ? PcssDisk(min(blocker_index, blocker_samples - 1u), blocker_samples, float2(1.0, 0.0), radial_jitter) * search_spread
+                        : 0.0;
     float3 ray = direction + tangent * offset.x + bitangent * offset.y;
-    float2 uv = clamp(ProjectPointShadow(ray, size), 0.5 * texel, 1.0 - 0.5 * texel);
-    int2 pixel = int2(uv * size);
-    float3 sample_direction = UnprojectPointShadow((float2(pixel) + 0.5) * texel, size);
-    float plane_dot = dot(plane_normal, sample_direction);
-    if (abs(plane_dot) <= 1e-20) continue;
-    float sample_distance = plane_distance / plane_dot;
-    if (sample_distance <= 0.0) continue;
-    float depth = shadow_map.Load(int3(pixel, 0)).x;
-    if (depth > 1.0 - sample_distance * inverse_range + bias) {
-      blocker_sum += (1.0 - depth) / inverse_range;
-      ++blockers;
+    float2 projected_uv = ProjectPointShadow(ray, size);
+    float half_start = projected_uv.x < 0.5 ? 0.0 : 0.5;
+    float2 corner = clamp(PcssGatherCorner(projected_uv, size), float2(half_start + texel.x, texel.y),
+                          float2(half_start + half_corner_limit, 1.0 - 2.0 * texel.y));
+    float4 depth = shadow_map.GatherRed(gather_sampler, corner);
+    [unroll]
+    for (uint texel_index = 0u; texel_index < 4u; ++texel_index) {
+      float3 sample_direction = UnprojectPointShadow(
+          corner + float2(PCSS_GATHER_U[texel_index], PCSS_GATHER_V[texel_index]) * texel, size);
+      float plane_dot = dot(plane_normal, sample_direction);
+      if (abs(plane_dot) <= 1e-20) continue;
+      float sample_distance = plane_distance / plane_dot;
+      if (sample_distance <= 0.0) continue;
+      if (depth[texel_index] > 1.0 - sample_distance * inverse_range + bias) {
+        blocker_sum += (1.0 - depth[texel_index]) / inverse_range;
+        ++blockers;
+      }
     }
   }
+  result.outcome = PCSS_OUTCOME_NO_BLOCKER;
   if (blockers == 0u) return result;
   float blocker_distance = blocker_sum / float(blockers);
   result.blocker_gap = max(receiver_distance - blocker_distance, 0.0);
   result.radius = min(max_radius, light_radius * result.blocker_gap / max(blocker_distance, 1e-6));
   float filter_spread = min(result.radius / receiver_distance, search_spread);
   // The native four taps cover smaller footprints more reliably.
+  result.outcome = PCSS_OUTCOME_SUBTEXEL;
   if (filter_spread * min(float(width) * 0.25, float(height) * 0.5) <= PCSS_MINIMUM_TEXELS) return result;
+  // Only a search whose every texel faced the receiver plane can be an umbra.
+  result.outcome = PCSS_OUTCOME_UMBRA;
+  if (blockers == 4u * (blocker_samples + 1u)) {
+    result.filtered = true;
+    return result;
+  }
   float occlusion = 0.0;
   uint samples = 0u;
   // Ignore rays that cannot intersect the receiver plane. Average only valid
@@ -437,9 +516,11 @@ PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonStat
     occlusion += shadow_map.SampleCmpLevelZero(comparison, uv, 1.0 - sample_distance * inverse_range + bias).x;
     ++samples;
   }
+  result.outcome = PCSS_OUTCOME_NATIVE;
   if (samples > 0u) {
     result.visibility = sqrt(saturate(1.0 - occlusion / float(samples)));
     result.filtered = true;
+    result.outcome = PCSS_OUTCOME_FILTERED;
   }
   return result;
 }

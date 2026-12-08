@@ -310,7 +310,7 @@ void main(
   PcssResult filtered_shadow = (PcssResult)0;
   [branch]
   if (CUSTOM_MGSV_ENHANCED_SHADOWS && shadow_required) {
-    filtered_shadow = FilterSunShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s,
+    filtered_shadow = FilterSunShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s, g_samplerPoint_Clamp_s,
                                       shadow_projected, shadow_projected_dx, shadow_projected_dy, r9.yz,
                                       ReadPcssProjection(g_psScene.m_shadowProjection, g_psScene.m_shadowProjection2, true),
                                       g_psScene.m_shadowProjection2, PcssNoise(v0.xy));

@@ -236,7 +236,7 @@ void main(
   PcssResult filtered_shadow = (PcssResult)0;
   [branch]
   if (CUSTOM_MGSV_ENHANCED_SHADOWS && shadow_required) {
-    filtered_shadow = FilterPointShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s,
+    filtered_shadow = FilterPointShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s, g_samplerPoint_Clamp_s,
                                         shadow_projected, shadow_projected_dx, shadow_projected_dy,
                                         g_psLight.m_lightParams[7].z, PcssNoise(v0.xy));
   }

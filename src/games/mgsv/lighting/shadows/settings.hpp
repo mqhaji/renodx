@@ -84,8 +84,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 0.f,
               .label = "Shadow Map Debug View",
               .section = "Direct Lighting (Advanced)",
-              .tooltip = "Replaces the Debug Light's direct light with a step of its shadow-map filter. Surface color, other lights, GI and fog still show. Blocker Distance shows distance / (1 + distance) in game units; Filter Radius is relative to its 0.25-unit cap; Map Visibility is the value handed to the game's shader. Magenta marks pixels the filter could not project, and for the sun every pixel when Shadow Softness is 0%.",
-              .labels = {"Off", "Blocker Distance", "Filter Radius", "Map Visibility", "Cascade / Hemisphere"},
+              .tooltip = "Replaces the Debug Light's direct light with a step of its shadow-map filter. Surface color, other lights, GI and fog still show. Blocker Distance shows distance / (1 + distance) in game units; Filter Radius is relative to its 0.25-unit cap; Map Visibility is the value handed to the game's shader. Native Fallback shows how the soft filter ended: green filtered, dark green inside a full shadow. Where it left the game's four hard taps in place: black no shadow nearby, orange a caster the search missed, blue an edge under one texel, red a surface whose slope across the filter reaches the caster, yellow no usable sample (for local lights, every pixel when Shadow Softness is 0%). Magenta marks pixels the filter could not project, and for the sun every pixel when Shadow Softness is 0%.",
+              .labels = {"Off", "Blocker Distance", "Filter Radius", "Map Visibility", "Cascade / Hemisphere", "Native Fallback"},
               .is_visible = is_shadows_enhanced,
           },
           new renodx::utils::settings::Setting{

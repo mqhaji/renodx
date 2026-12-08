@@ -185,7 +185,7 @@ void main(
   if (shadow_required) {
     [branch]
     if (CUSTOM_MGSV_ENHANCED_SHADOWS) {
-      point_pcss = FilterPointShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s,
+      point_pcss = FilterPointShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap_s, g_samplerPoint_Clamp_s,
                                      point_shadow_position, point_shadow_dx, point_shadow_dy,
                                      g_psLight.m_lightParams[7].z, PcssNoise(v0.xy));
     }
