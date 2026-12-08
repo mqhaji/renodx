@@ -69,7 +69,8 @@ enum class Entry : uint8_t {
   POINT_LIGHT_DRAW,
   SPOT_LIGHT_DRAW,
 
-  // Render size and depth of field at output size (reconstruction/resolution.hpp).
+  // Render size, and depth of field and level of detail at output size
+  // (reconstruction/resolution.hpp).
   DG_START,
   DEPTH_OF_FIELD_DRAW,
   DEPTH_OF_FIELD_SET_RENDER_AREA,
@@ -77,6 +78,12 @@ enum class Entry : uint8_t {
   DEPTH_OF_FIELD_NEAR_RADIUS_CAP,
   DEPTH_OF_FIELD_SCATTER_SCALE,
   DEPTH_OF_FIELD_REFERENCE_WIDTH,
+  VIEWPORT_CALC_LOD_PARAMETER,
+  VIEWPORT_GET_DRAW_LOD_PARAMETER,
+  VIEWPORT_GET_MODEL_LOD_PARAMETER,
+  VIEWPORT_GET_SHADOW_LOD_PARAMETER,
+  VIEWPORT_GET_REJECT_WIDTH,
+  LOD_REJECTION_WIDTH,
 
   // Projection jitter (reconstruction/projection_jitter.hpp).
   FORWARD_RENDERING_PRE_EXEC,
@@ -189,7 +196,8 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::POINT_LIGHT_DRAW, .name = "fox::gr::dg::plugins::PointLightRenderer::Draw", .rva = 0x2F9D00u, .bytes = "40 55 56 57 41 56 41 57 B8 B0 1A 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8D 6C 24 40"},
     {.entry = Entry::SPOT_LIGHT_DRAW, .name = "fox::gr::dg::plugins::SpotLightRenderer::Draw", .rva = 0x2FA0B0u, .bytes = "40 55 56 57 41 56 41 57 B8 D0 1A 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8D 6C 24 40"},
 
-    // Render size and depth of field at output size (reconstruction/resolution.hpp).
+    // Render size, and depth of field and level of detail at output size
+    // (reconstruction/resolution.hpp).
     {.entry = Entry::DG_START, .name = "fox::gr::dg::DgDx11::Start", .rva = 0x24C220u, .bytes = "40 53 48 83 EC 20 48 8B D9 8B 89 98 01 00 00"},
     {.entry = Entry::DEPTH_OF_FIELD_DRAW, .name = "fox::gr::dg::plugins::DepthOfFieldDx11::Draw", .rva = 0x2F1780u, .bytes = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48"},
     {.entry = Entry::DEPTH_OF_FIELD_SET_RENDER_AREA, .name = "fox::gr::dg::DgResources::SetRenderArea", .rva = 0x2F64A0u, .bytes = "48 89 5C 24 20 48 89 4C 24 08 55 56 57 41 54 41"},
@@ -197,6 +205,12 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::DEPTH_OF_FIELD_NEAR_RADIUS_CAP, .name = "depth of field scatter: near radius cap of 6", .rva = 0x20AAE50u, .bytes = "00 00 C0 40"},
     {.entry = Entry::DEPTH_OF_FIELD_SCATTER_SCALE, .name = "depth of field scatter: blur scale of 0.85", .rva = 0x211E04Cu, .bytes = "9A 99 59 3F"},
     {.entry = Entry::DEPTH_OF_FIELD_REFERENCE_WIDTH, .name = "depth of field scatter: reciprocal of its 1920-pixel reference width", .rva = 0x211E048u, .bytes = "89 88 08 3A"},
+    {.entry = Entry::VIEWPORT_CALC_LOD_PARAMETER, .name = "fox::gr::Viewport::CalcLodParameter", .rva = 0x1B87B0u, .bytes = "F3 0F 10 05 ?? ?? ?? ?? 48 8B 91 70 05 00 00 8B 05 ?? ?? ?? ??"},
+    {.entry = Entry::VIEWPORT_GET_DRAW_LOD_PARAMETER, .name = "fox::gr::Viewport::GetDrawLodCalculationParameter", .rva = 0x1BA370u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 08 06 00 00"},
+    {.entry = Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER, .name = "fox::gr::Viewport::GetDrawModelLodCalculationParameter", .rva = 0x1BA3E0u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 0C 06 00 00"},
+    {.entry = Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER, .name = "fox::gr::Viewport::GetShadowLodCalculationParameter", .rva = 0x1BA740u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 10 06 00 00"},
+    {.entry = Entry::VIEWPORT_GET_REJECT_WIDTH, .name = "fox::gr::Viewport::GetRejectCalculationScreenWidth", .rva = 0x1BA710u, .bytes = "8B 15 ?? ?? ?? ?? 48 8B 81 70 05 00 00 85 D2 75 06 8B 91 D8 05 00 00"},
+    {.entry = Entry::LOD_REJECTION_WIDTH, .name = "fox::gr::g_LodRejectionVirtualWidthSize", .rva = 0x2B73434u},
 
     // Projection jitter (reconstruction/projection_jitter.hpp).
     {.entry = Entry::FORWARD_RENDERING_PRE_EXEC, .name = "fox::gr::PluginForwardRendering::PreExec", .rva = 0x1CD460u, .bytes = "40 53 48 83 EC 20 8B 0D 4C 7D 81 02 49 8B D8 E8"},
@@ -259,6 +273,11 @@ struct Reference {
 
 inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::RENDER_TARGET_RESTORE_WITH_RESIZE, .instruction = 6, .displacement = 3u, .length = 7u, .target = Entry::RENDER_TARGET_MANAGER},
+    Reference{.source = Entry::VIEWPORT_CALC_LOD_PARAMETER, .instruction = 15, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
+    Reference{.source = Entry::VIEWPORT_GET_DRAW_LOD_PARAMETER, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
+    Reference{.source = Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
+    Reference{.source = Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
+    Reference{.source = Entry::VIEWPORT_GET_REJECT_WIDTH, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
     Reference{.source = Entry::PROJECTION_COMMIT, .instruction = 21, .displacement = 1u, .length = 5u, .target = Entry::SHADER_MANAGER_SET_VIEW_MATRIX},
     Reference{.source = Entry::PROJECTION_COMMIT, .instruction = -63, .displacement = 3u, .length = 7u, .target = Entry::SHADER_MANAGER},
     Reference{.source = Entry::RENDER_SET_VIEW_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SHADER_MANAGER_SET_VIEW_MATRIX},
@@ -325,6 +344,9 @@ enum class Field : uint8_t {
   VIEWPORT_HEIGHT,
   VIEWPORT_FLAGS,
   VIEWPORT_FLAG_BUILD,
+  VIEWPORT_LOD_SCALE_1,
+  VIEWPORT_LOD_SCALE_2,
+  VIEWPORT_LOD_SCALE_3,
 
   // fox::gr::Render.
   RENDER_INFO,
@@ -428,6 +450,9 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
     {.field = Field::VIEWPORT_HEIGHT, .name = "fox::gr::Viewport: height", .value = 0x5DCu, .source = Entry::RENDER_BUILD_RENDERING, .instruction = 0x121u, .position = 3u, .size = 4u},
     {.field = Field::VIEWPORT_FLAGS, .name = "fox::gr::Viewport: flags", .value = 0x6E2u, .source = Entry::RENDER_BUILD_RENDERING, .instruction = 0x10Fu, .position = 2u, .size = 4u},
     {.field = Field::VIEWPORT_FLAG_BUILD, .name = "fox::gr::Viewport flags: bit buildRendering requires before it uses the viewport", .value = 0x1u, .source = Entry::RENDER_BUILD_RENDERING, .instruction = 0x10Fu, .position = 6u, .size = 1u},
+    {.field = Field::VIEWPORT_LOD_SCALE_1, .name = "fox::gr::Viewport: first level-of-detail scale in proportion to the width", .value = 0x608u, .source = Entry::VIEWPORT_CALC_LOD_PARAMETER, .instruction = 0x7Au, .position = 4u, .size = 4u},
+    {.field = Field::VIEWPORT_LOD_SCALE_2, .name = "fox::gr::Viewport: second level-of-detail scale in proportion to the width", .value = 0x60Cu, .source = Entry::VIEWPORT_CALC_LOD_PARAMETER, .instruction = 0xF7u, .position = 4u, .size = 4u},
+    {.field = Field::VIEWPORT_LOD_SCALE_3, .name = "fox::gr::Viewport: third level-of-detail scale in proportion to the width", .value = 0x610u, .source = Entry::VIEWPORT_CALC_LOD_PARAMETER, .instruction = 0xBDu, .position = 4u, .size = 4u},
 
     // fox::gr::Render.
     {.field = Field::RENDER_INFO, .name = "fox::gr::Render: render info", .value = 0x98u, .source = Entry::RENDER_BUILD_RENDERING, .instruction = 0x5Au, .position = 3u, .size = 4u},

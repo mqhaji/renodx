@@ -37,7 +37,8 @@
 // frame's views, writes the planned render size into the backend's resize
 // request, so the engine resizes through its normal update. The
 // depth-of-field hooks make the native scatter depth of field work at output
-// size, since it runs after reconstruction.
+// size, since it runs after reconstruction. The level-of-detail hooks give the
+// main view the level of detail of a native view at output size.
 namespace mgsv::reconstruction::resolution {
 
 enum class Quality : uint8_t {
@@ -151,14 +152,28 @@ using DofDimensions = void(__fastcall*)(void* resources, uint32_t width, uint32_
 using DofSprites = void(__fastcall*)(void* effect, uint32_t width, uint32_t height, uint8_t level, char near_layer,
                                      float parameter6, float parameter7, float parameter8, float parameter9,
                                      float parameter10, float parameter11);
+using CalcLod = void(__fastcall*)(uint8_t* viewport);
+// The getters return four floats; the first grows with the view's width.
+using GetLodParameters = float*(__fastcall*)(const uint8_t* viewport, float* parameters);
+using GetRejectWidth = float(__fastcall*)(const uint8_t* viewport);
 inline BackendStep backend_step = nullptr;
 inline DofDraw dof_draw = nullptr;
 inline DofDimensions dof_dimensions = nullptr;
 inline DofSprites dof_sprites = nullptr;
+inline CalcLod calc_lod = nullptr;
+inline GetLodParameters get_draw_lod = nullptr;
+inline GetLodParameters get_model_lod = nullptr;
+inline GetLodParameters get_shadow_lod = nullptr;
+inline GetRejectWidth get_reject_width = nullptr;
+inline const int32_t* lod_rejection_width = nullptr;
 inline uintptr_t backend_step_entry = 0u;
+// The main view and its level-of-detail scale, set by HookCalcLod on the build
+// thread before the view's jobs start, and read by the getters those jobs call.
+inline std::atomic<uintptr_t> lod_viewport = 0u;
+inline std::atomic<float> lod_scale = 1.f;
 
-// The hooked functions, and the depth-of-field scatter constants the output-size
-// rescaling depends on.
+// The hooked functions, the depth-of-field scatter constants the output-size
+// rescaling depends on, and the level-of-detail width a script can set.
 inline constexpr std::array REQUIRED_ENTRIES = {
     engine::Entry::DG_START,
     engine::Entry::DEPTH_OF_FIELD_DRAW,
@@ -167,6 +182,12 @@ inline constexpr std::array REQUIRED_ENTRIES = {
     engine::Entry::DEPTH_OF_FIELD_NEAR_RADIUS_CAP,
     engine::Entry::DEPTH_OF_FIELD_SCATTER_SCALE,
     engine::Entry::DEPTH_OF_FIELD_REFERENCE_WIDTH,
+    engine::Entry::VIEWPORT_CALC_LOD_PARAMETER,
+    engine::Entry::VIEWPORT_GET_DRAW_LOD_PARAMETER,
+    engine::Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER,
+    engine::Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER,
+    engine::Entry::VIEWPORT_GET_REJECT_WIDTH,
+    engine::Entry::LOD_REJECTION_WIDTH,
 };
 inline constexpr std::array REQUIRED_FIELDS = {
     engine::Field::BACKEND_WANTED_SIZE,
@@ -174,6 +195,9 @@ inline constexpr std::array REQUIRED_FIELDS = {
     engine::Field::BACKEND_FLAG_RESIZE,
     engine::Field::BACKEND_FLAG_VIDEO_SETTINGS,
     engine::Field::BACKEND_RENDER_SIZE,
+    engine::Field::VIEWPORT_LOD_SCALE_1,
+    engine::Field::VIEWPORT_LOD_SCALE_2,
+    engine::Field::VIEWPORT_LOD_SCALE_3,
 };
 inline constexpr engine::Requirement REQUIREMENT = {.feature = "Upscaling (DLSS and FSR below native resolution)", .entries = REQUIRED_ENTRIES, .fields = REQUIRED_FIELDS};
 
@@ -339,6 +363,57 @@ inline void __fastcall HookDofSprites(void* effect, uint32_t width, uint32_t hei
   dof_sprites(effect, width, height, level, near_layer, parameter6, parameter7, parameter8, parameter9, parameter10, parameter11);
 }
 
+// The engine bases a view's level of detail on its width, or on one fixed
+// width for every view when that global is set, which no longer depends on
+// the render size. CalcLodParameter stores three scales in the view; four
+// getters compute one more term each time from the width. buildRendering
+// calls CalcLodParameter just before InitViewport, so the main view is the
+// one view tracking matched in the previous frame. All are raised to what a
+// view at output width gets; other views keep theirs.
+inline void __fastcall HookCalcLod(uint8_t* viewport) {
+  calc_lod(viewport);
+  const auto address = reinterpret_cast<uintptr_t>(viewport);
+  const auto presentation = engine::views::GetPresentationOwner();
+  if (presentation.viewport != address) {
+    // A view that is no longer the main view gets its own level of detail.
+    auto expected = address;
+    lod_viewport.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel);
+    return;
+  }
+  float scale = 1.f;
+  if (*lod_rejection_width == 0) {
+    const std::shared_lock lock(sizing_state.mutex);
+    // The render size, not the plan's: after a quality change the backend
+    // renders at the previous size until its next Start.
+    const uint32_t output = sizing_state.requested.output.width;
+    const uint32_t render = sizing_state.actual.width;
+    if (presentation.backend == sizing_state.backend && presentation.generation == sizing_state.presentation_generation
+        && render != 0u && render < output) {
+      scale = static_cast<float>(output) / static_cast<float>(render);
+    }
+  }
+  lod_scale.store(scale, std::memory_order_relaxed);
+  lod_viewport.store(address, std::memory_order_release);
+  for (const auto field : std::array{engine::Field::VIEWPORT_LOD_SCALE_1, engine::Field::VIEWPORT_LOD_SCALE_2, engine::Field::VIEWPORT_LOD_SCALE_3}) {
+    *reinterpret_cast<float*>(viewport + engine::Value(field)) *= scale;
+  }
+}
+
+inline float LodScale(const uint8_t* viewport) {
+  return (reinterpret_cast<uintptr_t>(viewport) == lod_viewport.load(std::memory_order_acquire) ? lod_scale.load(std::memory_order_relaxed) : 1.f);
+}
+
+template <GetLodParameters* ORIGINAL>
+inline float* __fastcall HookGetLodParameters(const uint8_t* viewport, float* parameters) {
+  (*ORIGINAL)(viewport, parameters);
+  parameters[0] *= LodScale(viewport);
+  return parameters;
+}
+
+inline float __fastcall HookGetRejectWidth(const uint8_t* viewport) {
+  return get_reject_width(viewport) * LodScale(viewport);
+}
+
 inline void OnInitDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11 || installed.load(std::memory_order_acquire)) return;
   if (!engine::Verified(REQUIREMENT)) {
@@ -350,6 +425,12 @@ inline void OnInitDevice(reshade::api::device* device) {
   dof_draw = reinterpret_cast<DofDraw>(engine::Address(engine::Entry::DEPTH_OF_FIELD_DRAW));
   dof_dimensions = reinterpret_cast<DofDimensions>(engine::Address(engine::Entry::DEPTH_OF_FIELD_SET_RENDER_AREA));
   dof_sprites = reinterpret_cast<DofSprites>(engine::Address(engine::Entry::DEPTH_OF_FIELD_DRAW_SPRITE_SUB));
+  calc_lod = reinterpret_cast<CalcLod>(engine::Address(engine::Entry::VIEWPORT_CALC_LOD_PARAMETER));
+  get_draw_lod = reinterpret_cast<GetLodParameters>(engine::Address(engine::Entry::VIEWPORT_GET_DRAW_LOD_PARAMETER));
+  get_model_lod = reinterpret_cast<GetLodParameters>(engine::Address(engine::Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER));
+  get_shadow_lod = reinterpret_cast<GetLodParameters>(engine::Address(engine::Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER));
+  get_reject_width = reinterpret_cast<GetRejectWidth>(engine::Address(engine::Entry::VIEWPORT_GET_REJECT_WIDTH));
+  lod_rejection_width = reinterpret_cast<const int32_t*>(engine::Address(engine::Entry::LOD_REJECTION_WIDTH));
   HMODULE pinned = nullptr;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                          reinterpret_cast<LPCWSTR>(&HookBackendStep), &pinned)
@@ -359,13 +440,18 @@ inline void OnInitDevice(reshade::api::device* device) {
       || DetourAttach(reinterpret_cast<void**>(&backend_step), reinterpret_cast<void*>(HookBackendStep)) != NO_ERROR
       || DetourAttach(reinterpret_cast<void**>(&dof_draw), reinterpret_cast<void*>(HookDofDraw)) != NO_ERROR
       || DetourAttach(reinterpret_cast<void**>(&dof_dimensions), reinterpret_cast<void*>(HookDofDimensions)) != NO_ERROR
-      || DetourAttach(reinterpret_cast<void**>(&dof_sprites), reinterpret_cast<void*>(HookDofSprites)) != NO_ERROR) {
+      || DetourAttach(reinterpret_cast<void**>(&dof_sprites), reinterpret_cast<void*>(HookDofSprites)) != NO_ERROR
+      || DetourAttach(reinterpret_cast<void**>(&calc_lod), reinterpret_cast<void*>(HookCalcLod)) != NO_ERROR
+      || DetourAttach(reinterpret_cast<void**>(&get_draw_lod), reinterpret_cast<void*>(HookGetLodParameters<&get_draw_lod>)) != NO_ERROR
+      || DetourAttach(reinterpret_cast<void**>(&get_model_lod), reinterpret_cast<void*>(HookGetLodParameters<&get_model_lod>)) != NO_ERROR
+      || DetourAttach(reinterpret_cast<void**>(&get_shadow_lod), reinterpret_cast<void*>(HookGetLodParameters<&get_shadow_lod>)) != NO_ERROR
+      || DetourAttach(reinterpret_cast<void**>(&get_reject_width), reinterpret_cast<void*>(HookGetRejectWidth)) != NO_ERROR) {
     DetourTransactionAbort();
     return;
   }
   if (DetourTransactionCommit() != NO_ERROR) return;
   installed.store(true, std::memory_order_release);
-  logging::Info("installed native render-size and output-size DoF hooks");
+  logging::Info("installed native render-size, output-size DoF and level-of-detail hooks");
 }
 
 inline void Use(DWORD reason) {
