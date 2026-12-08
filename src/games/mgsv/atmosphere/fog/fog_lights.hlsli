@@ -6,20 +6,22 @@
 // draws (lighting/shadows/batch.hpp), and the bins the fog sorts them into.
 //
 // The buffer starts with a header vector whose x holds the light count as raw
-// bits. Each light then has 17 vectors: the 11 of its draw's light constants
-// (cPSLight), a kind vector, 4 of its shadow-map projection, and its falloff
-// limits (m_materials[7] of its draw). Positions and directions are in view
-// space. Of the light constants: [3] position, [4] color, [5] the direction a
-// spot points, [6] falloff coefficients, [7] a spot's cone (the cosine its
-// light starts at, a scale, a power), [8].y the scale of its diffuse light.
+// bits. Each light then has 21 vectors: the 11 of its draw's light constants
+// (cPSLight), a kind vector, 4 of its shadow-map projection, its falloff
+// limits (m_materials[7] of its draw), and 4 of its clipping box (FogLightBox).
+// Positions and directions are in view space. Of the light constants: [3]
+// position, [4] color, [5] the direction a spot points, [6] falloff
+// coefficients, [7] a spot's cone (the cosine its light starts at, a scale, a
+// power), [8].y the scale of its diffuse light.
 // The kind's x is 1 or 3 for a spot and 2 or 4 for a point light; 3 and 4
 // fall off as 1 - k d^16 where 1 and 2 fall off as 1 - k d^4.
 
 #include "./fog_volume.hlsli"
 
-static const uint FOG_LIGHT_VECTORS = 17u;
+static const uint FOG_LIGHT_VECTORS = 21u;
 static const uint FOG_LIGHT_KIND = 11u;
 static const uint FOG_LIGHT_FALLOFF_LIMITS = 16u;
+static const uint FOG_LIGHT_BOX = 17u;
 
 // A bin is this many cells a side and this many slices deep, and keeps at
 // most this many lights: the ones that light it most.
@@ -54,6 +56,38 @@ Buffer<float4> fog_spot_shadows : register(t9);
 
 float4 FogLightVector(uint light, uint vector_index) {
   return fog_lights.Load(1u + light * FOG_LIGHT_VECTORS + vector_index);
+}
+
+// The game lights nothing outside a light's clipping box. In the buffer: the
+// box's three axes, each with half its length along it in w, then its center
+// with a w of 1. A light without a box has zeros.
+struct FogLightBox {
+  float3 axes[3];
+  float3 half_size;
+  float3 center;
+  bool clips;
+};
+
+FogLightBox FogLightClippingBox(uint light) {
+  FogLightBox box = (FogLightBox)0;
+  const float4 center = FogLightVector(light, FOG_LIGHT_BOX + 3u);
+  box.center = center.xyz;
+  box.clips = center.w > 0.0;
+  if (box.clips) {
+    [unroll]
+    for (uint axis = 0u; axis < 3u; ++axis) {
+      const float4 stored = FogLightVector(light, FOG_LIGHT_BOX + axis);
+      box.axes[axis] = stored.xyz;
+      box.half_size[axis] = stored.w;
+    }
+  }
+  return box;
+}
+
+// A point's distance from the box's center along each of its axes.
+float3 FogBoxPlace(FogLightBox box, float3 position) {
+  const float3 offset = position - box.center;
+  return float3(dot(box.axes[0], offset), dot(box.axes[1], offset), dot(box.axes[2], offset));
 }
 
 // The bins along x and y for a volume of this many cells per slice.

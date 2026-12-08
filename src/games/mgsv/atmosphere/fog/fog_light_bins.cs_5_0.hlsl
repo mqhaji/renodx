@@ -5,12 +5,12 @@
 //
 // A bin is a block of cells: FOG_BIN_CELLS a side on screen and
 // FOG_BIN_SLICES deep. One thread per bin keeps the lights whose reach
-// touches the bin (for a spot, whose cone does), and of those the
-// FOG_BIN_LIGHTS that light the bin most. Choosing by strength and not by
-// order keeps a crowded bin's choice the same from frame to frame. In a full
-// bin the weakest kept light fades out over the last doubling above the
-// strongest one left out, so the two trade places as the camera moves without
-// the bin's block of cells changing at once.
+// touches the bin (for a spot, whose cone does) and whose clipping box does
+// too, and of those the FOG_BIN_LIGHTS that light the bin most. Choosing by
+// strength and not by order keeps a crowded bin's choice the same from frame
+// to frame. In a full bin the weakest kept light fades out over the last
+// doubling above the strongest one left out, so the two trade places as the
+// camera moves without the bin's block of cells changing at once.
 //
 // A group's 64 bins lie side by side at one depth or two, and most lights
 // reach only a few depths. So the group first goes through the lights once,
@@ -121,6 +121,12 @@ void FogBinBox(uint3 first, uint3 last, uint2 cells, out float3 lower, out float
         const float sine = sqrt(1.0 - cosine * cosine);
         if (along < -radius || cosine * sqrt(max(distance_squared - along * along, 0.0)) - along * sine > radius) continue;
       }
+    }
+    // Skip a bin wholly outside the light's clipping box.
+    const FogLightBox box = FogLightClippingBox(light);
+    if (box.clips) {
+      const float3 outside = max(abs(FogBoxPlace(box, center)) - box.half_size, 0.0);
+      if (dot(outside, outside) >= radius * radius) continue;
     }
     // Its light at the bin's nearest point, faded toward its reach as the
     // cells fade it, as a strength to rank by: sixteen steps to a doubling,

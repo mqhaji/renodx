@@ -16,7 +16,8 @@
 // fog takes on the way) is taken at four points of the stretch, spread across
 // the cell at places that change every frame. Over time a cell on a beam's
 // edge takes the share of the beam that crosses it, and the edge moves
-// smoothly across the cells as the camera turns.
+// smoothly across the cells as the camera turns. The same holds for the
+// clipping box a light may have, outside which the game lights nothing.
 
 #include "./fog_lights.hlsli"
 
@@ -88,10 +89,26 @@ void main(uint3 id: SV_DispatchThreadID) {
     const float offset_squared = dot(across, across);
     const float reach = f16tof32(entry >> 16u);
     if (offset_squared >= reach * reach) continue;
-    // The part of the slab within the light's reach.
+    // The part of the slab within the light's reach and, along the cell's
+    // middle ray, inside its clipping box grown by the cell's half width, so
+    // the stretch holds every place of the cell inside the box. The four
+    // points below then leave out the places outside it.
     const float half_chord = sqrt(reach * reach - offset_squared);
-    const float from = max(slab_start, along - half_chord);
-    const float to = min(slab_end, along + half_chord);
+    float from = max(slab_start, along - half_chord);
+    float to = min(slab_end, along + half_chord);
+    const FogLightBox box = FogLightClippingBox(index);
+    if (box.clips) {
+      const float3 start = FogBoxPlace(box, 0.0);
+      const float3 slope = float3(dot(box.axes[0], direction), dot(box.axes[1], direction), dot(box.axes[2], direction));
+      const float3 inverse = 1.0 / (abs(slope) > 1.0e-6 ? slope : 1.0e-6);
+      const float3 grown = box.half_size + 0.5 * length(cell_sides) * slab_end / ray_length;
+      const float3 first_side = (-grown - start) * inverse;
+      const float3 second_side = (grown - start) * inverse;
+      const float3 entries = min(first_side, second_side);
+      const float3 exits = max(first_side, second_side);
+      from = max(from, max(entries.x, max(entries.y, entries.z)));
+      to = min(to, min(exits.x, min(exits.y, exits.z)));
+    }
     if (from >= to) continue;
 
     // The falloff's inverse-square part, averaged over the slab: the integral
@@ -187,6 +204,9 @@ void main(uint3 id: SV_DispatchThreadID) {
       const float fade_base = distance / reach;
       const float fade_power = fade_base * fade_base * fade_base * fade_base;
       float share = saturate(1.0 - (type >= 3u ? fade_power * fade_power * fade_power * fade_power : fade_power));
+      if (box.clips && any(abs(FogBoxPlace(box, sample_point)) > box.half_size)) {
+        share = 0.0;
+      }
       if (spot) {
         share *= pow(saturate((dot(axis, -toward / distance) - cone.x) * cone.y), cone.z);
       }

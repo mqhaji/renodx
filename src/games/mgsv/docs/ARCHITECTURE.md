@@ -25,7 +25,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `materials/capture.hpp`, `materials/native/` | Records for the 59 materials that bake a cube map into albedo, their ports, the two rain ports, and the registration inventory |
 | `materials/brdf.hlsli`, `lighting/reflections/sssr_brdf.cs_6_6.hlsl` | Native material decoding, reciprocal GGX response, and one-time integration table; [material contracts](../materials/README.md) describe producers, palette fields, and conversion limits |
 | `lighting/native/` | Native direct/environment light ports |
-| `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, and the CPU light constants the shadow batch reads |
+| `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, the CPU light constants the shadow batch reads, and the light draw hooks that give each light's clipping box |
 | `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, and controls |
 | `lighting/indirect/runtime.hpp` | Combined resources, controls, input checks, scheduling, and dispatches |
 | `lighting/indirect/ambient_diffuse.hpp` | Native ambient snapshots and diffuse-copy observation |

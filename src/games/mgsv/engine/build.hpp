@@ -65,6 +65,10 @@ enum class Entry : uint8_t {
   SHADOW_CONSTANT_REGISTER_SET_VECTOR,
   SHADOW_CONSTANT_REGISTER_FLUSH,
 
+  // The light being drawn, for its clipping box (engine/local_lights.hpp).
+  POINT_LIGHT_DRAW,
+  SPOT_LIGHT_DRAW,
+
   // Render size and depth of field at output size (reconstruction/resolution.hpp).
   DG_START,
   DEPTH_OF_FIELD_DRAW,
@@ -116,6 +120,8 @@ enum class Entry : uint8_t {
   RENDER_INFO_RESIZE_SWAP_CHAIN,
   SWAP_CHAIN_PRESENT,
   SHADER_RESOURCE_VIEW_CREATE,
+  LIGHT_HAS_CLIPPING_BOUND,
+  LIGHT_SET_CLIPPING_BOUND,
 
   COUNT,
 };
@@ -179,6 +185,10 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_SET_VECTOR, .name = "fox::gr::dg::ShadowConstantRegister::SetVector", .rva = 0x2C5F30u, .bytes = "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 BB 01 00 00 00"},
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_FLUSH, .name = "fox::gr::dg::ShadowConstantRegister::Flush", .rva = 0x2C5A10u, .bytes = "48 89 4C 24 08 55 56 57 41 54 41 55 41 56 41 57 48 81 EC B0 00 00 00 8B 81 14 01 00 00"},
 
+    // The light being drawn, for its clipping box (engine/local_lights.hpp).
+    {.entry = Entry::POINT_LIGHT_DRAW, .name = "fox::gr::dg::plugins::PointLightRenderer::Draw", .rva = 0x2F9D00u, .bytes = "40 55 56 57 41 56 41 57 B8 B0 1A 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8D 6C 24 40"},
+    {.entry = Entry::SPOT_LIGHT_DRAW, .name = "fox::gr::dg::plugins::SpotLightRenderer::Draw", .rva = 0x2FA0B0u, .bytes = "40 55 56 57 41 56 41 57 B8 D0 1A 00 00 E8 ?? ?? ?? ?? 48 2B E0 48 8D 6C 24 40"},
+
     // Render size and depth of field at output size (reconstruction/resolution.hpp).
     {.entry = Entry::DG_START, .name = "fox::gr::dg::DgDx11::Start", .rva = 0x24C220u, .bytes = "40 53 48 83 EC 20 48 8B D9 8B 89 98 01 00 00"},
     {.entry = Entry::DEPTH_OF_FIELD_DRAW, .name = "fox::gr::dg::plugins::DepthOfFieldDx11::Draw", .rva = 0x2F1780u, .bytes = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48"},
@@ -230,6 +240,8 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::RENDER_INFO_RESIZE_SWAP_CHAIN, .name = "fox::gr::dg::RenderInfoDx11::ResizeSwapChain", .rva = 0x24AD80u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC B0 00 00 00"},
     {.entry = Entry::SWAP_CHAIN_PRESENT, .name = "gn::swapchain::Present", .rva = 0x19F5990u, .bytes = "48 8B 49 18 45 33 C0 48 8B 01 48 FF 60 40"},
     {.entry = Entry::SHADER_RESOURCE_VIEW_CREATE, .name = "gn::shaderresourceview::Create", .rva = 0x19F5400u, .bytes = "48 89 5C 24 18 57 48 83 EC 40 48 8B 79 10 48 8B CF 48 8B 07 FF 50 08"},
+    {.entry = Entry::LIGHT_HAS_CLIPPING_BOUND, .name = "fox::gr::LightSource::HasClippingBound", .rva = 0x2619B0u, .bytes = "48 8B 41 40 8B 40 54 C1 E8 02 83 E0 01 C3"},
+    {.entry = Entry::LIGHT_SET_CLIPPING_BOUND, .name = "fox::gr::LightSource::SetClippingBound", .rva = 0x261D90u, .bytes = "0F 28 02 48 8B 41 40 0F 29 00 0F 28 4A 10 0F 29 48 10 0F 28 42 20 0F 29 40 20 C3"},
 }};
 
 // An instruction in one entry's code that refers to another entry: a call
@@ -264,6 +276,8 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::SPHERICAL_HARMONICS_SET_OUTPUT_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SPHERICAL_HARMONICS_SET_OUTPUT},
     Reference{.source = Entry::SKY_PARAMETERS_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SKY_CALC_SHADER_PARAMETERS},
     Reference{.source = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::TERRAIN_DECAL_SET_INPUT},
+    Reference{.source = Entry::POINT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
+    Reference{.source = Entry::SPOT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight
@@ -376,6 +390,13 @@ enum class Field : uint8_t {
   DRAW_PACKET_PROJECTION,
   SKY_PARAMETERS_INVERSE_PROJECTION,
 
+  // Local lights (fox::gr::LightSource) and their parameter blocks.
+  LIGHT_PARAMETERS,
+  LIGHT_PARAMETER_FLAGS,
+  LIGHT_FLAG_CLIPPING_SHIFT,
+  LIGHT_BOX_SIZE,
+  LIGHT_BOX_ROTATION,
+
   COUNT,
 };
 inline constexpr size_t FIELD_COUNT = static_cast<size_t>(Field::COUNT);
@@ -471,6 +492,13 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
     {.field = Field::DRAW_PACKET_VIEW, .name = "spherical-harmonic lighting and terrain decal draw packet: view", .value = 0x120u, .source = Entry::TERRAIN_DECAL_DRAW_ON_JOB, .instruction = 0xC1u, .position = 3u, .size = 4u},
     {.field = Field::DRAW_PACKET_PROJECTION, .name = "spherical-harmonic lighting and terrain decal draw packet: projection", .value = 0x160u, .source = Entry::TERRAIN_DECAL_DRAW_ON_JOB, .instruction = 0xFDu, .position = 3u, .size = 4u},
     {.field = Field::SKY_PARAMETERS_INVERSE_PROJECTION, .name = "sky shader parameters: inverse projection rows", .value = 0x40u, .source = Entry::SKY_CALC_SHADER_PARAMETERS, .instruction = 0x30Eu, .position = 3u, .size = 1u},
+
+    // Local lights (fox::gr::LightSource) and their parameter blocks.
+    {.field = Field::LIGHT_PARAMETERS, .name = "fox::gr::LightSource: parameter block", .value = 0x40u, .source = Entry::LIGHT_HAS_CLIPPING_BOUND, .instruction = 0x0u, .position = 3u, .size = 1u},
+    {.field = Field::LIGHT_PARAMETER_FLAGS, .name = "light parameter block: flags", .value = 0x54u, .source = Entry::LIGHT_HAS_CLIPPING_BOUND, .instruction = 0x4u, .position = 2u, .size = 1u},
+    {.field = Field::LIGHT_FLAG_CLIPPING_SHIFT, .name = "light parameter flags: position of the bit that turns the clipping box on", .value = 0x2u, .source = Entry::LIGHT_HAS_CLIPPING_BOUND, .instruction = 0x7u, .position = 2u, .size = 1u},
+    {.field = Field::LIGHT_BOX_SIZE, .name = "light parameter block: clipping box size, after its center at the block's start", .value = 0x10u, .source = Entry::LIGHT_SET_CLIPPING_BOUND, .instruction = 0xEu, .position = 3u, .size = 1u},
+    {.field = Field::LIGHT_BOX_ROTATION, .name = "light parameter block: clipping box rotation", .value = 0x20u, .source = Entry::LIGHT_SET_CLIPPING_BOUND, .instruction = 0x16u, .position = 3u, .size = 1u},
 }};
 
 inline constexpr bool FIELDS_WELL_FORMED = [] {

@@ -526,6 +526,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::reconstruction::projection_jitter::REQUIREMENT,
                  mgsv::reconstruction::resolution::REQUIREMENT,
                  mgsv::engine::local_lights::REQUIREMENT,
+                 mgsv::engine::local_lights::BOX_REQUIREMENT,
              }) {
           if (mgsv::engine::Verified(requirement)) continue;
           unavailable.append(unavailable.empty() ? "" : ", ").append(requirement.feature);

@@ -15,6 +15,7 @@
 #include <shared_mutex>
 #include <span>
 #include <system_error>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -24,8 +25,8 @@
 #include "views.hpp"
 
 // The engine side of contact shadows: where local lighting begins on the build
-// thread, and the CPU constants a worker has prepared for the light it is about
-// to draw.
+// thread, the CPU constants a worker has prepared for the light it is about to
+// draw, and that light's clipping box.
 namespace mgsv::engine::local_lights {
 
 // The scene and light constant banks of one light draw, as shader b2 and b3,
@@ -36,6 +37,15 @@ struct Constants {
   std::array<float, 120> scene = {};
   std::array<float, 44> light = {};
   std::array<float, 4> falloff_limits = {};
+};
+
+// A light's clipping box in world space: the engine lights nothing outside it.
+// The size is in full lengths along the box's axes, which the rotation, a
+// quaternion (x, y, z, w), turns from the world's.
+struct ClippingBox {
+  std::array<float, 4> center = {};
+  std::array<float, 4> size = {};
+  std::array<float, 4> rotation = {};
 };
 
 // Runs on the build thread when PluginLocalLight::MainExec begins, before that
@@ -61,19 +71,39 @@ inline constexpr std::array REQUIRED_FIELDS = {
 };
 inline constexpr engine::Requirement REQUIREMENT = {.feature = "Contact shadows", .entries = REQUIRED_ENTRIES, .fields = REQUIRED_FIELDS};
 
+// The light draws, and the light fields that hold the clipping box.
+inline constexpr std::array BOX_REQUIRED_ENTRIES = {
+    engine::Entry::POINT_LIGHT_DRAW,
+    engine::Entry::SPOT_LIGHT_DRAW,
+};
+inline constexpr std::array BOX_REQUIRED_FIELDS = {
+    Field::LIGHT_PARAMETERS,
+    Field::LIGHT_PARAMETER_FLAGS,
+    Field::LIGHT_FLAG_CLIPPING_SHIFT,
+    Field::LIGHT_BOX_SIZE,
+    Field::LIGHT_BOX_ROTATION,
+};
+inline constexpr engine::Requirement BOX_REQUIREMENT = {.feature = "Clipping boxes of the fog's local lights", .entries = BOX_REQUIRED_ENTRIES, .fields = BOX_REQUIRED_FIELDS};
+
 namespace internal {
 
 using MainExec = void(__fastcall*)(void*, void*, void*);
+// A renderer, the light it draws, and the draw's parameters.
+using LightDraw = void(__fastcall*)(void*, void*, void*);
 
 struct HookState {
   std::shared_mutex mutex;
   MainExec main_exec = nullptr;
+  LightDraw point_draw = nullptr;
+  LightDraw spot_draw = nullptr;
   size_t registrations = 0u;
   bool logged_failure = false;
 };
 static HookState hooks;
 static std::atomic<LocalLightsCallback> local_lights_callback = nullptr;
 static std::atomic<uint32_t> calls_in_flight = 0u;
+// The light whose draw this thread is recording.
+inline thread_local const std::byte* drawing_light = nullptr;
 
 static void __fastcall HookMainExec(void* plugin, void* render, void* viewport) {
   calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
@@ -81,6 +111,15 @@ static void __fastcall HookMainExec(void* plugin, void* render, void* viewport) 
     callback();
   }
   hooks.main_exec(plugin, render, viewport);
+  calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+}
+
+template <LightDraw HookState::* ORIGINAL>
+static void __fastcall HookLightDraw(void* renderer, void* light, void* parameters) {
+  calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+  drawing_light = static_cast<const std::byte*>(light);
+  (hooks.*ORIGINAL)(renderer, light, parameters);
+  drawing_light = nullptr;
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
@@ -122,6 +161,21 @@ inline bool ReadConstants(uintptr_t command_buffer, ID3D11DeviceContext* context
   return true;
 }
 
+// Call at the light's draw. False when the light has no clipping box, or its
+// draw was not recorded through the hooked light renderers.
+inline bool ReadClippingBox(ClippingBox* output) {
+  const auto* light = internal::drawing_light;
+  if (light == nullptr) return false;
+  const auto* parameters = *reinterpret_cast<const std::byte* const*>(light + Value(Field::LIGHT_PARAMETERS));
+  if (parameters == nullptr) return false;
+  const auto flags = *reinterpret_cast<const uint32_t*>(parameters + Value(Field::LIGHT_PARAMETER_FLAGS));
+  if (((flags >> Value(Field::LIGHT_FLAG_CLIPPING_SHIFT)) & 1u) == 0u) return false;
+  std::memcpy(output->center.data(), parameters, sizeof(output->center));
+  std::memcpy(output->size.data(), parameters + Value(Field::LIGHT_BOX_SIZE), sizeof(output->size));
+  std::memcpy(output->rotation.data(), parameters + Value(Field::LIGHT_BOX_ROTATION), sizeof(output->rotation));
+  return true;
+}
+
 // Register each device once and balance successful calls with Detach.
 inline bool Install(LocalLightsCallback on_local_lights) {
   const std::unique_lock lock(internal::hooks.mutex);
@@ -150,6 +204,25 @@ inline bool Install(LocalLightsCallback on_local_lights) {
   internal::hooks.registrations = 1u;
   internal::hooks.logged_failure = false;
   reshade::log::message(reshade::log::level::info, "MgsvShadows: installed the native local-light hook.");
+  // Without the light draw hooks, the fog's local lights have no boxes.
+  if (!engine::Verified(BOX_REQUIREMENT)) {
+    reshade::log::message(reshade::log::level::warning, "MgsvShadows: the light draw entries or light fields did not verify; the fog's local lights ignore their clipping boxes.");
+    return true;
+  }
+  internal::hooks.point_draw = reinterpret_cast<internal::LightDraw>(engine::Address(engine::Entry::POINT_LIGHT_DRAW));
+  internal::hooks.spot_draw = reinterpret_cast<internal::LightDraw>(engine::Address(engine::Entry::SPOT_LIGHT_DRAW));
+  try {
+    renodx::utils::detour::Install(std::array{
+        renodx::utils::detour::Function(&internal::hooks.point_draw, internal::HookLightDraw<&internal::HookState::point_draw>),
+        renodx::utils::detour::Function(&internal::hooks.spot_draw, internal::HookLightDraw<&internal::HookState::spot_draw>),
+    });
+  } catch (const std::system_error&) {
+    internal::hooks.point_draw = nullptr;
+    internal::hooks.spot_draw = nullptr;
+    reshade::log::message(reshade::log::level::warning, "MgsvShadows: native light draw hook installation failed; the fog's local lights ignore their clipping boxes.");
+    return true;
+  }
+  reshade::log::message(reshade::log::level::info, "MgsvShadows: installed the light draw hooks.");
   return true;
 }
 
@@ -160,8 +233,13 @@ inline bool Detach() {
     --internal::hooks.registrations;
     return true;
   }
+  std::vector<renodx::utils::detour::Function> functions = {renodx::utils::detour::Function(&internal::hooks.main_exec, internal::HookMainExec)};
+  if (internal::hooks.point_draw != nullptr) {
+    functions.emplace_back(&internal::hooks.point_draw, internal::HookLightDraw<&internal::HookState::point_draw>);
+    functions.emplace_back(&internal::hooks.spot_draw, internal::HookLightDraw<&internal::HookState::spot_draw>);
+  }
   try {
-    renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(&internal::hooks.main_exec, internal::HookMainExec)});
+    renodx::utils::detour::Uninstall(functions);
   } catch (const std::system_error&) {
     reshade::log::message(reshade::log::level::warning, "MgsvShadows: native local-light hook removal failed.");
     return false;
@@ -171,6 +249,8 @@ inline bool Detach() {
   }
   internal::hooks.registrations = 0u;
   internal::hooks.main_exec = nullptr;
+  internal::hooks.point_draw = nullptr;
+  internal::hooks.spot_draw = nullptr;
   internal::local_lights_callback.store(nullptr, std::memory_order_release);
   return true;
 }

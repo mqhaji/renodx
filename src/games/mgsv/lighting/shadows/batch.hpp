@@ -43,14 +43,16 @@ namespace mgsv::shadows::batch {
 // These sizes match contact/bend_common.hlsli. A light's record holds its
 // projected position, bounds, sweeps, shadow-map projection, atlas location and
 // work totals. Its inputs are eleven native vectors, a kind vector, the four
-// vectors of its shadow-map projection, and its falloff limits (the fog's
-// local lights read those; zeros for a light recorded beside its draw).
+// vectors of its shadow-map projection, its falloff limits, and four vectors
+// of its clipping box (the fog's local lights read the last two; zeros for a
+// light recorded beside its draw or without a box).
 inline constexpr UINT RECORD_BYTES = 400u;
 inline constexpr UINT MAX_LIGHTS = 1024u;
-inline constexpr UINT LIGHT_VECTORS = 17u;
+inline constexpr UINT LIGHT_VECTORS = 21u;
 inline constexpr UINT LIGHT_KIND = 11u;
 inline constexpr UINT LIGHT_SHADOW = 12u;
 inline constexpr UINT LIGHT_FALLOFF_LIMITS = 16u;
+inline constexpr UINT LIGHT_BOX = 17u;
 // Scene constants c0 to c29 of the light draws' b2.
 inline constexpr UINT SCENE_BYTES = 480u;
 inline constexpr UINT LIGHT_BYTES = 176u;
@@ -512,6 +514,30 @@ inline bool CollectLight(ID3D11DeviceContext* context, DeviceState* device_state
     std::memcpy(&light[LIGHT_SHADOW], &constants.scene[12u * 4u], 4u * sizeof(LightVector));
   }
   light[LIGHT_FALLOFF_LIMITS] = constants.falloff_limits;
+  if (engine::local_lights::ClippingBox box; engine::local_lights::ReadClippingBox(&box)) {
+    // In the draw's view space, as the light's other vectors are: each of the
+    // box's axes with half its length, then its center and a 1 that marks the
+    // box. The draw's m_view (c8 to c10) holds, per world axis, the view axes'
+    // components along it and the camera's position on it.
+    const auto& [x, y, z, w] = box.rotation;
+    const std::array<std::array<float, 3>, 3> box_axes = {{
+        {1.f - (2.f * ((y * y) + (z * z))), 2.f * ((x * y) + (z * w)), 2.f * ((x * z) - (y * w))},
+        {2.f * ((x * y) - (z * w)), 1.f - (2.f * ((x * x) + (z * z))), 2.f * ((y * z) + (x * w))},
+        {2.f * ((x * z) + (y * w)), 2.f * ((y * z) - (x * w)), 1.f - (2.f * ((x * x) + (y * y)))},
+    }};
+    const auto* view_to_world = &constants.scene[8u * 4u];
+    const auto to_view = [view_to_world](const std::array<float, 3>& world, float length) {
+      LightVector view = {0.f, 0.f, 0.f, length};
+      for (UINT component = 0u; component < 3u; ++component) {
+        view[component] = (view_to_world[component] * world[0]) + (view_to_world[4u + component] * world[1]) + (view_to_world[8u + component] * world[2]);
+      }
+      return view;
+    };
+    for (UINT axis = 0u; axis < 3u; ++axis) {
+      light[LIGHT_BOX + axis] = to_view(box_axes[axis], 0.5f * box.size[axis]);
+    }
+    light[LIGHT_BOX + 3u] = to_view({box.center[0] - view_to_world[3], box.center[1] - view_to_world[7], box.center[2] - view_to_world[11]}, 1.f);
+  }
   *views = {batch->storage->atlas_srv.Get(), batch->storage->light_dispatch_views[index].Get()};
   return true;
 }

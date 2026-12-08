@@ -49,7 +49,7 @@ bool IsBendDistanceLight(float light_type) {
 #define BEND_RECORD_STRIDE       400
 // The host's batch::MAX_LIGHTS. Setup holds one shared-memory entry per light.
 #define BEND_MAX_LIGHTS          1024u
-#define BEND_LIGHT_VECTORS       17
+#define BEND_LIGHT_VECTORS       21
 #define BEND_LIGHT_KIND          11
 #define BEND_LIGHT_SHADOW        12
 #define BEND_LIGHT_FALLOFF_LIMITS 16
@@ -70,8 +70,9 @@ cbuffer BendScene : register(b2) {
 }
 // Header: integer light count and atlas dimensions, stored as raw float bits.
 // Each light then has its eleven native float4 values, a kind vector, the
-// four vectors of its shadow-map projection (native b2 c12 to c15), and its
-// falloff limits (native b4 m_materials[7]), which the fog's local lights read.
+// four vectors of its shadow-map projection (native b2 c12 to c15), its
+// falloff limits (native b4 m_materials[7]) and four vectors of its clipping
+// box; the fog's local lights read the last two.
 Buffer<float4> bend_lights : register(t4);
 
 float4 ReadBendLightParam(uint light_index, uint parameter) {
