@@ -392,7 +392,10 @@ inline bool EnsureFallbackViews(reshade::api::device* device) {
       1u,
       reshade::api::memory_heap::gpu_only,
       reshade::api::resource_usage::shader_resource);
-  if (!device->create_resource(srv_desc, nullptr, srv_desc.usage, &fallback_srv_resource)
+  // Zero, so a pass reading the fallback in place of an input sees no data.
+  uint64_t zero = 0u;
+  const reshade::api::subresource_data initial_data = {.data = &zero, .row_pitch = sizeof(zero), .slice_pitch = sizeof(zero)};
+  if (!device->create_resource(srv_desc, &initial_data, srv_desc.usage, &fallback_srv_resource)
       || !device->create_resource_view(
           fallback_srv_resource,
           reshade::api::resource_usage::shader_resource,
@@ -502,17 +505,28 @@ inline LightTarget diagnostic_target;
 inline LightPass source_pass;
 inline LightTarget bounce_source;
 inline LightTarget light_change;
-// The source pass's reprojection constants (gtvbgi_source.cs_5_0.hlsl, b1).
-struct BounceConstants {
+// Whether the last application recorded light_change.
+inline bool change_recorded = false;
+// Temporal accumulation of the trace result. The pass writes one slot of each
+// pair (averaged GI and AO, and the receiver's view depth with the frames
+// averaged) from the other, which holds the previous frame's output.
+inline LightPass temporal_pass;
+inline std::array<LightTarget, 2> history;
+inline std::array<LightTarget, 2> history_receiver;
+inline uint32_t history_slot = 0u;
+// The lighting size of the slot written last; zero until one was written.
+inline std::array<uint32_t, 2> history_size = {};
+// The reprojection constants of both passes (reprojection.hlsli, b1).
+struct CameraHistoryConstants {
   std::array<float, 16> current_to_previous_clip = {};
   std::array<float, 2> current_jitter_uv = {};
   std::array<float, 2> previous_jitter_uv = {};
   float velocity_projection_jitter_scale = 0.f;
   std::array<uint32_t, 3> padding = {};
 };
-inline Microsoft::WRL::ComPtr<ID3D11Buffer> bounce_constants;
-// The camera, jitter and size light_change was recorded with; the camera is
-// invalid until a recording had one.
+inline Microsoft::WRL::ComPtr<ID3D11Buffer> history_constants;
+// The camera, jitter and size the last application ran with; the camera is
+// invalid until an application had one.
 inline reconstruction::camera_state::CameraFrame recorded_camera;
 inline std::array<float, 2> recorded_jitter_uv = {};
 inline std::array<uint32_t, 2> recorded_size = {};
@@ -521,11 +535,20 @@ inline void Destroy(reshade::api::device* device) {
   DestroyLightPass(device, &gather_pass);
   DestroyLightPass(device, &add_pass);
   DestroyLightPass(device, &source_pass);
+  DestroyLightPass(device, &temporal_pass);
   DestroyLightTarget(device, &indirect_diffuse_target);
   DestroyLightTarget(device, &diagnostic_target);
   DestroyLightTarget(device, &bounce_source);
   DestroyLightTarget(device, &light_change);
-  bounce_constants.Reset();
+  for (auto& target : history) {
+    DestroyLightTarget(device, &target);
+  }
+  for (auto& target : history_receiver) {
+    DestroyLightTarget(device, &target);
+  }
+  history_constants.Reset();
+  change_recorded = false;
+  history_size = {};
   recorded_camera = {};
   recorded_size = {};
 }
@@ -683,7 +706,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 
 }  // namespace mgsv::lighting
 
-// AO is stored in the alpha channel of il::indirect_diffuse_target.
+// AO is stored in the alpha channel of the trace result and its history.
 namespace mgsv::ao {
 
 using lighting::DispatchLightPass;
@@ -767,17 +790,12 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   const auto clean_owner = (clean_material != nullptr
                                 ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(clean_material->owner_srv.Get())}
                                 : reshade::api::resource_view{0u});
-  // 3. Multiple bounces: add the indirect light the application recorded in
-  // the previous frame to the trace's source, carried here through the camera
-  // or the object's motion. The record is used only when it comes from this
-  // scene's previous camera or the same one (a replayed list), at this size.
-  const bool multiple_bounces = constants.diffuse_multiple_bounces >= 0.5f
-                                && EnsureLightTarget(device, &il::bounce_source, frame.width, frame.height)
-                                && EnsureLightTarget(device, &il::light_change, frame.width, frame.height)
-                                && EnsureLightPass(device, &il::source_pass, "mgsv: GT-VBGI source created", "gtvbgi_source", __gtvbgi_source);
-  if (multiple_bounces && il::bounce_constants == nullptr) {
-    const D3D11_BUFFER_DESC description = {.ByteWidth = sizeof(il::BounceConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    reinterpret_cast<ID3D11Device*>(device->get_native())->CreateBuffer(&description, nullptr, &il::bounce_constants);  // NOLINT(performance-no-int-to-ptr)
+  // 3. Results of the previous application are used only when it ran with
+  // this scene's previous camera or the same one (a replayed list), at this
+  // size; the camera and object motion carry them to this frame's pixels.
+  if (il::history_constants == nullptr) {
+    const D3D11_BUFFER_DESC description = {.ByteWidth = sizeof(il::CameraHistoryConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    reinterpret_cast<ID3D11Device*>(device->get_native())->CreateBuffer(&description, nullptr, &il::history_constants);  // NOLINT(performance-no-int-to-ptr)
   }
   const auto owner = engine::views::GetScope().owner;
   const auto camera = reconstruction::camera_state::GetForCapture();
@@ -785,21 +803,31 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                             && camera.owner_generation == owner.generation
                             && camera.publication_sequence == temporal.camera_publication && camera.reservation != 0u;
   const auto& previous = il::recorded_camera;
-  const bool history_valid = multiple_bounces && il::bounce_constants != nullptr && camera_valid && previous.valid
+  const bool history_valid = il::history_constants != nullptr && camera_valid && previous.valid
                              && (camera.reservation == previous.reservation || camera.reservation == previous.reservation + 1u)
                              && camera.reset_generation == previous.reset_generation && camera.owner_generation == previous.owner_generation
                              && camera.viewport_identity == previous.viewport_identity && camera.camera_identity == previous.camera_identity
                              && il::recorded_size == std::array<uint32_t, 2>{frame.width, frame.height};
   if (history_valid) {
-    const il::BounceConstants bounce = {
+    const il::CameraHistoryConstants reprojection = {
         .current_to_previous_clip = reconstruction::camera_state::ToRowMajorFloatArray(
             reconstruction::camera_state::Multiply(previous.current_view_projection, camera.inverse_view_projection)),
         .current_jitter_uv = temporal.current_jitter_uv,
         .previous_jitter_uv = il::recorded_jitter_uv,
         .velocity_projection_jitter_scale = temporal.velocity_projection_jitter_scale,
     };
-    context->UpdateSubresource(il::bounce_constants.Get(), 0u, nullptr, &bounce, 0u, 0u);
-    context->CSSetConstantBuffers(1u, 1u, il::bounce_constants.GetAddressOf());
+    context->UpdateSubresource(il::history_constants.Get(), 0u, nullptr, &reprojection, 0u, 0u);
+    context->CSSetConstantBuffers(1u, 1u, il::history_constants.GetAddressOf());
+  }
+
+  // 4. Multiple bounces: add the indirect light the previous application
+  // recorded to the trace's source.
+  const bool multiple_bounces = constants.diffuse_multiple_bounces >= 0.5f
+                                && EnsureLightTarget(device, &il::bounce_source, frame.width, frame.height)
+                                && EnsureLightTarget(device, &il::light_change, frame.width, frame.height)
+                                && EnsureLightPass(device, &il::source_pass, "mgsv: GT-VBGI source created", "gtvbgi_source", __gtvbgi_source);
+  const bool bounce_history = multiple_bounces && history_valid && il::change_recorded;
+  if (bounce_history) {
     const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> source_inputs = {
         frame.depth,
         frame.normal,
@@ -820,7 +848,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                       frame.width, frame.height);
   }
 
-  // 4. Trace AO and diffuse GI together. Reflections are traced separately,
+  // 5. Trace AO and diffuse GI together. Reflections are traced separately,
   // later in the frame, and add no work to this chain.
   const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> sources = {
       frame.depth,
@@ -836,14 +864,44 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       fallback_input,
       clean_color,
       clean_owner,
-      history_valid ? il::bounce_source.view : frame.prepared_source,
+      bounce_history ? il::bounce_source.view : frame.prepared_source,
   };
   DispatchLightPass(cmd_list, &il::gather_pass, constants, sources,
                     fallback_outputs[0], il::indirect_diffuse_target.uav,
                     diagnostic_ready ? il::diagnostic_target.uav : fallback_outputs[1],
                     width, height);
 
-  // 5. Apply. The application shader rebuilds the captured native ambient term
+  // 6. Average the trace result over frames. Without the pass's images the
+  // application reads the trace result directly. A replay of this scene's
+  // lists traced the same sample, so it reuses the average without adding
+  // to it.
+  const auto ensure_history = [&](lighting::LightTarget& target) { return EnsureLightTarget(device, &target, width, height); };
+  const bool temporal_ready = std::ranges::all_of(il::history, ensure_history) && std::ranges::all_of(il::history_receiver, ensure_history)
+                              && EnsureLightPass(device, &il::temporal_pass, "mgsv: GT-VBGI temporal created", "gtvbgi_temporal", __gtvbgi_temporal);
+  const bool previous_ready = temporal_ready && history_valid && il::history_size == std::array<uint32_t, 2>{width, height};
+  if (temporal_ready && (!previous_ready || camera.reservation != previous.reservation)) {
+    const uint32_t slot = il::history_slot ^ 1u;
+    const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> temporal_sources = {
+        frame.depth,
+        il::indirect_diffuse_target.view,
+        fallback_input,
+        fallback_input,
+        fallback_input,
+        previous_ready ? il::history[il::history_slot].view : fallback_input,
+        previous_ready ? il::history_receiver[il::history_slot].view : fallback_input,
+        fallback_input,
+        fallback_input,
+        {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
+    };
+    DispatchLightPass(cmd_list, &il::temporal_pass, constants, temporal_sources, il::history[slot].uav,
+                      il::history_receiver[slot].uav, fallback_outputs[0], width, height);
+    il::history_slot = slot;
+    il::history_size = {width, height};
+  } else if (!temporal_ready) {
+    il::history_size = {};
+  }
+
+  // 7. Apply. The application shader rebuilds the captured native ambient term
   // with its exact sampler, phase weights, and native b5 constants (bound here
   // at s0 and b3), so AO darkens only the ambient part of total diffuse. A
   // missing capture skips diffuse AO but not GI.
@@ -867,7 +925,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   }
   context->CSSetSamplers(0u, 1u, &ambient_sampler);
   const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> apply_sources = {
-      il::indirect_diffuse_target.view,
+      temporal_ready ? il::history[il::history_slot].view : il::indirect_diffuse_target.view,
       frame.depth,
       diagnostic_ready ? il::diagnostic_target.view : fallback_input,
       fallback_input,
@@ -883,7 +941,8 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   // Update native diffuse and the eligible scattering copy, preserving their alpha.
   DispatchLightPass(cmd_list, &il::add_pass, constants, apply_sources, frame.light, multiple_bounces ? il::light_change.uav : fallback_outputs[0],
                     frame.scattering_copy.handle != 0u ? frame.scattering_copy : fallback_outputs[1], frame.width, frame.height);
-  il::recorded_camera = (multiple_bounces && camera_valid ? camera : reconstruction::camera_state::CameraFrame{});
+  il::change_recorded = multiple_bounces;
+  il::recorded_camera = (camera_valid ? camera : reconstruction::camera_state::CameraFrame{});
   il::recorded_jitter_uv = temporal.current_jitter_uv;
   il::recorded_size = {frame.width, frame.height};
   static std::atomic_flag recorded = {};
@@ -898,6 +957,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                " filter_radius=", constants.diffuse_filter_radius,
                " diffuse_bounce_strength=", constants.diffuse_bounce_strength,
                " multiple_bounces=", multiple_bounces,
+               " temporal=", temporal_ready,
                " debug_view=", constants.indirect_lighting_debug_view,
                "; command submission is not GPU completion");
 }

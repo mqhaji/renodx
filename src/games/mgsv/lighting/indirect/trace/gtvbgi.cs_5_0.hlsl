@@ -14,7 +14,8 @@
 // pre-exposed source radiance (prepared by CopyBuffer, or rebuilt here from the
 // source inputs when it is missing).
 // Writes GI and AO to lighting_output, packed as in indirect_diffuse.hlsli, and
-// debug views to diagnostic_output. The application pass (gtvbgi_add) applies
+// debug views to diagnostic_output. The temporal pass (gtvbgi_temporal)
+// averages GI and AO over frames, and the application pass (gtvbgi_add) applies
 // AO only to native ambient and adds GI.
 
 #include "../../../rendering/geometry.hlsli"
@@ -255,7 +256,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   float accepted_coverage = 0.0;
 
   // With reconstruction on, the noise changes with each camera sample so the
-  // temporal upscaler averages it. With reconstruction off, a fixed pattern
+  // temporal pass averages it. With reconstruction off, a fixed pattern
   // keeps the image still.
   const uint noise_frame = CUSTOM_RECONSTRUCTION_MODE != 0.0 ? (uint)CUSTOM_MGSV_DIFFUSE_NOISE_FRAME : 0u;
   const uint2 noise_pixel = ao_pixel & 127u;

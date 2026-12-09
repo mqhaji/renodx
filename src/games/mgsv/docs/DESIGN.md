@@ -41,7 +41,7 @@ One setting, **Lighting Method**, selects how Enhanced lighting is computed. The
 | Diffuse indirect | The screen-space bitmask gather with Multiple Bounces; directions it finds open keep the game's ambient light | Screen probes whose rays are real ray queries, over the bitmask gather | Paths, ended in a radiance cache |
 | Reflections | Screen-space rays, then cube maps and sky | Rays below a roughness cutoff, probes above | Paths |
 | Forward surfaces | The game's lighting; water ports trace the screen | Lit from a volume the radiance cache fills; water and glass trace with ray queries | Traced as real surfaces |
-| Denoising | None needed for diffuse; NRD for reflections | NRD; Ray Reconstruction optional | Ray Reconstruction |
+| Denoising | A short history for diffuse; NRD for reflections | NRD; Ray Reconstruction optional | Ray Reconstruction |
 
 ### 3.1 What runs on D3D11 and what runs on D3D12
 
@@ -141,7 +141,7 @@ Planned, from the earlier gather plan (`build/analysis/mgsv/mgsv-gi-unified-2026
 - Output as low-order spherical harmonics, so each full-resolution pixel is lit with its own normal instead of four low-resolution results interpolated by depth.
 - A test of whether a D3D12 gather started right after the G-buffer overlaps the game's shadow and light draws. The trace moves to D3D12 only if it measurably does; without overlap a D3D12 gather would only add a round trip.
 
-The gather keeps what today's diffuse chain has: no per-pixel denoiser and no history for diffuse light beyond the light Multiple Bounces carries forward, which reads reconstruction's camera records and so turns off with Reconstruction Off.
+The gather keeps what today's diffuse chain has: no spatial denoiser beyond the application's tent, and a history at lighting resolution that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, and so turn off with Reconstruction Off.
 
 ### 4.3 Reflections
 

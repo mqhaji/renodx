@@ -4,8 +4,8 @@
 // GT-VBGI application, run at full render resolution just before the game's
 // first skin-scattering pass.
 //
-// Reads the lighting-resolution trace result (packed as in
-// indirect_diffuse.hlsli), depth, and the game's half-resolution ambient
+// Reads the lighting-resolution result averaged over frames (packed as in
+// indirect_diffuse.hlsli; the trace result when the temporal pass is missing), depth, and the game's half-resolution ambient
 // diffuse with its upsample weights. Updates the native diffuse light buffer
 // and the skin-scattering copy in place, in linear pre-exposed light. AO
 // darkens only the native ambient part, direct light is kept, and GI is added
