@@ -41,6 +41,13 @@
 // into dark blobs.
 #define AO_FOLIAGE_MATERIAL 43u
 #define AO_FOLIAGE_PASS     0.5
+// Sine of how far behind a source's surface a receiver may lie and still take
+// its light (about 3 degrees), which covers the error of a facing rebuilt from
+// depth.
+#define AO_BACKFACE_MARGIN 0.05
+// How far, as a share of the depth change over a search step, the depth may
+// miss the slope of the step before and still count as the same surface.
+#define AO_SURFACE_SLOPE 0.25
 
 Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> normal_buffer : register(t1);
@@ -167,10 +174,13 @@ float LoadTraceDepth(int2 sample_pixel, int mip_level) {
 // at least as far as the back of the occluder it belongs to, taken from where
 // that occluder started (occluder_start, view space). Those extra sectors show
 // the occluder's hidden part, not the surface the sample saw, so only the
-// sample's own slab sends its light (y).
-uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_start,
-                      float3 position, float3 view_direction, float side, float normal_angle, float cos_n,
-                      float sin_n, float cdf_scale, float sector_offset) {
+// sample's own slab sends its light (y). A joined sample continues the surface
+// of the sample before it: that surface also blocks the angles between the two
+// and sends this sample's light. last_front_cosine carries the previous
+// sample's direction in and this sample's out; above 1 means there is none.
+uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_start, bool joined,
+                      inout float last_front_cosine, float3 position, float3 view_direction, float side,
+                      float normal_angle, float cos_n, float sin_n, float cdf_scale, float sector_offset) {
   // Project the slab's ends into the slice. A coarse depth still blocks
   // conservatively even though its radiance is read from its owner pixel.
   // Moving a view-space point back along its camera ray scales it.
@@ -178,8 +188,17 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
   const float3 back = sample_point * (1.0 + thickness / sample_point.z) - position;
   const float3 start_back = occluder_start * (1.0 + thickness / occluder_start.z) - position;
   const float3 lengths_squared = float3(dot(front, front), dot(back, back), dot(start_back, start_back));
-  if (any(lengths_squared < 1e-12)) return 0u;
-  const float3 cosines = clamp(float3(dot(front, view_direction), dot(back, view_direction), dot(start_back, view_direction)) * rsqrt(lengths_squared), -1.0, 1.0);
+  if (any(lengths_squared < 1e-12)) {
+    last_front_cosine = 2.0;
+    return 0u;
+  }
+  float3 cosines = clamp(float3(dot(front, view_direction), dot(back, view_direction), dot(start_back, view_direction)) * rsqrt(lengths_squared), -1.0, 1.0);
+  const float front_cosine = cosines.x;
+  if (joined && last_front_cosine <= 1.0) {
+    cosines.x = max(cosines.x, last_front_cosine);
+    cosines.y = min(cosines.y, last_front_cosine);
+  }
+  last_front_cosine = front_cosine;
   // Front, own back, and the occluder's back.
   float3 horizon = saturate(acos(float3(cosines.x, cosines.y, min(cosines.y, cosines.z))) * (side / AO_PI) + normal_angle / AO_PI + 0.5);
   horizon.x = GetSliceCosineCDF(horizon.x, normal_angle, cos_n, sin_n, cdf_scale, side > 0.0);
@@ -236,10 +255,9 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   }
 
   // 2. Reconstruct the receiver in view space. Thin foliage may have shading
-  // normals facing away from the camera. For this receiver's integral only,
-  // mirror the normal's view component when it faces away; this changes
-  // smoothly, unlike flipping the whole normal. Source normals read later keep
-  // their native orientation.
+  // normals facing away from the camera. Mirror the normal's view component
+  // when it faces away; this changes smoothly, unlike flipping the whole
+  // normal.
   const float2 pixel = float2(receiver_pixel);
   float3 normal = DecodeNormal(normal_buffer.Load(int3(receiver_pixel, 0)).xyz);
   const float3 surface_position = ViewPos(pixel, z);
@@ -351,11 +369,17 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     // skipped before the sample where it first met it. The occluder's edge
     // lies anywhere between that sample and the one before, so the skipped
     // part is taken as half that gap, in view space at the sample's depth. A
-    // new occluder starts where the search steps mostly toward or away from
-    // the camera (a depth jump, not the same surface going on) or crosses
-    // background. The first starts at the receiver itself, so a surface joined
-    // to it without a depth jump (a floor running into a wall) blocks down to
-    // the horizon.
+    // new occluder starts where the search crosses background, or steps
+    // mostly toward or away from the camera (a depth jump, not the same
+    // surface going on). A surface the camera sees at a shallow angle, such as
+    // the ground ahead, steps toward the camera too. Its depth tells it from a
+    // jump: the stored depth is linear across the screen on a plane, so a step
+    // that keeps the slope of the step before stays on the same surface.
+    // Taken for separate thin occluders, such a surface left most of the
+    // angles between its samples open, and a wall above it got a fraction of
+    // its shade and light. The first occluder starts at the receiver itself,
+    // so a surface joined to it without a depth jump (a floor running into a
+    // wall) blocks down to the horizon.
     //
     // A scale of 2^(-1..1), per pixel, slice and camera sample, multiplies
     // every thickness and, as in the reference, the sideways part of the step
@@ -382,6 +406,15 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
       const float side_phase = side == 0 ? radial_phase : 1.0 - radial_phase;
       float3 occluder_start = position;
       float3 previous_point = position;
+      const bool join_surfaces = CUSTOM_MGSV_DIFFUSE_JOIN_SURFACES > 0.5;
+      // The previous surface sample's stored depth and its change per pixel
+      // from the one before. slope_samples counts the surface samples in a
+      // row up to the previous one, the receiver included, capped at 2; the
+      // change is a slope to compare against only at 2.
+      float previous_depth = depth;
+      float previous_slope = 0.0;
+      uint slope_samples = 1u;
+      float last_front_cosine = 2.0;
       float previous_distance_px = 0.0;
       // Half the gap before the current occluder's first sample.
       float skipped_run = 0.0;
@@ -417,6 +450,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
         // Native reverse-Z zero is background, not a finite surface slab.
         if (!(sample_depth > 0.0 && sample_z > 0.0 && sample_z <= 1.0e6)) {
           crossed_background = true;
+          slope_samples = 0u;
         } else {
           // At the center of the pixel whose depth was read, so a point of the
           // receiver's plane lies on that plane. Rebuilt at the search's own
@@ -428,7 +462,13 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           float3 step_offset = sample_point - previous_point;
           step_offset.xy *= thickness_scale;
           const float toward_camera = dot(step_offset, view_direction);
-          if (crossed_background || toward_camera * toward_camera > 0.81 * dot(step_offset, step_offset)) {
+          const float change = sample_depth - previous_depth;
+          const bool along_surface = join_surfaces && slope_samples == 2u && abs(change - previous_slope * gap_px) <= AO_SURFACE_SLOPE * abs(change);
+          previous_depth = sample_depth;
+          previous_slope = change / gap_px;
+          slope_samples = min(slope_samples + 1u, 2u);
+          const bool starts = crossed_background || (!along_surface && toward_camera * toward_camera > 0.81 * dot(step_offset, step_offset));
+          if (starts) {
             occluder_start = sample_point;
             skipped_run = 0.5 * gap_px * sample_z * gap_scale;
             more_leaves |= one_leaf & occluder_leaves;
@@ -438,8 +478,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           crossed_background = false;
           previous_point = sample_point;
           const uint2 masks = GetCoverageMask(sample_point, min(thickness_scale * (skipped_run + length(sample_point - occluder_start)), AO_MAX_OCCLUDER_THICKNESS), occluder_start,
-                                              position, view_direction, side_sign, normal_angle, cos_n, sin_n, cdf_scale,
-                                              sector_offset);
+                                              join_surfaces && !starts, last_front_cosine, position, view_direction, side_sign,
+                                              normal_angle, cos_n, sin_n, cdf_scale, sector_offset);
           covered = masks.x;
           lit_sectors = masks.y;
           // With coarse depth, read at the sample's own pixel, which need not
@@ -458,29 +498,33 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           if (!ResolveDepthOwner(sample_pixel, mip_level, sample_depth, owner)) {
             gi_valid = false;
           } else {
-            if (CUSTOM_MGSV_DIFFUSE_REJECT_BACKFACES > 0.5) {
-              const float3 source_normal = DecodeNormal(normal_buffer.Load(int3(owner, 0)).xyz);
-              // A backfacing surface still occludes. Only its outgoing radiance
-              // is masked, using the reference's projected source hemisphere.
-              const float3 source_projected = source_normal - slice_normal * dot(source_normal, slice_normal);
-              const float source_length_squared = dot(source_projected, source_projected);
-              if (any(!isfinite(source_normal))) {
-                gi_valid = false;
-                fresh = 0u;
-              } else if (source_length_squared > 1e-12) {
-                const bool flip_t = dot(projected_tangent, source_normal) < 0.0;
-                const float source_cos = clamp(dot(projected_normal, source_projected)
-                                                   * projected_inverse_length * rsqrt(source_length_squared),
-                                               -1.0, 1.0);
-                float cutoff = acos(source_cos) / AO_PI;
-                if (flip_t) cutoff = 1.0 - cutoff;
-                cutoff = GetSliceCosineCDF(cutoff, normal_angle, cos_n, sin_n, cdf_scale,
-                                           cutoff * AO_PI - AO_PI * 0.5 > normal_angle);
-                const uint first = (uint)floor(saturate(cutoff + sector_offset) * float(AO_SECTORS));
-                uint source_mask = GetSectorMask(first, AO_SECTORS);
-                if (!flip_t) source_mask = ~source_mask;
-                fresh &= source_mask;
-              }
+            // A surface the receiver sees from behind still occludes but sends
+            // no light: the receiver would see its hidden side, not the color
+            // the camera sees. The surface's facing comes from the depth
+            // around it, on the side of each axis that continues it. The
+            // G-buffer normal follows normal maps, which turn parts of a flat
+            // wall away from receivers on the same wall. Foliage is lit
+            // through, so it is exempt.
+            [branch] if (CUSTOM_MGSV_DIFFUSE_REJECT_BACKFACES > 0.5 && !foliage) {
+              const float3 source_point = ViewPos(float2(owner), sample_z);
+              const float2 z_x = float2(LinearZ(depth_buffer.Load(int3(owner.x - 1, owner.y, 0)).x),
+                                        LinearZ(depth_buffer.Load(int3(owner.x + 1, owner.y, 0)).x));
+              const float2 z_y = float2(LinearZ(depth_buffer.Load(int3(owner.x, owner.y - 1, 0)).x),
+                                        LinearZ(depth_buffer.Load(int3(owner.x, owner.y + 1, 0)).x));
+              const float3 along_x = abs(z_x.x - sample_z) < abs(z_x.y - sample_z)
+                                         ? source_point - ViewPos(float2(owner.x - 1, owner.y), z_x.x)
+                                         : ViewPos(float2(owner.x + 1, owner.y), z_x.y) - source_point;
+              const float3 along_y = abs(z_y.x - sample_z) < abs(z_y.y - sample_z)
+                                         ? source_point - ViewPos(float2(owner.x, owner.y - 1), z_y.x)
+                                         : ViewPos(float2(owner.x, owner.y + 1), z_y.y) - source_point;
+              // Toward the camera, which sees the surface's front.
+              float3 source_facing = cross(along_x, along_y);
+              source_facing *= dot(source_facing, source_point) > 0.0 ? -1.0 : 1.0;
+              const float3 to_receiver = position - source_point;
+              // Within AO_BACKFACE_MARGIN of the surface's plane still counts
+              // as in front, so a flat surface lights itself where a
+              // receiver's normal map tips its hemisphere below the surface.
+              if (dot(source_facing, to_receiver) < -AO_BACKFACE_MARGIN * sqrt(dot(source_facing, source_facing) * dot(to_receiver, to_receiver))) fresh = 0u;
             }
             if (fresh != 0u) {
               // Black is a valid source. One that is not finite adds no light

@@ -66,8 +66,10 @@ struct ShaderInjectData {
   float diffuse_search_radius_pixels;  // Output pixels in the menu; each dispatch's copy is in render pixels.
   float diffuse_direction_count;
   float diffuse_samples_per_side;
+  float diffuse_filter_radius;     // Trace pixels the GI filter reaches in each direction; 1 is bilinear.
   float diffuse_coarse_depth;      // Requested in the menu; each dispatch's copy says whether the depth mips are ready.
   float diffuse_reject_backfaces;  // Surfaces facing away from a receiver still block but send it no light.
+  float diffuse_join_surfaces;     // Samples along one surface seen at a shallow angle form one occluder.
   float diffuse_multiple_bounces;  // Read by the host only: the trace's source includes the previous frame's indirect light.
   float indirect_lighting_debug_view;
   // Set by the host for each diffuse dispatch, not by the menu.
@@ -140,8 +142,10 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_MGSV_DIFFUSE_SEARCH_RADIUS_PIXELS shader_injection.diffuse_search_radius_pixels
 #define CUSTOM_MGSV_DIFFUSE_DIRECTION_COUNT      shader_injection.diffuse_direction_count
 #define CUSTOM_MGSV_DIFFUSE_SAMPLES_PER_SIDE     shader_injection.diffuse_samples_per_side
+#define CUSTOM_MGSV_DIFFUSE_FILTER_RADIUS        shader_injection.diffuse_filter_radius
 #define CUSTOM_MGSV_DIFFUSE_COARSE_DEPTH         shader_injection.diffuse_coarse_depth
 #define CUSTOM_MGSV_DIFFUSE_REJECT_BACKFACES     shader_injection.diffuse_reject_backfaces
+#define CUSTOM_MGSV_DIFFUSE_JOIN_SURFACES        shader_injection.diffuse_join_surfaces
 #define CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW shader_injection.indirect_lighting_debug_view
 #define CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR   shader_injection.diffuse_resolution_divisor
 #define CUSTOM_MGSV_DIFFUSE_NOISE_FRAME          shader_injection.diffuse_noise_frame
