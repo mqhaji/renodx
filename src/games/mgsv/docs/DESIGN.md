@@ -133,12 +133,11 @@ Getting that data takes rays against the real scene, so it belongs to the ray-tr
 
 ### 4.2 The gather
 
-Today's visibility-bitmask pass (GT-VBGI), at a quarter of the pixels by default. For each pixel it finds which directions are blocked nearby and what light the blockers send back. The application pass darkens only the game's ambient light by the blocked share, keeps direct light, and adds the bounce light once, so irradiance is the blockers' light in the directions they cover plus the game's ambient light in the directions left open. Multiple Bounces is built ([guide](../lighting/indirect/README.md)).
+Today's visibility-bitmask pass (GT-VBGI), at a quarter of the pixels by default. For each pixel it finds which directions are blocked nearby and what light the blockers send back. The application pass darkens only the game's ambient light by the blocked share, keeps direct light, and adds the bounce light once, so irradiance is the blockers' light in the directions they cover plus the game's ambient light in the directions left open. Multiple Bounces is built ([guide](../lighting/indirect/README.md)). So is a directional output: besides the bounce light, the trace stores a linear (L1) fit of its brightness over normals, exact at the normal it gathered for, and each full-resolution pixel resolves the filtered result with its own normal. Only brightness is directional; color comes from the bounce light, as in NRD's spherical-harmonics modes and Activision's "Hemispherical Lighting Insights" memo.
 
 Planned, from the earlier gather plan (`build/analysis/mgsv/mgsv-gi-unified-20261118/PLAN.md`, step 3):
 
 - A pyramid that stores the nearest surface's depth together with its source light, so one read gives both, and fewer steps where the pyramid makes them redundant.
-- Output as low-order spherical harmonics, so each full-resolution pixel is lit with its own normal instead of four low-resolution results interpolated by depth.
 - A test of whether a D3D12 gather started right after the G-buffer overlaps the game's shadow and light draws. The trace moves to D3D12 only if it measurably does; without overlap a D3D12 gather would only add a round trip.
 
 The gather keeps what today's diffuse chain has: no spatial denoiser beyond the application's tent, and a history at lighting resolution that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, and so turn off with Reconstruction Off.

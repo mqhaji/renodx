@@ -496,6 +496,9 @@ inline LightPass gather_pass;
 inline LightPass add_pass;
 // RGB is diffuse GI; alpha is ambient visibility. Each keeps its own validity.
 inline LightTarget indirect_diffuse_target;
+// How the GI's luminance changes with the surface's facing
+// (indirect_diffuse.hlsli).
+inline LightTarget indirect_direction_target;
 inline LightTarget diagnostic_target;
 
 // Multiple bounces. The application records how much it changed each
@@ -508,11 +511,13 @@ inline LightTarget light_change;
 // Whether the last application recorded light_change.
 inline bool change_recorded = false;
 // Temporal accumulation of the trace result. The pass writes one slot of each
-// pair (averaged GI and AO, and the receiver's view depth with the frames
-// averaged) from the other, which holds the previous frame's output.
+// pair (averaged GI and AO, the receiver's view depth with the frames
+// averaged, and the GI's change with facing) from the other, which holds the
+// previous frame's output.
 inline LightPass temporal_pass;
 inline std::array<LightTarget, 2> history;
 inline std::array<LightTarget, 2> history_receiver;
+inline std::array<LightTarget, 2> history_direction;
 inline uint32_t history_slot = 0u;
 // The lighting size of the slot written last; zero until one was written.
 inline std::array<uint32_t, 2> history_size = {};
@@ -523,6 +528,8 @@ struct CameraHistoryConstants {
   std::array<float, 2> previous_jitter_uv = {};
   float velocity_projection_jitter_scale = 0.f;
   std::array<uint32_t, 3> padding = {};
+  // Three rows of a 3x4 matrix; the fourth column is unused.
+  std::array<float, 12> previous_to_current_view = {};
 };
 inline Microsoft::WRL::ComPtr<ID3D11Buffer> history_constants;
 // The camera, jitter and size the last application ran with; the camera is
@@ -537,6 +544,7 @@ inline void Destroy(reshade::api::device* device) {
   DestroyLightPass(device, &source_pass);
   DestroyLightPass(device, &temporal_pass);
   DestroyLightTarget(device, &indirect_diffuse_target);
+  DestroyLightTarget(device, &indirect_direction_target);
   DestroyLightTarget(device, &diagnostic_target);
   DestroyLightTarget(device, &bounce_source);
   DestroyLightTarget(device, &light_change);
@@ -544,6 +552,9 @@ inline void Destroy(reshade::api::device* device) {
     DestroyLightTarget(device, &target);
   }
   for (auto& target : history_receiver) {
+    DestroyLightTarget(device, &target);
+  }
+  for (auto& target : history_direction) {
     DestroyLightTarget(device, &target);
   }
   history_constants.Reset();
@@ -743,6 +754,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   const bool size_changed = il::indirect_diffuse_target.width != width || il::indirect_diffuse_target.height != height;
 
   if (!EnsureLightTarget(device, &il::indirect_diffuse_target, width, height)
+      || !EnsureLightTarget(device, &il::indirect_direction_target, width, height)
       || !EnsureLightPass(device, &il::gather_pass, "mgsv: GT-VBGI trace created", "gtvbgi", __gtvbgi)
       || !EnsureLightPass(device, &il::add_pass, "mgsv: GT-VBGI application created", "gtvbgi_add", __gtvbgi_add)
       || !EnsureFallbackViews(device)) {
@@ -810,13 +822,24 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                              && camera.viewport_identity == previous.viewport_identity && camera.camera_identity == previous.camera_identity
                              && il::recorded_size == std::array<uint32_t, 2>{frame.width, frame.height};
   if (history_valid) {
-    const il::CameraHistoryConstants reprojection = {
+    il::CameraHistoryConstants reprojection = {
         .current_to_previous_clip = reconstruction::camera_state::ToRowMajorFloatArray(
             reconstruction::camera_state::Multiply(previous.current_view_projection, camera.inverse_view_projection)),
         .current_jitter_uv = temporal.current_jitter_uv,
         .previous_jitter_uv = il::recorded_jitter_uv,
         .velocity_projection_jitter_scale = temporal.velocity_projection_jitter_scale,
     };
+    // This view's rotation times the transpose of the previous one's (both
+    // matrices are column-major and their rotations orthonormal).
+    for (uint32_t row = 0u; row < 3u; ++row) {
+      for (uint32_t column = 0u; column < 3u; ++column) {
+        float sum = 0.f;
+        for (uint32_t k = 0u; k < 3u; ++k) {
+          sum += camera.view[(k * 4u) + row] * previous.view[(k * 4u) + column];
+        }
+        reprojection.previous_to_current_view[(row * 4u) + column] = sum;
+      }
+    }
     context->UpdateSubresource(il::history_constants.Get(), 0u, nullptr, &reprojection, 0u, 0u);
     context->CSSetConstantBuffers(1u, 1u, il::history_constants.GetAddressOf());
   }
@@ -868,7 +891,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       bounce_history ? il::bounce_source.view : frame.prepared_source,
   };
   DispatchLightPass(cmd_list, &il::gather_pass, constants, sources,
-                    fallback_outputs[0], il::indirect_diffuse_target.uav,
+                    il::indirect_direction_target.uav, il::indirect_diffuse_target.uav,
                     diagnostic_ready ? il::diagnostic_target.uav : fallback_outputs[1],
                     width, height);
 
@@ -878,6 +901,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   // to it.
   const auto ensure_history = [&](lighting::LightTarget& target) { return EnsureLightTarget(device, &target, width, height); };
   const bool temporal_ready = std::ranges::all_of(il::history, ensure_history) && std::ranges::all_of(il::history_receiver, ensure_history)
+                              && std::ranges::all_of(il::history_direction, ensure_history)
                               && EnsureLightPass(device, &il::temporal_pass, "mgsv: GT-VBGI temporal created", "gtvbgi_temporal", __gtvbgi_temporal);
   const bool previous_ready = temporal_ready && history_valid && il::history_size == std::array<uint32_t, 2>{width, height};
   if (temporal_ready && (!previous_ready || camera.reservation != previous.reservation)) {
@@ -885,17 +909,17 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> temporal_sources = {
         frame.depth,
         il::indirect_diffuse_target.view,
-        fallback_input,
+        il::indirect_direction_target.view,
         fallback_input,
         fallback_input,
         previous_ready ? il::history[il::history_slot].view : fallback_input,
         previous_ready ? il::history_receiver[il::history_slot].view : fallback_input,
-        fallback_input,
+        previous_ready ? il::history_direction[il::history_slot].view : fallback_input,
         fallback_input,
         {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
     };
     DispatchLightPass(cmd_list, &il::temporal_pass, constants, temporal_sources, il::history[slot].uav,
-                      il::history_receiver[slot].uav, fallback_outputs[0], width, height);
+                      il::history_receiver[slot].uav, il::history_direction[slot].uav, width, height);
     il::history_slot = slot;
     il::history_size = {width, height};
   } else if (!temporal_ready) {
@@ -929,8 +953,8 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       temporal_ready ? il::history[il::history_slot].view : il::indirect_diffuse_target.view,
       frame.depth,
       diagnostic_ready ? il::diagnostic_target.view : fallback_input,
-      fallback_input,
-      fallback_input,
+      temporal_ready ? il::history_direction[il::history_slot].view : il::indirect_direction_target.view,
+      frame.normal,
       fallback_input,
       fallback_input,
       fallback_input,

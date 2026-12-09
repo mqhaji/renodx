@@ -22,4 +22,10 @@ float4 PackIndirectDiffuse(float3 gi, bool gi_valid, float visibility, bool ao_v
   return float4(gi_valid ? gi : float3(-1.0, 0.0, 0.0), ao_valid ? visibility : -1.0);
 }
 
+// A second RGBA16F image carries how the GI's luminance changes with the
+// surface's facing, in view space: luminance for normal N is
+// w + dot(xyz, N), exact at the normal the trace gathered for. Both terms are
+// linear, so they blend and filter like the GI. Zero where GI is missing.
+// The color stays that of the GI; only its brightness follows the normal.
+
 #endif  // SRC_GAMES_MGSV_GTVBGI_INDIRECT_DIFFUSE_HLSLI_

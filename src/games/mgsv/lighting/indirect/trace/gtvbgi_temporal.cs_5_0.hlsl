@@ -13,7 +13,9 @@
 // TEMPORAL_MAX_FRAMES frames with equal weights and then keeps that weight for
 // each new frame. The history is held within the range of this frame's
 // neighboring results, so light that changes, such as a shadow moving across
-// the receiver, is not held back for that many frames.
+// the receiver, is not held back for that many frames. The GI's change with
+// facing (indirect_diffuse.hlsli) is averaged alongside it, turned with the
+// camera, and scaled with the GI where the GI is held.
 //
 // The history is in the previous frame's pre-exposure, so while the exposure
 // adapts, the result lags it.
@@ -25,14 +27,17 @@
 
 Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> trace_result : register(t1);
+Texture2D<float4> trace_direction : register(t2);
 // The previous frame's output: averaged GI and ambient visibility, and the
 // receiver's view depth with the number of frames averaged (zero depth where
 // the trace had no usable result).
 Texture2D<float4> previous_history : register(t5);
 Texture2D<float4> previous_receiver : register(t6);
+Texture2D<float4> previous_direction : register(t7);
 Texture2D<float4> object_velocity_buffer : register(t9);
 RWTexture2D<float4> history_output : register(u0);
 RWTexture2D<float4> receiver_output : register(u1);
+RWTexture2D<float4> direction_output : register(u2);
 
 #define TEMPORAL_MAX_FRAMES 32.0
 
@@ -43,6 +48,7 @@ RWTexture2D<float4> receiver_output : register(u1);
   const int2 lighting_size = int2(lighting_width, lighting_height);
   if (any(lighting_pixel >= lighting_size)) return;
   const float4 current = trace_result.Load(int3(lighting_pixel, 0));
+  const float4 current_direction = trace_direction.Load(int3(lighting_pixel, 0));
 
   // 1. The receiver the trace placed at this lighting pixel (the application
   // pass describes the placement).
@@ -55,12 +61,14 @@ RWTexture2D<float4> receiver_output : register(u1);
   if (!usable) {
     history_output[lighting_pixel] = current;
     receiver_output[lighting_pixel] = 0.0;
+    direction_output[lighting_pixel] = current_direction;
     return;
   }
 
   // 2. History at the receiver's previous position, from the lighting pixels
   // around it, whose receivers lie up to one lighting pixel from it.
   float4 history = 0.0;
+  float4 direction = 0.0;
   float frames = 0.0;
   float accepted = 0.0;
   PreviousPoint previous;
@@ -78,16 +86,20 @@ RWTexture2D<float4> receiver_output : register(u1);
       const float2 bilinear = lerp(1.0 - fraction, fraction, float2(offset));
       const float weight = bilinear.x * bilinear.y;
       history += weight * previous_history.Load(int3(at, 0));
+      direction += weight * previous_direction.Load(int3(at, 0));
       frames += weight * receiver.y;
       accepted += weight;
     }
   }
-  if (!(accepted > 0.25) || any(!isfinite(history))) {
+  if (!(accepted > 0.25) || any(!isfinite(history)) || any(!isfinite(direction))) {
     history_output[lighting_pixel] = current;
     receiver_output[lighting_pixel] = float4(z, 1.0, 0.0, 0.0);
+    direction_output[lighting_pixel] = current_direction;
     return;
   }
   history /= accepted;
+  direction /= accepted;
+  direction.xyz = mul(previous_to_current_view, float4(direction.xyz, 0.0));
   frames = min(frames / accepted + 1.0, TEMPORAL_MAX_FRAMES);
 
   // 3. Hold the history within this frame's results around the pixel. Their
@@ -103,8 +115,13 @@ RWTexture2D<float4> receiver_output : register(u1);
       high = max(high, neighbor);
     }
   }
+  const float held_luminance = renodx::color::y::from::BT709(history.rgb);
   history = clamp(history, low, high);
+  // A black history that the clamp lifts has no fit to scale; it starts flat.
+  const float clamped_luminance = renodx::color::y::from::BT709(history.rgb);
+  direction = held_luminance > 1e-8 ? direction * (clamped_luminance / held_luminance) : float4(0.0, 0.0, 0.0, clamped_luminance);
 
   history_output[lighting_pixel] = lerp(history, current, 1.0 / frames);
   receiver_output[lighting_pixel] = float4(z, frames, 0.0, 0.0);
+  direction_output[lighting_pixel] = lerp(direction, current_direction, 1.0 / frames);
 }

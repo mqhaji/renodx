@@ -17,6 +17,8 @@ cbuffer CameraHistory : register(b1) {
   float2 previous_jitter_uv;
   float velocity_projection_jitter_scale;
   uint3 history_padding;
+  // Turns a view-space direction of the previous frame into this frame's view.
+  row_major float3x4 previous_to_current_view;
 }
 
 // A previous-frame tap counts when its recorded view depth is within this

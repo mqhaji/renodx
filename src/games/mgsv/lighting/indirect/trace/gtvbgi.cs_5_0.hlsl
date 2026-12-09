@@ -13,8 +13,9 @@
 // Reads native reverse-Z depth, encoded normals, IS-FAST noise, and linear
 // pre-exposed source radiance (prepared by CopyBuffer, or rebuilt here from the
 // source inputs when it is missing).
-// Writes GI and AO to lighting_output, packed as in indirect_diffuse.hlsli, and
-// debug views to diagnostic_output. The temporal pass (gtvbgi_temporal)
+// Writes GI and AO to lighting_output and the GI's change with facing to
+// direction_output, packed as in indirect_diffuse.hlsli, and debug views to
+// diagnostic_output. The temporal pass (gtvbgi_temporal)
 // averages GI and AO over frames, and the application pass (gtvbgi_add) applies
 // AO only to native ambient and adds GI.
 
@@ -45,6 +46,10 @@
 // into dark blobs.
 #define AO_FOLIAGE_MATERIAL 43u
 #define AO_FOLIAGE_PASS     0.5
+// The least cosine between a sample's direction and the receiver's normal
+// used to weight it in the GI's direction, so a sample near the horizon
+// cannot outweigh the rest.
+#define AO_DIRECTION_MIN_COSINE 0.25
 // Sine of how far behind a source's surface a receiver may lie and still take
 // its light (about 3 degrees), which covers the error of a facing rebuilt from
 // depth.
@@ -63,6 +68,7 @@ Texture2D<float4> source_albedo : register(t4);
 Texture2D<float4> clean_material : register(t11);
 Texture2D<uint4> material_owner : register(t12);
 Texture2D<float4> prepared_source : register(t13);
+RWTexture2D<float4> direction_output : register(u0);
 RWTexture2D<float4> lighting_output : register(u1);
 RWTexture2D<float4> diagnostic_output : register(u2);
 
@@ -191,6 +197,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
                                   int2(buffer_width, buffer_height) - 1);
   const float depth = depth_buffer.Load(int3(receiver_pixel, 0)).x;
   const float z = LinearZ(depth);
+  direction_output[ao_pixel] = 0.0;
   if (!(depth > 0.0 && z > 0.0) || z > 1.0e6) {
     lighting_output[ao_pixel] = PackIndirectDiffuse(0.0, false, 1.0, true);
     return;
@@ -253,6 +260,10 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
 
   float visibility = 0.0;
   float3 indirect = 0.0;
+  // The sum of each sample's luminance times its direction, over the cosine
+  // of that direction: close to the first moment of the light over the
+  // hemisphere divided by pi (the floor weighs samples near the horizon less).
+  float3 moment = 0.0;
   float accepted_coverage = 0.0;
 
   // With reconstruction on, the noise changes with each camera sample so the
@@ -463,7 +474,10 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
               // Foliage sends its light from the share it does not pass. A
               // solid behind it still blocks the passed share, which then
               // stays dark: tracking it cost more than the light it adds.
-              indirect += max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
+              const float3 light = max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
+              indirect += light;
+              const float3 toward = normalize(ViewPos(float2(sample_pixel), sample_z) - position);
+              moment += renodx::color::y::from::BT709(light) / max(dot(toward, normal), AO_DIRECTION_MIN_COSINE) * toward;
               accepted_coverage += fresh_coverage;
             }
           }
@@ -499,6 +513,14 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   const float3 bounce = indirect / float(slices);
   const bool gi_valid = all(isfinite(bounce));
   lighting_output[ao_pixel] = PackIndirectDiffuse(clamp(bounce, 0.0, 65504.0), gi_valid, 1.0 - applied, true);
+  // A linear (L1) fit of the light over the gathered hemisphere, shifted to be
+  // exact at this normal. For uniform light it is within about 2% of the
+  // (1 + cos) / 2 falloff of a tilted plane.
+  const float3 gradient = clamp(0.5 * moment / float(slices), -65504.0, 65504.0);
+  const float fit_offset = renodx::color::y::from::BT709(clamp(bounce, 0.0, 65504.0)) - dot(gradient, normal);
+  if (gi_valid && all(isfinite(float4(gradient, fit_offset)))) {
+    direction_output[ao_pixel] = float4(gradient, fit_offset);
+  }
   if (diagnostic >= 2 && diagnostic <= 5) {
     float3 value = occlusion.xxx;
     if (diagnostic == 3) value = (accepted_coverage / float(slices)).xxx;
