@@ -7,10 +7,11 @@
 // Reads the lighting-resolution result averaged over frames (packed as in
 // indirect_diffuse.hlsli; the trace result when the temporal pass is
 // missing), depth, normals, and the game's half-resolution ambient diffuse with its
-// upsample weights. Each pixel resolves the filtered GI for its own normal. Updates the native diffuse light buffer
+// upsample weights and light probe sum. Each pixel resolves the filtered GI for its own normal. Updates the native diffuse light buffer
 // and the skin-scattering copy in place, in linear pre-exposed light. AO
-// darkens only the native ambient part, direct light is kept, and GI is added
-// once. Fog, tone curves, and display encoding happen in later game passes.
+// darkens only the native ambient part, and its sky share by the sky's light
+// from the blocked directions; direct light is kept, and GI is added once.
+// Fog, tone curves, and display encoding happen in later game passes.
 // It also records, for the next frame's source pass (gtvbgi_source), how much
 // it changed each pixel's light, with the pixel's view depth; 0 depth where
 // it records nothing.
@@ -24,12 +25,23 @@ Texture2D<float4> depth_buffer : register(t1);
 Texture2D<float4> diagnostic_buffer : register(t2);
 Texture2D<float4> direction_buffer : register(t3);
 Texture2D<float4> normal_buffer : register(t4);
+Texture2D<float4> occlusion_direction_buffer : register(t5);
+// The game's light probe sum; alpha is the sky's weight against the probes.
+Texture2D<float4> ambient_probe_sum : register(t6);
 Texture2D<float4> ambient_diffuse : register(t10);
 Texture2D<float4> ambient_weights : register(t11);
 SamplerState ambient_point_wrap : register(s0);
 cbuffer AmbientSampling : register(b3) {
   float4 ambient_object_unused[9];
   float4 ambient_local_params[4];
+}
+// The sky record (ambient_diffuse.hpp); zero until one is captured.
+cbuffer SkyLight : register(b4) {
+  // One 4x4 matrix per channel, red, green, blue: the sky's irradiance over pi
+  // for world normal w is v^T M v, with v = (-w.x, -w.z, w.y, 1).
+  float4 sky_light[12];
+  // View space to world space, one row per world axis.
+  float4 sky_view_to_world[3];
 }
 RWTexture2D<float4> light_output : register(u0);
 RWTexture2D<float4> light_change : register(u1);
@@ -95,8 +107,9 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
   const float inv_z = 1.0 / z;
 
   float visibility = 0.0;
+  float3 blocked_moment = 0.0;
   float visibility_weight = 0.0;
-  const int diagnostic = (int)clamp(CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW, 0.0, 17.0);
+  const int diagnostic = (int)clamp(CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW, 0.0, 18.0);
   float3 diagnostic_sum = 0.0;
   float diagnostic_weight = 0.0;
   [unroll] for (int y = 0; y < 2; ++y) {
@@ -115,6 +128,7 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
       const float weight = bilinear * depth_match;
       const float4 tap = lighting_buffer.Load(int3(q, 0));
       visibility += (HasAmbientVisibility(tap) ? saturate(tap.a) : 1.0) * weight;
+      if (HasAmbientVisibility(tap)) blocked_moment += occlusion_direction_buffer.Load(int3(q, 0)).xyz * weight;
       visibility_weight += weight;
       // Debug views keep their own weights so invalid GI still shows in the
       // validity view. They never feed the radiance result.
@@ -165,7 +179,30 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
   bounce *= CUSTOM_MGSV_DIFFUSE_BOUNCE_STRENGTH;
   const float4 center_light = light_output.Load(pixel);
   const float ao = visibility_weight > 1.0e-4 ? visibility / visibility_weight : 1.0;
+  // The open share's first moment for this normal: all of the hemisphere's,
+  // 2/3 of the normal, less the blocked share's. The sky's irradiance has a
+  // constant, a linear and a quadratic part. The light from the open directions
+  // is exact for the first two; for the third, the irradiance's quadratic part
+  // is taken at the open directions' mean, so nothing blocked gives 1. Each
+  // channel's ambient keeps that light's share of the whole hemisphere's.
+  // Uniform light gives ao.
+  float3 ambient_visibility = saturate(ao);
+  if (visibility_weight > 1.0e-4 && all(isfinite(normal))) {
+    const float3x3 view_to_sky = float3x3(-sky_view_to_world[0].xyz, -sky_view_to_world[2].xyz, sky_view_to_world[1].xyz);
+    const float3 sky_normal = mul(view_to_sky, normal);
+    const float3 open_moment = mul(view_to_sky, (2.0 / 3.0) * normal - blocked_moment / visibility_weight);
+    const float open_length = length(open_moment);
+    const float3 open_mean = open_length > 1.0e-4 ? open_moment / open_length : sky_normal;
+    [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
+      const float4x4 light = float4x4(sky_light[channel * 4u], sky_light[channel * 4u + 1u], sky_light[channel * 4u + 2u], sky_light[channel * 4u + 3u]);
+      const float whole = dot(float4(sky_normal, 1.0), mul(light, float4(sky_normal, 1.0)));
+      // Irradiance's linear part is 2/3 of the radiance's.
+      const float open = saturate(ao) * (dot(open_mean, mul((float3x3)light, open_mean)) + light._44) + 1.5 * dot(light._14_24_34 + light._41_42_43, open_moment);
+      if (whole > 1.0e-8) ambient_visibility[channel] = saturate(open / whole);
+    }
+  }
   float3 ambient = 0.0;
+  float sky_weight = 0.0;
   bool ambient_valid = false;
   uint ambient_width, ambient_height;
   ambient_diffuse.GetDimensions(ambient_width, ambient_height);
@@ -194,6 +231,8 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
     const float4 c = ambient_diffuse.SampleLevel(ambient_point_wrap, float2(lower.x, upper.y), 0);
     const float4 d = ambient_diffuse.SampleLevel(ambient_point_wrap, upper, 0);
     ambient = a.rgb * weights.x + b.rgb * weights.y + c.rgb * weights.z + d.rgb * weights.w;
+    // The same four texels: a, b, c and d are Gather's w, z, x and y.
+    sky_weight = dot(weights, saturate(ambient_probe_sum.GatherAlpha(ambient_point_wrap, (block + 2.0) * inverse_size).wzxy));
     // Native ambient was rounded to FP16 before direct lighting was added, so
     // allow that rounding error when checking ambient <= total light. Reject
     // larger mismatches.
@@ -208,7 +247,10 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
   // so multiplying it by AO again would double-count the same obstruction.
   // Receiving albedo is applied once later by native deferred composition.
   const float3 direct = center_light.rgb - ambient;
-  const float3 shaded_diffuse = direct + ambient * saturate(ao);
+  // Only the sky's share of the ambient takes the sky's shape. The game's light
+  // probes carry their own sky visibility, so their share keeps AO alone.
+  const float3 applied_visibility = lerp(saturate(ao).xxx, ambient_visibility, saturate(sky_weight));
+  const float3 shaded_diffuse = direct + ambient * applied_visibility;
   if (!gi_receiver_valid) {
     light_output[pixel] = float4(shaded_diffuse, center_light.a);
     return;
@@ -223,6 +265,7 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
   if (diagnostic == 8) output = ambient_valid ? direct : float3(1.0, 0.0, 1.0);
   if (diagnostic == 9) output = shaded_diffuse + bounce;
   if (diagnostic == 10) output = ambient_valid ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 1.0);
+  if (diagnostic == 18) output = ambient_valid ? applied_visibility : float3(1.0, 0.0, 1.0);
   // 5. Write the same RGB to both buffers the skin-scattering passes read. Each
   // keeps its own alpha: accumulation alpha in the light buffer, the skin
   // mask in the copy. Only skin pixels of the copy are written. Clamp to the

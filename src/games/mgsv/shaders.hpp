@@ -172,6 +172,11 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           0x4FBDBB39,
           {.crc32 = 0x4FBDBB39, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyDrawn},
       },
+      // SH_SphereMap_ps: its sky tile carries the sky's light for directional AO.
+      {
+          0x0E691525,
+          {.crc32 = 0x0E691525, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyTileDrawn},
+      },
       {
           0x844CE327,
           {

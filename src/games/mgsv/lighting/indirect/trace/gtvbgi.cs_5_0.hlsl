@@ -13,9 +13,10 @@
 // Reads native reverse-Z depth, encoded normals, IS-FAST noise, and linear
 // pre-exposed source radiance (prepared by CopyBuffer, or rebuilt here from the
 // source inputs when it is missing).
-// Writes GI and AO to lighting_output and the GI's change with facing to
-// direction_output, packed as in indirect_diffuse.hlsli, and debug views to
-// diagnostic_output. The temporal pass (gtvbgi_temporal)
+// Writes GI and AO to lighting_output, the GI's change with facing to
+// direction_output and the blocked share's direction to
+// occlusion_direction_output, packed as in indirect_diffuse.hlsli, and debug
+// views to diagnostic_output. The temporal pass (gtvbgi_temporal)
 // averages GI and AO over frames, and the application pass (gtvbgi_add) applies
 // AO only to native ambient and adds GI.
 
@@ -71,6 +72,7 @@ Texture2D<float4> prepared_source : register(t13);
 RWTexture2D<float4> direction_output : register(u0);
 RWTexture2D<float4> lighting_output : register(u1);
 RWTexture2D<float4> diagnostic_output : register(u2);
+RWTexture2D<float4> occlusion_direction_output : register(u3);
 
 // Returns a mask with sectors [first, end) set. Empty and full ranges are
 // handled first because shifting a 32-bit value by 32 is undefined.
@@ -115,6 +117,35 @@ float GetSliceCosineCDF(float x, float normal_angle, float cos_n, float sin_n, f
   return (constant_weight * cos_n + cosine_weight * cos(normal_angle - 2.0 * phi)
           + (angle_weight * normal_angle + cosine_weight * 2.0 * phi + AO_PI) * sin_n)
          * cdf_scale;
+}
+
+// The point x of the slice whose cumulative measure is share: bisection, then
+// a straight line between the last bracket's ends.
+float InverseSliceCDF(float share, float normal_angle, float cos_n, float sin_n, float cdf_scale) {
+  if (share <= 0.0 || share >= 1.0) return saturate(share);
+  const float view_x = normal_angle / AO_PI + 0.5;
+  float2 x = float2(0.0, 1.0);
+  float2 measure = float2(0.0, 1.0);
+  [unroll] for (int step = 0; step < 8; ++step) {
+    const float middle = 0.5 * (x.x + x.y);
+    const float at_middle = GetSliceCosineCDF(middle, normal_angle, cos_n, sin_n, cdf_scale, middle >= view_x);
+    if (at_middle < share) {
+      x.x = middle;
+      measure.x = at_middle;
+    } else {
+      x.y = middle;
+      measure.y = at_middle;
+    }
+  }
+  return lerp(x.x, x.y, saturate((share - measure.x) / max(measure.y - measure.x, 1e-12)));
+}
+
+// Antiderivatives, along the view direction (x) and the slice direction (y),
+// of a direction at angle t from the view direction times sin(t) cos(t - a),
+// the slice's measure on the side of positive t for a normal at angle a.
+float2 SliceMomentAntiderivative(float t, float a) {
+  return float2(-cos(3.0 * t - a) / 12.0 - cos(t + a) / 4.0,
+                sin(t - a) / 2.0 - sin(3.0 * t - a) / 12.0 - sin(t + a) / 4.0);
 }
 
 // Returns the sectors one depth sample blocks (x) and those its own slab
@@ -198,6 +229,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   const float depth = depth_buffer.Load(int3(receiver_pixel, 0)).x;
   const float z = LinearZ(depth);
   direction_output[ao_pixel] = 0.0;
+  occlusion_direction_output[ao_pixel] = 0.0;
   if (!(depth > 0.0 && z > 0.0) || z > 1.0e6) {
     lighting_output[ao_pixel] = PackIndirectDiffuse(0.0, false, 1.0, true);
     return;
@@ -265,6 +297,9 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   // hemisphere divided by pi (the floor weighs samples near the horizon less).
   float3 moment = 0.0;
   float accepted_coverage = 0.0;
+  // The blocked share's directions, each weighted by its share: the first
+  // moment of the blocked part of the cosine-weighted hemisphere.
+  float3 blocked_moment = 0.0;
 
   // With reconstruction on, the noise changes with each camera sample so the
   // temporal pass averages it. With reconstruction off, a fixed pattern
@@ -499,6 +534,31 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     const float passed = AO_FOLIAGE_PASS * float(countbits(one_leaf & ~more_leaves & ~solid))
                          + AO_FOLIAGE_PASS * AO_FOLIAGE_PASS * float(countbits(more_leaves & ~solid));
     visibility += 1.0 - (float(countbits(occupied)) - passed) / float(AO_SECTORS);
+    // The blocked share's first moment in this slice. The slice's measure is
+    // |sin t| cos(t - a) / (cos a + a sin a) at angle t from the view
+    // direction, with the normal at a, and foliage blocks part. The weight
+    // changes only at sector boundaries, so the moment is the sum over those
+    // of the change times the moment up to the boundary; constant terms cancel
+    // because the weight is 0 before the first sector and after the last.
+    const uint3 kind_masks = uint3(solid, one_leaf & ~more_leaves & ~solid, more_leaves & ~solid);
+    const float3 kind_weights = float3(1.0, 1.0 - AO_FOLIAGE_PASS, 1.0 - AO_FOLIAGE_PASS * AO_FOLIAGE_PASS);
+    const uint3 previous_masks = kind_masks << 1u;
+    uint changes = (kind_masks.x ^ previous_masks.x) | (kind_masks.y ^ previous_masks.y) | (kind_masks.z ^ previous_masks.z);
+    const float2 moment_at_view = SliceMomentAntiderivative(0.0, -normal_angle);
+    float2 slice_moment = 0.0;
+    float previous_weight = 0.0;
+    [loop] while (changes != 0u || previous_weight != 0.0) {
+      const uint boundary = changes != 0u ? firstbitlow(changes) : AO_SECTORS;
+      changes &= changes - 1u;
+      const float weight = boundary < AO_SECTORS ? dot(float3((kind_masks >> boundary) & 1u), kind_weights) : 0.0;
+      const float share = boundary < AO_SECTORS ? saturate(float(boundary) / float(AO_SECTORS) - sector_offset) : 1.0;
+      const float t = (InverseSliceCDF(share, normal_angle, cos_n, sin_n, cdf_scale) - 0.5) * AO_PI - normal_angle;
+      // The moment up to t; sin(t) changes sign at the view direction.
+      const float2 moment = SliceMomentAntiderivative(t, -normal_angle);
+      slice_moment += (previous_weight - weight) * (t <= 0.0 ? -moment : moment - 2.0 * moment_at_view);
+      previous_weight = weight;
+    }
+    blocked_moment += 4.0 * cdf_scale * (slice_moment.x * view_direction + slice_moment.y * slice_direction_3d);
   }
 
   // 6. Average the slices. Open sectors count as ambient visibility; blocked
@@ -513,6 +573,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   const float3 bounce = indirect / float(slices);
   const bool gi_valid = all(isfinite(bounce));
   lighting_output[ao_pixel] = PackIndirectDiffuse(clamp(bounce, 0.0, 65504.0), gi_valid, 1.0 - applied, true);
+  // Scaled with the blocked share by Ambient Occlusion Strength.
+  occlusion_direction_output[ao_pixel] = float4(occlusion > 0.0 ? blocked_moment / float(slices) * (applied / occlusion) : 0.0, 0.0);
   // A linear (L1) fit of the light over the gathered hemisphere, shifted to be
   // exact at this normal. For uniform light it is within about 2% of the
   // (1 + cos) / 2 falloff of a tilted plane.

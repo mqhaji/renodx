@@ -27,5 +27,10 @@ float4 PackIndirectDiffuse(float3 gi, bool gi_valid, float visibility, bool ao_v
 // w + dot(xyz, N), exact at the normal the trace gathered for. Both terms are
 // linear, so they blend and filter like the GI. Zero where GI is missing.
 // The color stays that of the GI; only its brightness follows the normal.
+//
+// A third carries which way the blocked share of the hemisphere faces, in
+// view space: xyz is the blocked directions' cosine-weighted sum, each
+// direction weighted by its share and scaled by Ambient Occlusion Strength;
+// w is unused. Zero where nothing is traced.
 
 #endif  // SRC_GAMES_MGSV_GTVBGI_INDIRECT_DIFFUSE_HLSLI_

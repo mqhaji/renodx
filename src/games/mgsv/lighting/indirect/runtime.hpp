@@ -88,6 +88,7 @@ struct LightPass {
 // Every lighting stage binds this complete range so an unused slot cannot
 // retain an SRV from a preceding pass. Individual shaders assign their roles.
 inline constexpr uint32_t LIGHT_INPUT_COUNT = 14u;
+inline constexpr uint32_t LIGHT_OUTPUT_COUNT = 4u;
 
 struct LightTarget {
   reshade::api::resource resource = {0};
@@ -252,7 +253,7 @@ inline bool EnsureLightPassLayout(reshade::api::device* device) {
   params[0].push_descriptors.dx_register_index = 0u;
   params[0].push_descriptors.dx_register_space = 0u;
   params[1].type = reshade::api::pipeline_layout_param_type::push_descriptors;
-  params[1].push_descriptors.count = 3u;  // lighting, scattering copy, and diagnostics
+  params[1].push_descriptors.count = LIGHT_OUTPUT_COUNT;  // u0-u3
   params[1].push_descriptors.type = reshade::api::descriptor_type::texture_unordered_access_view;
   params[1].push_descriptors.dx_register_index = 0u;
   params[1].push_descriptors.dx_register_space = 0u;
@@ -340,8 +341,8 @@ inline void DestroyLightPassLayout(reshade::api::device* device) {
 // output slot, so binding a placeholder cannot unbind another input or output.
 inline reshade::api::resource fallback_srv_resource = {0};
 inline reshade::api::resource_view fallback_srv = {0};
-inline std::array<reshade::api::resource, 2> fallback_uav_resources = {};
-inline std::array<reshade::api::resource_view, 2> fallback_uavs = {};
+inline std::array<reshade::api::resource, LIGHT_OUTPUT_COUNT - 1u> fallback_uav_resources = {};
+inline std::array<reshade::api::resource_view, LIGHT_OUTPUT_COUNT - 1u> fallback_uavs = {};
 inline Microsoft::WRL::ComPtr<ID3D11SamplerState> fallback_point_wrap;
 
 inline void DestroyFallbackViews(reshade::api::device* device) {
@@ -435,9 +436,7 @@ inline bool EnsureFallbackViews(reshade::api::device* device) {
 inline void DispatchLightPass(reshade::api::command_list* cmd_list, LightPass* pass,
                               const ShaderInjectData& constants,
                               const std::array<reshade::api::resource_view, LIGHT_INPUT_COUNT>& sources,
-                              reshade::api::resource_view target,
-                              reshade::api::resource_view second_target,
-                              reshade::api::resource_view third_target,
+                              const std::array<reshade::api::resource_view, LIGHT_OUTPUT_COUNT>& targets,
                               uint32_t width, uint32_t height) {
   cmd_list->bind_pipeline(reshade::api::pipeline_stage::all_compute, pass->pipeline);
   const auto bind_sources = [cmd_list](const std::array<reshade::api::resource_view, LIGHT_INPUT_COUNT>& inputs) {
@@ -455,11 +454,6 @@ inline void DispatchLightPass(reshade::api::command_list* cmd_list, LightPass* p
   // Clear the previous pass's inputs before binding this pass's outputs, so no
   // texture is bound for reading and writing at the same time.
   bind_sources({});
-  const std::array<reshade::api::resource_view, 3> targets = {
-      target,  // u0
-      second_target,
-      third_target,
-  };
   cmd_list->push_descriptors(
       reshade::api::shader_stage::all_compute, light_pass_layout, 1u,
       {
@@ -499,6 +493,8 @@ inline LightTarget indirect_diffuse_target;
 // How the GI's luminance changes with the surface's facing
 // (indirect_diffuse.hlsli).
 inline LightTarget indirect_direction_target;
+// Which way the blocked share of the hemisphere faces (indirect_diffuse.hlsli).
+inline LightTarget occlusion_direction_target;
 inline LightTarget diagnostic_target;
 
 // Multiple bounces. The application records how much it changed each
@@ -512,12 +508,13 @@ inline LightTarget light_change;
 inline bool change_recorded = false;
 // Temporal accumulation of the trace result. The pass writes one slot of each
 // pair (averaged GI and AO, the receiver's view depth with the frames
-// averaged, and the GI's change with facing) from the other, which holds the
-// previous frame's output.
+// averaged, the GI's change with facing, and the blocked share's direction)
+// from the other, which holds the previous frame's output.
 inline LightPass temporal_pass;
 inline std::array<LightTarget, 2> history;
 inline std::array<LightTarget, 2> history_receiver;
 inline std::array<LightTarget, 2> history_direction;
+inline std::array<LightTarget, 2> history_occlusion_direction;
 inline uint32_t history_slot = 0u;
 // The lighting size of the slot written last; zero until one was written.
 inline std::array<uint32_t, 2> history_size = {};
@@ -545,6 +542,7 @@ inline void Destroy(reshade::api::device* device) {
   DestroyLightPass(device, &temporal_pass);
   DestroyLightTarget(device, &indirect_diffuse_target);
   DestroyLightTarget(device, &indirect_direction_target);
+  DestroyLightTarget(device, &occlusion_direction_target);
   DestroyLightTarget(device, &diagnostic_target);
   DestroyLightTarget(device, &bounce_source);
   DestroyLightTarget(device, &light_change);
@@ -555,6 +553,9 @@ inline void Destroy(reshade::api::device* device) {
     DestroyLightTarget(device, &target);
   }
   for (auto& target : history_direction) {
+    DestroyLightTarget(device, &target);
+  }
+  for (auto& target : history_occlusion_direction) {
     DestroyLightTarget(device, &target);
   }
   history_constants.Reset();
@@ -682,8 +683,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .default_value = 0.f,
           .label = "Indirect Lighting Debug View",
           .section = "Indirect Lighting (Advanced)",
-          .tooltip = "Diffuse views replace the diffuse light with a stage of ambient occlusion and bounce light: Occluded Share and Gathered Share are the parts of the hemisphere that geometry blocks and that sent light. Reflection views show denoised and raw light, environment weights (which can exceed one), coverage of usable inputs (not ray hits), the game's environment reflection and specular visibility. Magenta marks unavailable inputs.",
-          .labels = {"Off", "Bounce Light", "Occluded Share", "Gathered Share", "Result Validity", "Bounce Source", "Ambient Occlusion", "Game Ambient Light", "Direct Diffuse", "Final Diffuse", "Ambient Input Validity", "Reflected Light", "Environment Weight", "Reflection Coverage", "Game Environment Reflection", "Specular Visibility", "Raw Reflections", "NRD Validation"},
+          .tooltip = "Diffuse views replace the diffuse light with a stage of ambient occlusion and bounce light: Occluded Share and Gathered Share are the parts of the hemisphere that geometry blocks and that sent light; Ambient Visibility is how much of the game's ambient light each color keeps. Reflection views show denoised and raw light, environment weights (which can exceed one), coverage of usable inputs (not ray hits), the game's environment reflection and specular visibility. Magenta marks unavailable inputs.",
+          .labels = {"Off", "Bounce Light", "Occluded Share", "Gathered Share", "Result Validity", "Bounce Source", "Ambient Occlusion", "Game Ambient Light", "Direct Diffuse", "Final Diffuse", "Ambient Input Validity", "Reflected Light", "Environment Weight", "Reflection Coverage", "Game Environment Reflection", "Specular Visibility", "Raw Reflections", "NRD Validation", "Ambient Visibility"},
       },
   };
   for (auto* setting : additions) {
@@ -755,6 +756,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
 
   if (!EnsureLightTarget(device, &il::indirect_diffuse_target, width, height)
       || !EnsureLightTarget(device, &il::indirect_direction_target, width, height)
+      || !EnsureLightTarget(device, &il::occlusion_direction_target, width, height)
       || !EnsureLightPass(device, &il::gather_pass, "mgsv: GT-VBGI trace created", "gtvbgi", __gtvbgi)
       || !EnsureLightPass(device, &il::add_pass, "mgsv: GT-VBGI application created", "gtvbgi_add", __gtvbgi_add)
       || !EnsureFallbackViews(device)) {
@@ -868,9 +870,21 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
         clean_owner,
         frame.prepared_source,
     };
-    DispatchLightPass(cmd_list, &il::source_pass, constants, source_inputs, il::bounce_source.uav, fallback_outputs[0], fallback_outputs[1],
-                      frame.width, frame.height);
+    DispatchLightPass(cmd_list, &il::source_pass, constants, source_inputs,
+                      {il::bounce_source.uav, fallback_outputs[0], fallback_outputs[1], fallback_outputs[2]}, frame.width, frame.height);
   }
+
+  // The sky's light shapes AO by direction (b4, read by the application);
+  // without a record AO stays a single share.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> sky_record;
+  {
+    auto& record = lighting::ambient_diffuse::sky_record;
+    const std::shared_lock lock(record.mutex);
+    if (record.device == device && record.generation == inputs::ReadSelection(device).generation) {
+      sky_record = record.buffer;
+    }
+  }
+  context->CSSetConstantBuffers(4u, 1u, sky_record.GetAddressOf());
 
   // 5. Trace AO and diffuse GI together. Reflections are traced separately,
   // later in the frame, and add no work to this chain.
@@ -891,8 +905,12 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       bounce_history ? il::bounce_source.view : frame.prepared_source,
   };
   DispatchLightPass(cmd_list, &il::gather_pass, constants, sources,
-                    il::indirect_direction_target.uav, il::indirect_diffuse_target.uav,
-                    diagnostic_ready ? il::diagnostic_target.uav : fallback_outputs[1],
+                    {
+                        il::indirect_direction_target.uav,
+                        il::indirect_diffuse_target.uav,
+                        diagnostic_ready ? il::diagnostic_target.uav : fallback_outputs[1],
+                        il::occlusion_direction_target.uav,
+                    },
                     width, height);
 
   // 6. Average the trace result over frames. Without the pass's images the
@@ -902,6 +920,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   const auto ensure_history = [&](lighting::LightTarget& target) { return EnsureLightTarget(device, &target, width, height); };
   const bool temporal_ready = std::ranges::all_of(il::history, ensure_history) && std::ranges::all_of(il::history_receiver, ensure_history)
                               && std::ranges::all_of(il::history_direction, ensure_history)
+                              && std::ranges::all_of(il::history_occlusion_direction, ensure_history)
                               && EnsureLightPass(device, &il::temporal_pass, "mgsv: GT-VBGI temporal created", "gtvbgi_temporal", __gtvbgi_temporal);
   const bool previous_ready = temporal_ready && history_valid && il::history_size == std::array<uint32_t, 2>{width, height};
   if (temporal_ready && (!previous_ready || camera.reservation != previous.reservation)) {
@@ -910,16 +929,17 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
         frame.depth,
         il::indirect_diffuse_target.view,
         il::indirect_direction_target.view,
-        fallback_input,
+        il::occlusion_direction_target.view,
         fallback_input,
         previous_ready ? il::history[il::history_slot].view : fallback_input,
         previous_ready ? il::history_receiver[il::history_slot].view : fallback_input,
         previous_ready ? il::history_direction[il::history_slot].view : fallback_input,
-        fallback_input,
+        previous_ready ? il::history_occlusion_direction[il::history_slot].view : fallback_input,
         {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
     };
-    DispatchLightPass(cmd_list, &il::temporal_pass, constants, temporal_sources, il::history[slot].uav,
-                      il::history_receiver[slot].uav, il::history_direction[slot].uav, width, height);
+    DispatchLightPass(cmd_list, &il::temporal_pass, constants, temporal_sources,
+                      {il::history[slot].uav, il::history_receiver[slot].uav, il::history_direction[slot].uav, il::history_occlusion_direction[slot].uav},
+                      width, height);
     il::history_slot = slot;
     il::history_size = {width, height};
   } else if (!temporal_ready) {
@@ -955,8 +975,8 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       diagnostic_ready ? il::diagnostic_target.view : fallback_input,
       temporal_ready ? il::history_direction[il::history_slot].view : il::indirect_direction_target.view,
       frame.normal,
-      fallback_input,
-      fallback_input,
+      temporal_ready ? il::history_occlusion_direction[il::history_slot].view : il::occlusion_direction_target.view,
+      ambient != nullptr && ambient->sky_weight_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->sky_weight_view.Get())} : fallback_input,
       fallback_input,
       fallback_input,
       fallback_input,
@@ -964,8 +984,14 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       ambient != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->weight_view.Get())} : fallback_input,
   };
   // Update native diffuse and the eligible scattering copy, preserving their alpha.
-  DispatchLightPass(cmd_list, &il::add_pass, constants, apply_sources, frame.light, multiple_bounces ? il::light_change.uav : fallback_outputs[0],
-                    frame.scattering_copy.handle != 0u ? frame.scattering_copy : fallback_outputs[1], frame.width, frame.height);
+  DispatchLightPass(cmd_list, &il::add_pass, constants, apply_sources,
+                    {
+                        frame.light,
+                        multiple_bounces ? il::light_change.uav : fallback_outputs[0],
+                        frame.scattering_copy.handle != 0u ? frame.scattering_copy : fallback_outputs[1],
+                        fallback_outputs[2],
+                    },
+                    frame.width, frame.height);
   il::change_recorded = multiple_bounces;
   il::recorded_camera = (camera_valid ? camera : reconstruction::camera_state::CameraFrame{});
   il::recorded_jitter_uv = temporal.current_jitter_uv;
@@ -1004,7 +1030,7 @@ inline void ApplyLightPasses(reshade::api::command_list* cmd_list, const ShaderI
   {
     const std::shared_lock lock(renodx::utils::mutex::global_mutex);
     constants = shader_injection;
-    constants.indirect_lighting_debug_view = std::clamp(constants.indirect_lighting_debug_view, 0.f, 17.f);
+    constants.indirect_lighting_debug_view = std::clamp(constants.indirect_lighting_debug_view, 0.f, 18.f);
   }
 
   // Lighting runs only on the device selected at the first Present, and not during a resize.
