@@ -653,6 +653,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .tooltip = "How many trace pixels in each direction bounce light is averaged over when it is scaled up to full resolution. Larger values smooth out noise; 1 blends only the four nearest.",
           .min = 1.f,
           .max = 3.f,
+          .format = "%d",
       },
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseMultipleBounces",
