@@ -67,7 +67,7 @@ Applied to the D3D11 compute work the mod has today:
 |---|---|
 | Reconstruction input preparation (`prepare_reconstruction`) | Into the reconstruction block on D3D12, reading the engine's shareable images |
 | Reflection input preparation (`prepare_reflections`) | Split (rule 3 below): what it takes from the G-buffer moves into the main block; what it takes from deferred composition (the replaceable environment light, the receivers' fog transmission, which pixels receive a reflection) stays at the reflection pass on D3D11 |
-| Diffuse AO/GI trace, depth mips and application (`gtvbgi*`) | The trace moves to D3D12 only if the overlap test in section 4.2 shows a gain; the application stays on D3D11 |
+| Diffuse AO/GI trace and application (`gtvbgi*`) | The trace moves to D3D12 only if the overlap test in section 4.2 shows a gain; the application stays on D3D11 |
 | Output-size post-processing helpers (`post_*`) | Stay on D3D11. Most run inside the game's post-processing chain, where no block runs. Depth alignment, output-size depth and the stencil draws (the last two are pixel shaders) run at the reconstruction cut, before its hand-off; moving them after the hand-off to overlap the evaluation gained nothing, because the GPU ran the two APIs' work one after the other |
 | Contact shadows (`bend_*`) | Stay on D3D11 in the raster method: they feed the game's light draws, before the main block; replaced by ray-traced shadows in the traced methods |
 
@@ -305,7 +305,7 @@ The preset sets the rest; changing any of them selects Custom. Reference Accumul
 
 **Direct Lighting (Advanced)** keeps Shadow Softness, Contact Shadow Length (`DirectLightingContactShadowLength`), Contact Shadow Spotlight Limit (`DirectLightingContactShadowSpotlightLimit`) and the debug views as they are, and gains **Local Light Shadows** (`DirectLightingLocalShadows`: Vanilla (default), All Lights; All Lights needs ray tracing).
 
-**Indirect Lighting (Advanced)** keeps the four strength controls, Multiple Bounces and the debug views. Diffuse Resolution, Reflection Rays per Pixel, the diffuse search radius, direction and sample controls, Diffuse Filter Radius, Diffuse Coarse Depth, Reject Backfacing Bounce Sources and Join Surface Samples are retired as the planned gather and reflection changes fix the values they tune; their work moves into Lighting Quality.
+**Indirect Lighting (Advanced)** keeps the four strength controls, Multiple Bounces and the debug views. Diffuse Resolution, the diffuse direction and sample controls and Diffuse Filter Radius are retired as the planned gather and reflection changes fix the values they tune; their work moves into Lighting Quality.
 
 **Atmosphere**
 

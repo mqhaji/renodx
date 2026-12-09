@@ -19,7 +19,7 @@ namespace mgsv::lighting::reflections::probe {
 // copies these borrowed bytes before the request callback returns, so no owning
 // containers, COM objects, or allocations cross the DLL boundary.
 inline constexpr size_t PASS_COUNT = 5u;
-inline constexpr uint32_t CONSTANT_BYTES = 128u;
+inline constexpr uint32_t CONSTANT_BYTES = 112u;
 struct Bytecode {
   const uint8_t* data = nullptr;
   size_t size = 0u;

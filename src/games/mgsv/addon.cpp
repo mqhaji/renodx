@@ -510,7 +510,6 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::lighting::material_inputs::Reset();
   mgsv::lighting::source_preparation::Reset();
   mgsv::lighting::ambient_diffuse::Reset();
-  mgsv::ao::Destroy(device);
   mgsv::il::Destroy(device);
   mgsv::lighting::DestroyLightPassLayout(device);
   mgsv::lighting::DestroyFallbackViews(device);

@@ -39,7 +39,6 @@ cbuffer ReflectionConstants : register(b0) {
   row_major float4x4 current_to_previous_clip;
   float3 hit_distance_parameters;
   float velocity_projection_jitter_scale;
-  uint reflection_rays_per_pixel;
 };
 cbuffer CurrentReflectionScene : register(b1) { ReflectionScene current_scene; }
 

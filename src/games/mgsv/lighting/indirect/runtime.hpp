@@ -30,7 +30,6 @@
 #include "../../engine/views.hpp"
 #include "../../materials/capture.hpp"
 #include "../../reconstruction/camera_state.hpp"
-#include "../../reconstruction/resolution.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/inputs.hpp"
 #include "../../rendering/live_shaders.hpp"
@@ -477,232 +476,6 @@ inline void DispatchLightPass(reshade::api::command_list* cmd_list, LightPass* p
 
 }  // namespace mgsv::lighting
 
-// Optional depth mips for the diffuse geometry search. AO itself is stored in
-// the alpha channel of il::indirect_diffuse_target.
-namespace mgsv::ao {
-
-using lighting::DestroyLightPass;
-using lighting::DestroyLightTarget;
-using lighting::DispatchLightPass;
-using lighting::EnsureFallbackViews;
-using lighting::EnsureLightPass;
-using lighting::EnsureLightTarget;
-using lighting::LightPass;
-using lighting::LightTarget;
-using lighting::LogLight;
-using lighting::LogLightOnce;
-
-// With reverse-Z, each mip keeps the nearest depth in its footprint, so distant
-// trace steps can detect thin geometry between their samples. Odd edge pixels
-// join the last footprint; the trace then finds the matching full-resolution
-// pixel to read color from.
-constexpr uint32_t DEPTH_MIP_LEVELS = 4;
-
-struct DepthMipChain {
-  reshade::api::resource resource = {0};
-  reshade::api::resource_view view = {0};
-  std::array<reshade::api::resource_view, DEPTH_MIP_LEVELS> level_views = {};
-  std::array<reshade::api::resource_view, DEPTH_MIP_LEVELS> level_source_views = {};
-  reshade::api::pipeline_layout layout = {0};
-  reshade::api::pipeline pipeline = {0};
-  uint32_t width = 0;
-  uint32_t height = 0;
-  bool ready = false;
-};
-
-inline DepthMipChain depth_mip_chain;
-
-inline void DestroyDepthMipTargets(reshade::api::device* device) {
-  depth_mip_chain.ready = false;
-  for (auto& view : depth_mip_chain.level_views) {
-    if (view.handle != 0) {
-      device->destroy_resource_view(view);
-      view = {0};
-    }
-  }
-  for (auto& view : depth_mip_chain.level_source_views) {
-    if (view.handle != 0) {
-      device->destroy_resource_view(view);
-      view = {0};
-    }
-  }
-  if (depth_mip_chain.view.handle != 0) {
-    device->destroy_resource_view(depth_mip_chain.view);
-    depth_mip_chain.view = {0};
-  }
-  if (depth_mip_chain.resource.handle != 0) {
-    device->destroy_resource(depth_mip_chain.resource);
-    depth_mip_chain.resource = {0};
-  }
-  depth_mip_chain.width = 0;
-  depth_mip_chain.height = 0;
-}
-
-inline bool EnsureDepthMipChain(reshade::api::device* device, uint32_t width, uint32_t height) {
-  if (depth_mip_chain.ready
-      && depth_mip_chain.width == width
-      && depth_mip_chain.height == height) {
-    return true;
-  }
-  // Texture dimensions do not affect the shader or layout. Keep both alive
-  // across scene resizes and rebuild only the images and views here.
-  DestroyDepthMipTargets(device);
-
-  const reshade::api::resource_desc desc(
-      std::max(width / 2u, 1u), std::max(height / 2u, 1u), 1u, DEPTH_MIP_LEVELS,
-      reshade::api::format::r32_float,
-      1u,
-      reshade::api::memory_heap::gpu_only,
-      reshade::api::resource_usage::shader_resource
-          | reshade::api::resource_usage::unordered_access
-          | reshade::api::resource_usage::copy_source
-          | reshade::api::resource_usage::copy_dest);
-  if (!device->create_resource(desc, nullptr, desc.usage, &depth_mip_chain.resource)) {
-    static std::atomic_flag reported = {};
-    LogLightOnce(&reported, reshade::log::level::error, "AO depth mip texture allocation failed; source_size=", width, "x", height);
-    return false;
-  }
-  if (!device->create_resource_view(
-          depth_mip_chain.resource,
-          reshade::api::resource_usage::shader_resource,
-          reshade::api::resource_view_desc(reshade::api::format::r32_float),
-          &depth_mip_chain.view)) {
-    static std::atomic_flag reported = {};
-    LogLightOnce(&reported, reshade::log::level::error, "AO depth mip input view creation failed");
-    return false;
-  }
-  for (uint32_t level = 0; level < DEPTH_MIP_LEVELS; ++level) {
-    const reshade::api::resource_view_desc level_desc(
-        reshade::api::format::r32_float, level, 1u, 0u, 1u);
-    if (!device->create_resource_view(
-            depth_mip_chain.resource,
-            reshade::api::resource_usage::unordered_access,
-            level_desc,
-            &depth_mip_chain.level_views[level])) {
-      static std::atomic_flag reported = {};
-      LogLightOnce(&reported, reshade::log::level::error, "AO depth mip output view creation failed; level=", level);
-      return false;
-    }
-    if (!device->create_resource_view(
-            depth_mip_chain.resource,
-            reshade::api::resource_usage::shader_resource,
-            level_desc,
-            &depth_mip_chain.level_source_views[level])) {
-      static std::atomic_flag reported = {};
-      LogLightOnce(&reported, reshade::log::level::error, "AO depth mip level input view creation failed; level=", level);
-      return false;
-    }
-  }
-
-  std::array<reshade::api::pipeline_layout_param, 2> params = {};
-  params[0].type = reshade::api::pipeline_layout_param_type::push_descriptors;
-  params[0].push_descriptors.count = 1u;
-  params[0].push_descriptors.type = reshade::api::descriptor_type::shader_resource_view;
-  params[0].push_descriptors.dx_register_index = 0u;
-  params[0].push_descriptors.dx_register_space = 0u;
-  params[1].type = reshade::api::pipeline_layout_param_type::push_descriptors;
-  params[1].push_descriptors.count = 1u;
-  params[1].push_descriptors.type = reshade::api::descriptor_type::unordered_access_view;
-  params[1].push_descriptors.dx_register_index = 0u;
-  params[1].push_descriptors.dx_register_space = 0u;
-  if (depth_mip_chain.layout.handle == 0 && !device->create_pipeline_layout(static_cast<uint32_t>(params.size()), params.data(), &depth_mip_chain.layout)) {
-    static std::atomic_flag reported = {};
-    LogLightOnce(&reported, reshade::log::level::error, "AO depth mip pipeline layout creation failed");
-    return false;
-  }
-
-  reshade::api::shader_desc shader_description = {
-      .code = __gtvbgi_depth_mips.data(),
-      .code_size = __gtvbgi_depth_mips.size(),
-  };
-  const reshade::api::pipeline_subobject subobject = {
-      .type = reshade::api::pipeline_subobject_type::compute_shader,
-      .count = 1,
-      .data = &shader_description,
-  };
-  if (depth_mip_chain.pipeline.handle == 0 && !device->create_pipeline(depth_mip_chain.layout, 1, &subobject, &depth_mip_chain.pipeline)) {
-    static std::atomic_flag reported = {};
-    LogLightOnce(&reported, reshade::log::level::error, "AO depth mip pipeline creation failed");
-    return false;
-  }
-
-  depth_mip_chain.width = width;
-  depth_mip_chain.height = height;
-  depth_mip_chain.ready = true;
-  LogLight(reshade::log::level::info, "created AO depth mip chain; source_size=", width, "x", height,
-           " levels=", DEPTH_MIP_LEVELS);
-  return true;
-}
-
-// Builds the chain before the shared trace when its depth-mip control is enabled.
-inline bool BuildDepthMips(reshade::api::command_list* cmd_list, reshade::api::resource_view depth_view, bool enabled) {
-  if (!enabled) return false;
-
-  auto* device = cmd_list->get_device();
-  if (depth_view.handle == 0) return false;
-
-  const auto depth_desc = device->get_resource_desc(device->get_resource_from_view(depth_view));
-  if (depth_desc.type != reshade::api::resource_type::texture_2d) return false;
-  const uint32_t width = depth_desc.texture.width;
-  const uint32_t height = depth_desc.texture.height;
-  if (width < 2u || height < 2u) return false;
-  // Four levels require a base mip with a largest dimension of at least eight.
-  if (std::max(width, height) < (1u << DEPTH_MIP_LEVELS)) return false;
-
-  if (!EnsureDepthMipChain(device, width, height)) return false;
-
-  cmd_list->bind_pipeline(reshade::api::pipeline_stage::all_compute, depth_mip_chain.pipeline);
-  // Each level reads only the preceding level. Bind the new output first to
-  // release the previous UAV before exposing that same mip as an input.
-  for (uint32_t level = 0; level < DEPTH_MIP_LEVELS; ++level) {
-    const reshade::api::resource_view source =
-        level == 0 ? depth_view : depth_mip_chain.level_source_views[level - 1];
-    const reshade::api::resource_view target = depth_mip_chain.level_views[level];
-    const std::array<reshade::api::descriptor_table_update, 2> updates = {{
-        {
-            .table = {},
-            .binding = 0u,
-            .array_offset = 0u,
-            .count = 1u,
-            .type = reshade::api::descriptor_type::shader_resource_view,
-            .descriptors = &source,
-        },
-        {
-            .table = {},
-            .binding = 0u,
-            .array_offset = 0u,
-            .count = 1u,
-            .type = reshade::api::descriptor_type::unordered_access_view,
-            .descriptors = &target,
-        },
-    }};
-    cmd_list->push_descriptors(
-        reshade::api::shader_stage::all_compute, depth_mip_chain.layout, 1u, updates[1]);
-    cmd_list->push_descriptors(
-        reshade::api::shader_stage::all_compute, depth_mip_chain.layout, 0u, updates[0]);
-
-    const uint32_t level_width = std::max(width >> (level + 1u), 1u);
-    const uint32_t level_height = std::max(height >> (level + 1u), 1u);
-    cmd_list->dispatch((level_width + 7u) / 8u, (level_height + 7u) / 8u, 1u);
-  }
-
-  return true;
-}
-
-inline void Destroy(reshade::api::device* device) {
-  DestroyDepthMipTargets(device);
-  if (depth_mip_chain.pipeline.handle != 0) {
-    device->destroy_pipeline(depth_mip_chain.pipeline);
-    depth_mip_chain.pipeline = {0};
-  }
-  if (depth_mip_chain.layout.handle != 0) {
-    device->destroy_pipeline_layout(depth_mip_chain.layout);
-    depth_mip_chain.layout = {0};
-  }
-}
-
-}  // namespace mgsv::ao
-
 namespace mgsv::il {
 
 using lighting::DestroyLightPass;
@@ -788,18 +561,6 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .labels = {"Full", "1/4", "1/16", "1/64"},
       },
       new renodx::utils::settings::Setting{
-          .key = "IndirectLightingReflectionRaysPerPixel",
-          .binding = &shader_injection->reflection_rays_per_pixel,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 1.f,
-          .label = "Reflection Rays per Pixel",
-          .section = "Indirect Lighting",
-          .tooltip = "Reflection rays traced per pixel each frame. More rays reduce noise, most visibly on rough surfaces and in motion, at proportionally more tracing cost. Brightness and roughness stay the same.",
-          .min = 1.f,
-          .max = static_cast<float>(MGSV_REFLECTION_MAX_RAYS_PER_PIXEL),
-          .format = "%d",
-      },
-      new renodx::utils::settings::Setting{
           .key = "IndirectLightingAmbientOcclusionStrength",
           .binding = &shader_injection->ambient_occlusion_strength,
           .default_value = 100.f,
@@ -840,17 +601,6 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .parse = [](float value) { return value * 0.01f; },
       },
       new renodx::utils::settings::Setting{
-          .key = "IndirectLightingDiffuseSearchRadius",
-          .binding = &shader_injection->diffuse_search_radius_pixels,
-          .default_value = 2000.f,
-          .label = "Diffuse Search Radius",
-          .section = "Indirect Lighting (Advanced)",
-          .tooltip = "How far across the screen, in output pixels, ambient occlusion and bounce light look for surfaces. Larger values reach farther surfaces but spread the same samples farther apart.",
-          .min = 1.f,
-          .max = 4096.f,
-          .format = "%.0f px",
-      },
-      new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseSearchDirections",
           .binding = &shader_injection->diffuse_direction_count,
           .default_value = 3.f,
@@ -880,33 +630,6 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .tooltip = "How many trace pixels in each direction bounce light is averaged over when it is scaled up to full resolution. Larger values smooth out noise; 1 blends only the four nearest.",
           .min = 1.f,
           .max = 3.f,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "IndirectLightingDiffuseCoarseDepth",
-          .binding = &shader_injection->diffuse_coarse_depth,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Diffuse Coarse Depth",
-          .section = "Indirect Lighting (Advanced)",
-          .tooltip = "Distant samples read reduced depth images that keep the nearest surface of each block, so surfaces between far samples are not missed. Bounce light still reads each surface's own pixel. Off reads full-resolution depth throughout.",
-      },
-      new renodx::utils::settings::Setting{
-          .key = "IndirectLightingDiffuseBackfaceRejection",
-          .binding = &shader_injection->diffuse_reject_backfaces,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Reject Backfacing Bounce Sources",
-          .section = "Indirect Lighting (Advanced)",
-          .tooltip = "Surfaces facing away from a pixel send it no bounce light. They still block light.",
-      },
-      new renodx::utils::settings::Setting{
-          .key = "IndirectLightingDiffuseJoinSurfaces",
-          .binding = &shader_injection->diffuse_join_surfaces,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Join Surface Samples",
-          .section = "Indirect Lighting (Advanced)",
-          .tooltip = "A surface seen at a shallow angle, such as the ground ahead, blocks and bounces light as one surface. Off treats each sample as a separate thin piece, which misses most of the surface's shade and bounce light.",
       },
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseMultipleBounces",
@@ -960,18 +683,22 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 
 }  // namespace mgsv::lighting
 
+// AO is stored in the alpha channel of il::indirect_diffuse_target.
 namespace mgsv::ao {
+
+using lighting::DispatchLightPass;
+using lighting::EnsureFallbackViews;
+using lighting::EnsureLightPass;
+using lighting::EnsureLightTarget;
+using lighting::LogLight;
+using lighting::LogLightOnce;
 
 inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list* cmd_list,
                   ShaderInjectData constants, const lighting::temporal_inputs::Snapshot& temporal) {
-  // 1. Translate UI units to this scene. Search radius is in output pixels;
-  // trace dimensions divide each render axis and round up at odd sizes.
-  // All overrides stay in this invocation's settings copy.
+  // 1. Translate UI units to this scene. Trace dimensions divide each render
+  // axis and round up at odd sizes. All overrides stay in this invocation's
+  // settings copy.
   auto* device = cmd_list->get_device();
-  const auto plan = reconstruction::resolution::Read();
-  if (plan.IsScaled() && plan.render == reconstruction::resolution::Size{.width = frame.width, .height = frame.height}) {
-    constants.diffuse_search_radius_pixels *= static_cast<float>(frame.width) / static_cast<float>(plan.output.width);
-  }
   uint32_t scale = 1u;
   if (constants.diffuse_resolution > 2.5f) {
     scale = 8u;
@@ -1027,9 +754,6 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   if (environment != nullptr && environment->depth.Get() != depth_resource.Get()) {
     environment.reset();
   }
-  const bool depth_mips_requested = constants.diffuse_coarse_depth != 0.f;
-  const bool depth_mips_ready = BuildDepthMips(cmd_list, frame.depth, depth_mips_requested);
-  constants.diffuse_coarse_depth = (depth_mips_ready ? 1.f : 0.f);
   // EnsureFallbackViews above created these placeholders for the whole chain.
   const auto fallback_input = lighting::fallback_srv;
   const auto fallback_outputs = lighting::fallback_uavs;
@@ -1101,7 +825,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> sources = {
       frame.depth,
       frame.normal,
-      depth_mip_chain.ready ? depth_mip_chain.view : fallback_input,
+      fallback_input,
       frame.light_source,
       frame.albedo,
       fallback_input,
@@ -1169,23 +893,13 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                " full_resolution=", frame.width, "x", frame.height,
                " scale=", constants.diffuse_resolution_divisor,
                " directions=", constants.diffuse_direction_count,
-               " search_radius_px=", constants.diffuse_search_radius_pixels,
                " samples_per_side=", constants.diffuse_samples_per_side,
                " ambient_occlusion_strength=", constants.ambient_occlusion_strength,
-               " reject_backfaces=", constants.diffuse_reject_backfaces,
-               " join_surfaces=", constants.diffuse_join_surfaces,
                " filter_radius=", constants.diffuse_filter_radius,
                " diffuse_bounce_strength=", constants.diffuse_bounce_strength,
                " multiple_bounces=", multiple_bounces,
-               " diffuse_coarse_depth=", constants.diffuse_coarse_depth,
                " debug_view=", constants.indirect_lighting_debug_view,
                "; command submission is not GPU completion");
-
-  if (depth_mips_requested && !depth_mips_ready) {
-    static std::atomic_flag mip_failed = {};
-    LogLightOnce(&mip_failed, reshade::log::level::warning,
-                 "shared depth mip generation unavailable; AO/GI use full-resolution depth samples");
-  }
 }
 
 }  // namespace mgsv::ao

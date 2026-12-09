@@ -168,25 +168,17 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   const float3 energy = response.energy * material.a * environment.a;
   const float3 fallback = select(energy > 1e-20, environment.rgb / max(energy, 1e-20), 0.0);
   const float bias = max(1e-4, abs(position.z) * 1e-5);
-  float3 light_sum = 0.0;
-  float3 remaining_sum = 0.0;
-  float visibility_sum = 0.0;
-  float tracking_distance = NRD_FrontEnd_SpecHitDistAveraging_Begin();
-  [loop] for (uint ray = 0u; ray < reflection_rays_per_pixel; ++ray) {
-    // Rays 1 to 4 shift the noise by half a period in a 2x2 pattern. A shifted
-    // uniform sample is still uniform, so no bright samples or BRDF tails are
-    // cut at any ray count.
-    const float2 sample = frac(noise + float2(ray & 1u, ray >> 1u) * 0.5);
-    const float3 local_half = SampleSpecularVisibleNormal(local_view, alpha, sample);
-    const float3 sampled_half = tangent * local_half.x + bitangent * local_half.y + normal * local_half.z;
-    const float3 direction = reflect(-view, sampled_half);
-    const float no_l = dot(normal, direction);
-    if (no_l <= 0.0) {
-      // A direction below the surface contributes zero radiance and no hit.
-      visibility_sum += 1.0;
-      continue;
-    }
-
+  const float3 local_half = SampleSpecularVisibleNormal(local_view, alpha, noise);
+  const float3 sampled_half = tangent * local_half.x + bitangent * local_half.y + normal * local_half.z;
+  const float3 direction = reflect(-view, sampled_half);
+  const float no_l = dot(normal, direction);
+  float3 light = 0.0;
+  float3 remaining_weight = 0.0;
+  float visibility = 1.0;
+  // Zero is NRD's no-hit distance.
+  float hit_distance_for_denoiser = 0.0;
+  // A direction below the surface contributes zero radiance and no hit.
+  [branch] if (no_l > 0.0) {
     // Evaluate the full BRDF (single plus reciprocal multiple scattering) over
     // the visible-normal GGX sampling PDF.
     const float3 half_vector = normalize(view + direction);
@@ -206,16 +198,14 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
     // Demodulate by the complete response. Importance weights can exceed one;
     // capping them would discard valid reflected energy.
     const float3 weight = select(response.energy > 0.0, (single + multiple) / max(pdf * response.energy, 1e-20), 0.0);
-    float3 light = 0.0;
-    float3 remaining_weight = weight;
-    float visibility = 1.0;
+    remaining_weight = weight;
     // Whether the environment's share of this ray is blocked: geometry was
     // hit and its color could not be used.
     bool blocked = false;
     float2 hit_uv;
     float hit_distance;
     const bool hit = TraceReflection(position + normal * bias, direction, pixel, hit_uv, hit_distance);
-    float first_hit_distance = NRD_FP16_MAX;
+    hit_distance_for_denoiser = NRD_FP16_MAX;
     if (hit) {
       const int2 hit_pixel = min(int2(hit_uv * reflection_size), int2(reflection_size) - 1);
       const float4 hit_normal = normals.Load(int3(hit_pixel, 0));
@@ -224,7 +214,7 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
       blocked = !sky_hit;
       // A rejected source color still represents a geometric blocker. Sky and
       // unresolved exits use a long distance, never a false zero-distance hit.
-      if (!sky_hit) first_hit_distance = hit_distance;
+      if (!sky_hit) hit_distance_for_denoiser = hit_distance;
       if (sky_hit || (all(isfinite(hit_normal.xyz)) && dot(hit_normal.xyz, -direction) > 0.0)) {
         // The hit pixel's own color: a filtered read would mix in the
         // background across a silhouette.
@@ -243,16 +233,9 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
     }
     // Confirmed geometry blocks the environment only where its own color is
     // unknown. Accepted screen radiance already contains visibility.
-    light_sum += light + fallback * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
-    remaining_sum += remaining_weight;
-    visibility_sum += visibility;
-    NRD_FrontEnd_SpecHitDistAveraging_Add(tracking_distance, first_hit_distance);
+    light += fallback * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
   }
-  // Average linear radiance before packing. NRD's multi-path helper retains
-  // the nearest nonzero hit for reflection tracking, rather than averaging
-  // unrelated surface distances. Normalize that geometric distance only once.
-  NRD_FrontEnd_SpecHitDistAveraging_End(tracking_distance);
-  const float normalized_distance = REBLUR_FrontEnd_GetNormHitDist(tracking_distance, position.z, hit_distance_parameters, guide.a);
-  reflected_light[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(light_sum / float(reflection_rays_per_pixel), normalized_distance, true);
-  environment_weight[pixel] = float4(remaining_sum, visibility_sum) / float(reflection_rays_per_pixel);
+  const float normalized_distance = REBLUR_FrontEnd_GetNormHitDist(hit_distance_for_denoiser, position.z, hit_distance_parameters, guide.a);
+  reflected_light[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(light, normalized_distance, true);
+  environment_weight[pixel] = float4(remaining_weight, visibility);
 }

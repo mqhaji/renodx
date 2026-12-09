@@ -58,7 +58,6 @@ struct alignas(16) Constants {
   std::array<float, 16> current_to_previous_clip = {};
   std::array<float, 3> hit_distance_parameters = {};  // Filled from the SDK's REBLUR defaults.
   float velocity_projection_jitter_scale = 0.f;
-  uint32_t rays_per_pixel = 1u;
 };
 static_assert(sizeof(Constants) == probe::CONSTANT_BYTES);
 
@@ -211,7 +210,6 @@ struct Runtime {
   uint64_t denoiser_revision = 0u;
   bool report_denoiser_submission = false;
   float previous_occlusion_strength = -1.f;
-  uint32_t previous_rays_per_pixel = 0u;
   bool denoiser_attempted = false;
   bool denoiser_usable = false;
   bool history_valid = false;
@@ -443,8 +441,6 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
     compute::DispatchPass(bridge.device12.Get(), dispatch.commands, frame, pipeline, bound, inputs, outputs, width, height);
   };
   const float occlusion_strength = material_inputs::controls->specular_occlusion_strength;
-  const auto rays_per_pixel = static_cast<uint32_t>(std::clamp(material_inputs::controls->reflection_rays_per_pixel,
-                                                               1.f, static_cast<float>(MGSV_REFLECTION_MAX_RAYS_PER_PIXEL)));
   const int debug_view = static_cast<int>(material_inputs::controls->indirect_lighting_debug_view);
   const bool camera_valid = scene.valid && camera.valid && camera.camera_matrix_valid
                             && camera.scene == owner.scene && camera.owner_generation == owner.generation
@@ -457,8 +453,7 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
                           && runtime.previous_source == views[1]
                           && runtime.previous_submission == scene.submission
                           && debug_view == runtime.previous_debug_view
-                          && occlusion_strength == runtime.previous_occlusion_strength
-                          && rays_per_pixel == runtime.previous_rays_per_pixel;
+                          && occlusion_strength == runtime.previous_occlusion_strength;
   if (same_scene) {
     // The result already holds the last submission for this exact view build,
     // as when a cached command list is replayed, and the D3D11 wait for it is
@@ -474,9 +469,8 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
                            && camera.owner_generation == runtime.previous_camera.owner_generation
                            && camera.viewport_identity == runtime.previous_camera.viewport_identity
                            && camera.camera_identity == runtime.previous_camera.camera_identity
-                           && occlusion_strength == runtime.previous_occlusion_strength
-                           && rays_per_pixel == runtime.previous_rays_per_pixel;
-  Constants constants = {.size = runtime.size, .sample = scene.camera_sample, .maximum_mip = runtime.mip_count - 1u, .jitter = scene.current_jitter_uv, .environment_occlusion_strength = occlusion_strength, .flags = (consecutive ? 1u : 0u) | (debug_view == 17 ? 2u : 0u), .velocity_projection_jitter_scale = scene.velocity_projection_jitter_scale, .rays_per_pixel = rays_per_pixel};
+                           && occlusion_strength == runtime.previous_occlusion_strength;
+  Constants constants = {.size = runtime.size, .sample = scene.camera_sample, .maximum_mip = runtime.mip_count - 1u, .jitter = scene.current_jitter_uv, .environment_occlusion_strength = occlusion_strength, .flags = (consecutive ? 1u : 0u) | (debug_view == 17 ? 2u : 0u), .velocity_projection_jitter_scale = scene.velocity_projection_jitter_scale};
   if (consecutive) {
     constants.current_to_previous_clip = reconstruction::camera_state::ToRowMajorFloatArray(
         reconstruction::camera_state::Multiply(runtime.previous_camera.current_view_projection, camera.inverse_view_projection));
@@ -674,7 +668,6 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
     runtime.previous_source = views[1];
     runtime.previous_submission = scene.submission;
     runtime.previous_occlusion_strength = occlusion_strength;
-    runtime.previous_rays_per_pixel = rays_per_pixel;
     runtime.previous_debug_view = debug_view;
     if (camera_capture) {
       const std::unique_lock lock(reload.mutex);

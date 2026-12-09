@@ -7,7 +7,6 @@
 // the loaded value by 255 before comparing. D3D11 and D3D12 passes both use them.
 static const int MGSV_REFLECTION_UNAVAILABLE = 0;
 static const int MGSV_REFLECTION_ENHANCED = 255;
-static const int MGSV_REFLECTION_MAX_RAYS_PER_PIXEL = 4;
 
 struct ShaderInjectData {
   float tone_map_type;
@@ -56,20 +55,15 @@ struct ShaderInjectData {
   float shadow_noise_frame;           // IS-FAST layer (0 to 31) for shadow-map filtering, advanced once per Present.
 
   // Indirect Lighting.
-  float indirect_lighting_mode;        // 0 = Vanilla, 1 = Enhanced diffuse AO/GI and reflections together.
-  float diffuse_resolution;            // Diffuse trace pixel count: 0 = full, 1 = 1/4, 2 = 1/16, 3 = 1/64.
-  float reflection_rays_per_pixel;     // GGX samples per pixel; sets trace cost, not strength.
-  float ambient_occlusion_strength;    // 0 to 1; darkens only the game's ambient light.
-  float diffuse_bounce_strength;       // 0 to 1.
-  float reflection_strength;           // 0 to 1; blends the whole screen and environment reflection replacement.
-  float specular_occlusion_strength;   // 0 to 1; blocks the environment fallback where a reflection ray hits geometry.
-  float diffuse_search_radius_pixels;  // Output pixels in the menu; each dispatch's copy is in render pixels.
+  float indirect_lighting_mode;       // 0 = Vanilla, 1 = Enhanced diffuse AO/GI and reflections together.
+  float diffuse_resolution;           // Diffuse trace pixel count: 0 = full, 1 = 1/4, 2 = 1/16, 3 = 1/64.
+  float ambient_occlusion_strength;   // 0 to 1; darkens only the game's ambient light.
+  float diffuse_bounce_strength;      // 0 to 1.
+  float reflection_strength;          // 0 to 1; blends the whole screen and environment reflection replacement.
+  float specular_occlusion_strength;  // 0 to 1; blocks the environment fallback where a reflection ray hits geometry.
   float diffuse_direction_count;
   float diffuse_samples_per_side;
   float diffuse_filter_radius;     // Trace pixels the GI filter reaches in each direction; 1 is bilinear.
-  float diffuse_coarse_depth;      // Requested in the menu; each dispatch's copy says whether the depth mips are ready.
-  float diffuse_reject_backfaces;  // Surfaces facing away from a receiver still block but send it no light.
-  float diffuse_join_surfaces;     // Samples along one surface seen at a shallow angle form one occluder.
   float diffuse_multiple_bounces;  // Read by the host only: the trace's source includes the previous frame's indirect light.
   float indirect_lighting_debug_view;
   // Set by the host for each diffuse dispatch, not by the menu.
@@ -134,18 +128,13 @@ cbuffer RenoDXSettings : register(b13) {
 // swap in linear light, so Enhanced needs the RenoDX tone mapper. OnPresent in addon.cpp applies
 // the same rule on the host side.
 #define CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING   (shader_injection.indirect_lighting_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0)
-#define CUSTOM_MGSV_REFLECTION_RAYS_PER_PIXEL    shader_injection.reflection_rays_per_pixel
 #define CUSTOM_MGSV_AMBIENT_OCCLUSION_STRENGTH   shader_injection.ambient_occlusion_strength
 #define CUSTOM_MGSV_DIFFUSE_BOUNCE_STRENGTH      shader_injection.diffuse_bounce_strength
 #define CUSTOM_MGSV_REFLECTION_STRENGTH          shader_injection.reflection_strength
 #define CUSTOM_MGSV_SPECULAR_OCCLUSION_STRENGTH  shader_injection.specular_occlusion_strength
-#define CUSTOM_MGSV_DIFFUSE_SEARCH_RADIUS_PIXELS shader_injection.diffuse_search_radius_pixels
 #define CUSTOM_MGSV_DIFFUSE_DIRECTION_COUNT      shader_injection.diffuse_direction_count
 #define CUSTOM_MGSV_DIFFUSE_SAMPLES_PER_SIDE     shader_injection.diffuse_samples_per_side
 #define CUSTOM_MGSV_DIFFUSE_FILTER_RADIUS        shader_injection.diffuse_filter_radius
-#define CUSTOM_MGSV_DIFFUSE_COARSE_DEPTH         shader_injection.diffuse_coarse_depth
-#define CUSTOM_MGSV_DIFFUSE_REJECT_BACKFACES     shader_injection.diffuse_reject_backfaces
-#define CUSTOM_MGSV_DIFFUSE_JOIN_SURFACES        shader_injection.diffuse_join_surfaces
 #define CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW shader_injection.indirect_lighting_debug_view
 #define CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR   shader_injection.diffuse_resolution_divisor
 #define CUSTOM_MGSV_DIFFUSE_NOISE_FRAME          shader_injection.diffuse_noise_frame

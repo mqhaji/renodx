@@ -10,9 +10,9 @@
 // The same samples give ambient visibility (AO) and the diffuse light bounced
 // from newly blocked angles (GI).
 //
-// Reads native reverse-Z depth, encoded normals, the optional nearest-depth
-// pyramid, IS-FAST noise, and linear pre-exposed source radiance (prepared by
-// CopyBuffer, or rebuilt here from the source inputs when it is missing).
+// Reads native reverse-Z depth, encoded normals, IS-FAST noise, and linear
+// pre-exposed source radiance (prepared by CopyBuffer, or rebuilt here from the
+// source inputs when it is missing).
 // Writes GI and AO to lighting_output, packed as in indirect_diffuse.hlsli, and
 // debug views to diagnostic_output. The application pass (gtvbgi_add) applies
 // AO only to native ambient and adds GI.
@@ -25,8 +25,11 @@
 #define AO_PI 3.14159265358979323846
 // Each mask bit covers an equal share of the slice's cosine-weighted measure.
 #define AO_SECTORS 32u
-// Optional reductions cover 2, 4, 8, and 16 render pixels along each axis.
-#define AO_DEPTH_MIP_LEVELS 4
+// How far each side of a slice searches, as a share of the render width. In a
+// sweep at the Mother Base containers, shorter reaches lost a wall's farther
+// occluders and bounce light, and longer ones spread the steps thinner for no
+// gain.
+#define AO_SEARCH_RADIUS 0.52
 // The most an occluder is taken to be thick, in game units. The automatic
 // thickness grows with how far an occluder runs along the search, which on a
 // long continuous surface (a Mother Base pillar and the deck it joins) reached
@@ -51,7 +54,6 @@
 
 Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> normal_buffer : register(t1);
-Texture2D<float4> depth_mips : register(t2);
 Texture2DArray<float2> fast_noise : register(t6);
 Texture2D<float4> native_material : register(t7);
 
@@ -62,52 +64,6 @@ Texture2D<uint4> material_owner : register(t12);
 Texture2D<float4> prepared_source : register(t13);
 RWTexture2D<float4> lighting_output : register(u1);
 RWTexture2D<float4> diagnostic_output : register(u2);
-
-// A coarse depth texel keeps the nearest surface in its block. Find that
-// surface's full-resolution pixel before reading its color or normal. Match
-// depth-pyramid edge handling and prefer the original sample when depths tie.
-// Returns false when the descent ends at a different depth than was sampled.
-bool ResolveDepthOwner(int2 sample_pixel, int mip_level, float sampled_depth, out int2 owner) {
-  owner = sample_pixel;
-  if (mip_level == 0) return true;
-  owner = clamp(sample_pixel >> mip_level, int2(0, 0),
-                max(int2(buffer_width, buffer_height) >> mip_level, 1) - 1);
-  float owner_depth = sampled_depth;
-  [loop] for (int level = mip_level; level > 0; --level) {
-    const int2 parent_size = max(int2(buffer_width, buffer_height) >> level, 1);
-    const int2 child_size = max(int2(buffer_width, buffer_height) >> (level - 1), 1);
-    const int2 base = owner * 2;
-    const int2 end = int2(owner.x + 1 == parent_size.x ? child_size.x : min(base.x + 2, child_size.x),
-                          owner.y + 1 == parent_size.y ? child_size.y : min(base.y + 2, child_size.y));
-    const int2 preferred_child = clamp(sample_pixel >> (level - 1), base, end - 1);
-    int2 selected = preferred_child;
-    [branch] if (level == 1) {
-      owner_depth = depth_buffer.Load(int3(selected, 0)).x;
-    }
-    else {
-      owner_depth = depth_mips.Load(int3(selected, level - 2)).x;
-    }
-    [loop] for (int y = base.y; y < end.y; ++y) {
-      [loop] for (int x = base.x; x < end.x; ++x) {
-        // The preferred child is already loaded and wins equal-depth ties.
-        if (all(int2(x, y) == preferred_child)) continue;
-        float candidate;
-        [branch] if (level == 1) {
-          candidate = depth_buffer.Load(int3(x, y, 0)).x;
-        }
-        else {
-          candidate = depth_mips.Load(int3(x, y, level - 2)).x;
-        }
-        if (candidate > owner_depth) {
-          owner_depth = candidate;
-          selected = int2(x, y);
-        }
-      }
-    }
-    owner = selected;
-  }
-  return owner_depth == sampled_depth;
-}
 
 // Returns a mask with sectors [first, end) set. Empty and full ranges are
 // handled first because shifting a 32-bit value by 32 is undefined.
@@ -154,20 +110,6 @@ float GetSliceCosineCDF(float x, float normal_angle, float cos_n, float sin_n, f
          * cdf_scale;
 }
 
-// Mip level 0 is full-resolution depth; level N is depth_mips slice N - 1.
-float LoadTraceDepth(int2 sample_pixel, int mip_level) {
-  float sampled_depth = 0.0;
-  [branch] if (mip_level == 0) {
-    sampled_depth = depth_buffer.Load(int3(sample_pixel, 0)).x;
-  }
-  else {
-    const int2 coarse_size = max(int2(buffer_width, buffer_height) >> mip_level, 1);
-    const int2 coarse_pixel = clamp(sample_pixel >> mip_level, int2(0, 0), coarse_size - 1);
-    sampled_depth = depth_mips.Load(int3(coarse_pixel, mip_level - 1)).x;
-  }
-  return sampled_depth;
-}
-
 // Returns the sectors one depth sample blocks (x) and those its own slab
 // covers (y). The sample is treated as a slab from its depth to depth +
 // thickness, not as an infinitely thick wall. For occlusion its back reaches
@@ -181,9 +123,8 @@ float LoadTraceDepth(int2 sample_pixel, int mip_level) {
 uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_start, bool joined,
                       inout float last_front_cosine, float3 position, float3 view_direction, float side,
                       float normal_angle, float cos_n, float sin_n, float cdf_scale, float sector_offset) {
-  // Project the slab's ends into the slice. A coarse depth still blocks
-  // conservatively even though its radiance is read from its owner pixel.
-  // Moving a view-space point back along its camera ray scales it.
+  // Project the slab's ends into the slice. Moving a view-space point back
+  // along its camera ray scales it.
   const float3 front = sample_point - position;
   const float3 back = sample_point * (1.0 + thickness / sample_point.z) - position;
   const float3 start_back = occluder_start * (1.0 + thickness / occluder_start.z) - position;
@@ -298,7 +239,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
                            * 0.5 * float2(buffer_width, buffer_height);
   const int slices = (int)max(CUSTOM_MGSV_DIFFUSE_DIRECTION_COUNT, 1.0);
   const int steps = (int)max(CUSTOM_MGSV_DIFFUSE_SAMPLES_PER_SIDE, 1.0);
-  const float radius_px = max(CUSTOM_MGSV_DIFFUSE_SEARCH_RADIUS_PIXELS, 1.0);
+  const float radius_px = AO_SEARCH_RADIUS * float(buffer_width);
   const float inverse_steps = rcp(float(steps));
 
   // 3. Build a basis around the view direction; slices rotate about it. The
@@ -312,7 +253,6 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   float visibility = 0.0;
   float3 indirect = 0.0;
   float accepted_coverage = 0.0;
-  bool gi_valid = true;
 
   // With reconstruction on, the noise changes with each camera sample so the
   // temporal upscaler averages it. With reconstruction off, a fixed pattern
@@ -406,7 +346,6 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
       const float side_phase = side == 0 ? radial_phase : 1.0 - radial_phase;
       float3 occluder_start = position;
       float3 previous_point = position;
-      const bool join_surfaces = CUSTOM_MGSV_DIFFUSE_JOIN_SURFACES > 0.5;
       // The previous surface sample's stored depth and its change per pixel
       // from the one before. slope_samples counts the surface samples in a
       // row up to the previous one, the receiver included, capped at 2; the
@@ -437,11 +376,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
         const int2 sample_pixel = (int2)floor(ray_start + ray_direction * sample_distance + 0.5);
         if (any(sample_pixel < 0) || any(sample_pixel >= int2(buffer_width, buffer_height))) break;
 
-        int mip_level = 0;
-        [branch] if (CUSTOM_MGSV_DIFFUSE_COARSE_DEPTH > 0.5) {
-          mip_level = clamp((int)floor(log2(max(sample_distance, 1.0)) - 3.3), 0, AO_DEPTH_MIP_LEVELS);
-        }
-        const float sample_depth = LoadTraceDepth(sample_pixel, mip_level);
+        const float sample_depth = depth_buffer.Load(int3(sample_pixel, 0)).x;
         const float sample_z = LinearZ(sample_depth);
         uint covered = 0u;
         bool foliage = false;
@@ -455,15 +390,13 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           // At the center of the pixel whose depth was read, so a point of the
           // receiver's plane lies on that plane. Rebuilt at the search's own
           // position instead, it would be up to half a pixel off and sloped
-          // surfaces would shade themselves. A coarse depth belongs to some
-          // pixel of its block, so this is exact for full-resolution samples
-          // only.
+          // surfaces would shade themselves.
           const float3 sample_point = ViewPos(float2(sample_pixel), sample_z);
           float3 step_offset = sample_point - previous_point;
           step_offset.xy *= thickness_scale;
           const float toward_camera = dot(step_offset, view_direction);
           const float change = sample_depth - previous_depth;
-          const bool along_surface = join_surfaces && slope_samples == 2u && abs(change - previous_slope * gap_px) <= AO_SURFACE_SLOPE * abs(change);
+          const bool along_surface = slope_samples == 2u && abs(change - previous_slope * gap_px) <= AO_SURFACE_SLOPE * abs(change);
           previous_depth = sample_depth;
           previous_slope = change / gap_px;
           slope_samples = min(slope_samples + 1u, 2u);
@@ -478,67 +411,59 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
           crossed_background = false;
           previous_point = sample_point;
           const uint2 masks = GetCoverageMask(sample_point, min(thickness_scale * (skipped_run + length(sample_point - occluder_start)), AO_MAX_OCCLUDER_THICKNESS), occluder_start,
-                                              join_surfaces && !starts, last_front_cosine, position, view_direction, side_sign,
+                                              !starts, last_front_cosine, position, view_direction, side_sign,
                                               normal_angle, cos_n, sin_n, cdf_scale, sector_offset);
           covered = masks.x;
           lit_sectors = masks.y;
-          // With coarse depth, read at the sample's own pixel, which need not
-          // be the block's nearest surface.
           [branch] if (covered != 0u) {
             foliage = (uint)round(saturate(native_material.Load(int3(sample_pixel, 0)).b) * 255.0) == AO_FOLIAGE_MATERIAL;
           }
         }
-        // 5. Gather radiance only for newly covered diffuse sectors. A coarse
-        // depth has no color, so descend to its full-size owner first.
-        // Sectors the occluder blocks but its sample does not light still
-        // block; they send no light.
+        // 5. Gather radiance only for newly covered diffuse sectors. Sectors
+        // the occluder blocks but its sample does not light still block; they
+        // send no light.
         uint fresh = covered & lit_sectors & ~occupied;
         if (fresh != 0u) {
-          int2 owner;
-          if (!ResolveDepthOwner(sample_pixel, mip_level, sample_depth, owner)) {
-            gi_valid = false;
-          } else {
-            // A surface the receiver sees from behind still occludes but sends
-            // no light: the receiver would see its hidden side, not the color
-            // the camera sees. The surface's facing comes from the depth
-            // around it, on the side of each axis that continues it. The
-            // G-buffer normal follows normal maps, which turn parts of a flat
-            // wall away from receivers on the same wall. Foliage is lit
-            // through, so it is exempt.
-            [branch] if (CUSTOM_MGSV_DIFFUSE_REJECT_BACKFACES > 0.5 && !foliage) {
-              const float3 source_point = ViewPos(float2(owner), sample_z);
-              const float2 z_x = float2(LinearZ(depth_buffer.Load(int3(owner.x - 1, owner.y, 0)).x),
-                                        LinearZ(depth_buffer.Load(int3(owner.x + 1, owner.y, 0)).x));
-              const float2 z_y = float2(LinearZ(depth_buffer.Load(int3(owner.x, owner.y - 1, 0)).x),
-                                        LinearZ(depth_buffer.Load(int3(owner.x, owner.y + 1, 0)).x));
-              const float3 along_x = abs(z_x.x - sample_z) < abs(z_x.y - sample_z)
-                                         ? source_point - ViewPos(float2(owner.x - 1, owner.y), z_x.x)
-                                         : ViewPos(float2(owner.x + 1, owner.y), z_x.y) - source_point;
-              const float3 along_y = abs(z_y.x - sample_z) < abs(z_y.y - sample_z)
-                                         ? source_point - ViewPos(float2(owner.x, owner.y - 1), z_y.x)
-                                         : ViewPos(float2(owner.x, owner.y + 1), z_y.y) - source_point;
-              // Toward the camera, which sees the surface's front.
-              float3 source_facing = cross(along_x, along_y);
-              source_facing *= dot(source_facing, source_point) > 0.0 ? -1.0 : 1.0;
-              const float3 to_receiver = position - source_point;
-              // Within AO_BACKFACE_MARGIN of the surface's plane still counts
-              // as in front, so a flat surface lights itself where a
-              // receiver's normal map tips its hemisphere below the surface.
-              if (dot(source_facing, to_receiver) < -AO_BACKFACE_MARGIN * sqrt(dot(source_facing, source_facing) * dot(to_receiver, to_receiver))) fresh = 0u;
-            }
-            if (fresh != 0u) {
-              // Black is a valid source. One that is not finite adds no light
-              // but still blocks: marking the result invalid instead would
-              // void the GI of every receiver whose search reaches that pixel.
-              const float3 radiance = LoadTraceSource(owner, sample_depth, prepared_available).rgb;
-              if (all(isfinite(radiance))) {
-                const float fresh_coverage = float(countbits(fresh)) / float(AO_SECTORS);
-                // Foliage sends its light from the share it does not pass. A
-                // solid behind it still blocks the passed share, which then
-                // stays dark: tracking it cost more than the light it adds.
-                indirect += max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
-                accepted_coverage += fresh_coverage;
-              }
+          // A surface the receiver sees from behind still occludes but sends
+          // no light: the receiver would see its hidden side, not the color
+          // the camera sees. The surface's facing comes from the depth
+          // around it, on the side of each axis that continues it. The
+          // G-buffer normal follows normal maps, which turn parts of a flat
+          // wall away from receivers on the same wall. Foliage is lit
+          // through, so it is exempt.
+          [branch] if (!foliage) {
+            const float3 source_point = ViewPos(float2(sample_pixel), sample_z);
+            const float2 z_x = float2(LinearZ(depth_buffer.Load(int3(sample_pixel.x - 1, sample_pixel.y, 0)).x),
+                                      LinearZ(depth_buffer.Load(int3(sample_pixel.x + 1, sample_pixel.y, 0)).x));
+            const float2 z_y = float2(LinearZ(depth_buffer.Load(int3(sample_pixel.x, sample_pixel.y - 1, 0)).x),
+                                      LinearZ(depth_buffer.Load(int3(sample_pixel.x, sample_pixel.y + 1, 0)).x));
+            const float3 along_x = abs(z_x.x - sample_z) < abs(z_x.y - sample_z)
+                                       ? source_point - ViewPos(float2(sample_pixel.x - 1, sample_pixel.y), z_x.x)
+                                       : ViewPos(float2(sample_pixel.x + 1, sample_pixel.y), z_x.y) - source_point;
+            const float3 along_y = abs(z_y.x - sample_z) < abs(z_y.y - sample_z)
+                                       ? source_point - ViewPos(float2(sample_pixel.x, sample_pixel.y - 1), z_y.x)
+                                       : ViewPos(float2(sample_pixel.x, sample_pixel.y + 1), z_y.y) - source_point;
+            // Toward the camera, which sees the surface's front.
+            float3 source_facing = cross(along_x, along_y);
+            source_facing *= dot(source_facing, source_point) > 0.0 ? -1.0 : 1.0;
+            const float3 to_receiver = position - source_point;
+            // Within AO_BACKFACE_MARGIN of the surface's plane still counts
+            // as in front, so a flat surface lights itself where a
+            // receiver's normal map tips its hemisphere below the surface.
+            if (dot(source_facing, to_receiver) < -AO_BACKFACE_MARGIN * sqrt(dot(source_facing, source_facing) * dot(to_receiver, to_receiver))) fresh = 0u;
+          }
+          if (fresh != 0u) {
+            // Black is a valid source. One that is not finite adds no light
+            // but still blocks: marking the result invalid instead would
+            // void the GI of every receiver whose search reaches that pixel.
+            const float3 radiance = LoadTraceSource(sample_pixel, sample_depth, prepared_available).rgb;
+            if (all(isfinite(radiance))) {
+              const float fresh_coverage = float(countbits(fresh)) / float(AO_SECTORS);
+              // Foliage sends its light from the share it does not pass. A
+              // solid behind it still blocks the passed share, which then
+              // stays dark: tracking it cost more than the light it adds.
+              indirect += max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
+              accepted_coverage += fresh_coverage;
             }
           }
         }
@@ -571,7 +496,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   // No hits or only black sources give a valid zero. GI validity is stored
   // separately from AO. Clamp only to the RGBA16F range.
   const float3 bounce = indirect / float(slices);
-  gi_valid = gi_valid && all(isfinite(bounce));
+  const bool gi_valid = all(isfinite(bounce));
   lighting_output[ao_pixel] = PackIndirectDiffuse(clamp(bounce, 0.0, 65504.0), gi_valid, 1.0 - applied, true);
   if (diagnostic >= 2 && diagnostic <= 5) {
     float3 value = occlusion.xxx;
