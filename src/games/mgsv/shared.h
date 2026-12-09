@@ -63,9 +63,10 @@ struct ShaderInjectData {
   float specular_occlusion_strength;  // 0 to 1; blocks the environment fallback where a reflection ray hits geometry.
   float diffuse_direction_count;
   float diffuse_samples_per_side;
-  float diffuse_filter_radius;     // Trace pixels the GI filter reaches in each direction; 1 is bilinear.
   float diffuse_multiple_bounces;  // Read by the host only: the trace's source includes the previous frame's indirect light.
   float indirect_lighting_debug_view;
+  // Set by the host when the swapchain is created, not by the menu.
+  float nrd_available;  // 1 when NRD.dll loads; Enhanced indirect lighting needs it.
   // Set by the host for each diffuse dispatch, not by the menu.
   float diffuse_resolution_divisor;  // Full-resolution pixels per trace pixel along each axis: 1, 2, 4, or 8.
   float diffuse_noise_frame;         // Selects the IS-FAST layer; does not say whether history is valid.
@@ -125,16 +126,16 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_SHADOW_NOISE_FRAME             shader_injection.shadow_noise_frame
 
 // The vanilla tone curve runs inside deferred composition, before the late reflection pass could
-// swap in linear light, so Enhanced needs the RenoDX tone mapper. OnPresent in addon.cpp applies
-// the same rule on the host side.
-#define CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING   (shader_injection.indirect_lighting_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0)
+// swap in linear light, so Enhanced needs the RenoDX tone mapper. NRD denoises the diffuse light and
+// the reflections and needs reconstruction's camera records. OnPresent in addon.cpp applies the
+// same rule on the host side.
+#define CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING   (shader_injection.indirect_lighting_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0 && shader_injection.nrd_available >= 0.5 && CUSTOM_RECONSTRUCTION_MODE != 0.0)
 #define CUSTOM_MGSV_AMBIENT_OCCLUSION_STRENGTH   shader_injection.ambient_occlusion_strength
 #define CUSTOM_MGSV_DIFFUSE_BOUNCE_STRENGTH      shader_injection.diffuse_bounce_strength
 #define CUSTOM_MGSV_REFLECTION_STRENGTH          shader_injection.reflection_strength
 #define CUSTOM_MGSV_SPECULAR_OCCLUSION_STRENGTH  shader_injection.specular_occlusion_strength
 #define CUSTOM_MGSV_DIFFUSE_DIRECTION_COUNT      shader_injection.diffuse_direction_count
 #define CUSTOM_MGSV_DIFFUSE_SAMPLES_PER_SIDE     shader_injection.diffuse_samples_per_side
-#define CUSTOM_MGSV_DIFFUSE_FILTER_RADIUS        shader_injection.diffuse_filter_radius
 #define CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW shader_injection.indirect_lighting_debug_view
 #define CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR   shader_injection.diffuse_resolution_divisor
 #define CUSTOM_MGSV_DIFFUSE_NOISE_FRAME          shader_injection.diffuse_noise_frame

@@ -31,8 +31,11 @@
 #include "../../materials/capture.hpp"
 #include "../../reconstruction/camera_state.hpp"
 #include "../../rendering/d3d11_state.hpp"
+#include "../../rendering/d3d12_bridge.hpp"
+#include "../../rendering/d3d12_compute.hpp"
 #include "../../rendering/inputs.hpp"
 #include "../../rendering/live_shaders.hpp"
+#include "../../rendering/nrd.hpp"
 #include "../../rendering/producer_records.hpp"
 #include "../../rendering/submission.hpp"
 #include "../../shared.h"
@@ -535,7 +538,48 @@ inline reconstruction::camera_state::CameraFrame recorded_camera;
 inline std::array<float, 2> recorded_jitter_uv = {};
 inline std::array<uint32_t, 2> recorded_size = {};
 
+// NRD's diffuse denoiser on the D3D12 bridge. It filters the trace result in
+// place of the temporal average; the output pass packs its result as the
+// trace's and scales the average's direction fits.
+struct Denoiser {
+  Microsoft::WRL::ComPtr<ID3D12Device> device;
+  rendering::d3d12_bridge::Bridge::WorkPool commands;
+  std::array<rendering::d3d12_compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
+  // NRD's motion, normal and roughness, view depth and signal, then its output.
+  std::array<rendering::d3d12_compute::SharedInput, 5> images;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> output_view;
+  std::unique_ptr<rendering::denoising::Runtime> runtime;
+  // The inputs pass's view-to-world rotation and flags (b2).
+  struct Constants {
+    std::array<float, 12> view_to_world = {};
+    uint32_t flags = 0u;
+    std::array<uint32_t, 3> padding = {};
+  };
+  Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
+  // The camera of the last denoised frame; invalid until one was denoised.
+  reconstruction::camera_state::CameraFrame previous_camera;
+  uint32_t frame_index = 0u;
+  // NRD is created once per device; after an error the temporal average stays.
+  bool attempted = false;
+  bool usable = false;
+};
+inline Denoiser denoiser;
+inline LightPass denoiser_inputs_pass;
+inline LightPass denoiser_output_pass;
+inline LightTarget denoised;
+inline LightTarget denoised_direction;
+inline LightTarget denoised_occlusion_direction;
+
 inline void Destroy(reshade::api::device* device) {
+  if (denoiser.device != nullptr) {
+    rendering::d3d12_bridge::Drain();
+  }
+  denoiser = {};
+  DestroyLightPass(device, &denoiser_inputs_pass);
+  DestroyLightPass(device, &denoiser_output_pass);
+  DestroyLightTarget(device, &denoised);
+  DestroyLightTarget(device, &denoised_direction);
+  DestroyLightTarget(device, &denoised_occlusion_direction);
   DestroyLightPass(device, &gather_pass);
   DestroyLightPass(device, &add_pass);
   DestroyLightPass(device, &source_pass);
@@ -582,7 +626,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .default_value = 1.f,
           .label = "Global Illumination",
           .section = "Indirect Lighting",
-          .tooltip = "Enhanced adds ambient occlusion and diffuse light bounced from surfaces on screen, and replaces the game's screen-space reflections with ones traced from the finished image, with sky, fog and forward lighting. Reflection rays that leave the screen keep the game's environment reflection. It runs in the main view only and needs the RenoDX tone mapper. With Reconstruction Off the reflections are not denoised.",
+          .tooltip = "Enhanced adds ambient occlusion and diffuse light bounced from surfaces on screen, and replaces the game's screen-space reflections with ones traced from the finished image, with sky, fog and forward lighting. Reflection rays that leave the screen keep the game's environment reflection. It runs in the main view only and needs the RenoDX tone mapper, NRD.dll and temporal reconstruction.",
           .labels = {"Vanilla", "Enhanced"},
       },
       new renodx::utils::settings::Setting{
@@ -638,7 +682,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseSearchDirections",
           .binding = &shader_injection->diffuse_direction_count,
-          .default_value = 3.f,
+          .default_value = 2.f,
           .label = "Diffuse Search Directions",
           .section = "Indirect Lighting (Advanced)",
           .tooltip = "Lines through each pixel along which ambient occlusion and bounce light search, both ways. More directions reduce noise at proportionally more cost.",
@@ -648,24 +692,12 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseSamplesPerSide",
           .binding = &shader_injection->diffuse_samples_per_side,
-          .default_value = 32.f,
+          .default_value = 48.f,
           .label = "Diffuse Samples per Side",
           .section = "Indirect Lighting (Advanced)",
           .tooltip = "Depth samples on each side of every search line, spaced closer near the pixel. More samples find smaller and thinner surfaces at proportionally more cost.",
           .min = 1.f,
           .max = 64.f,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "IndirectLightingDiffuseFilterRadius",
-          .binding = &shader_injection->diffuse_filter_radius,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 3.f,
-          .label = "Diffuse Filter Radius",
-          .section = "Indirect Lighting (Advanced)",
-          .tooltip = "How many trace pixels in each direction bounce light is averaged over when it is scaled up to full resolution. Larger values smooth out noise; 1 blends only the four nearest.",
-          .min = 1.f,
-          .max = 3.f,
-          .format = "%d",
       },
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDiffuseMultipleBounces",
@@ -674,7 +706,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .default_value = 1.f,
           .label = "Multiple Bounces",
           .section = "Indirect Lighting (Advanced)",
-          .tooltip = "Surfaces pass on the light they received in the previous frame, including its occlusion and bounce light, so light keeps bouncing instead of stopping after one bounce. Surfaces that just came into view bounce once for a frame. Has no effect with Reconstruction Off.",
+          .tooltip = "Surfaces pass on the light they received in the previous frame, including its occlusion and bounce light, so light keeps bouncing instead of stopping after one bounce. Surfaces that just came into view bounce once for a frame.",
       },
       new renodx::utils::settings::Setting{
           .key = "IndirectLightingDebugView",
@@ -688,7 +720,9 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
       },
   };
   for (auto* setting : additions) {
-    setting->is_enabled = [shader_injection] { return shader_injection->tone_map_type != 0.f; };
+    setting->is_enabled = [shader_injection] {
+      return shader_injection->tone_map_type != 0.f && shader_injection->nrd_available >= 0.5f && shader_injection->reconstruction_mode != 0.f;
+    };
     if (setting->key != "IndirectLightingMode") {
       setting->is_visible = [shader_injection] { return shader_injection->indirect_lighting_mode >= 0.5f; };
     }
@@ -702,14 +736,32 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
       LogLight(reshade::log::level::info, setting->label, " = ", state, " (", setting->key, ")");
     };
   }
-  // The Vanilla tone mapper applies its curve before the reflection composite, so the mode is off
-  // under it. Explain that above the disabled controls.
-  additions.insert(additions.begin(), new renodx::utils::settings::Setting{
-                                          .value_type = renodx::utils::settings::SettingValueType::TEXT,
-                                          .label = "Global Illumination needs the RenoDX tone mapper. Set Tone Mapper to RenoDX to use these settings.",
-                                          .section = "Indirect Lighting",
-                                          .tint = 0xFF0000,
-                                          .is_visible = [shader_injection] { return shader_injection->tone_map_type == 0.f; },
+  // The Vanilla tone mapper applies its curve before the reflection composite, the diffuse light
+  // and reflections are denoised only by NRD, and NRD needs the camera records temporal
+  // reconstruction keeps, so the mode is off without any of them. Explain that above the disabled
+  // controls.
+  additions.insert(additions.begin(), {
+                                          new renodx::utils::settings::Setting{
+                                              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                                              .label = "Global Illumination needs the RenoDX tone mapper. Set Tone Mapper to RenoDX to use these settings.",
+                                              .section = "Indirect Lighting",
+                                              .tint = 0xFF0000,
+                                              .is_visible = [shader_injection] { return shader_injection->tone_map_type == 0.f; },
+                                          },
+                                          new renodx::utils::settings::Setting{
+                                              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                                              .label = "Global Illumination needs NRD.dll version 4.18 in the game folder. Install it and restart the game to use these settings.",
+                                              .section = "Indirect Lighting",
+                                              .tint = 0xFF0000,
+                                              .is_visible = [shader_injection] { return shader_injection->nrd_available < 0.5f; },
+                                          },
+                                          new renodx::utils::settings::Setting{
+                                              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                                              .label = "Global Illumination needs temporal reconstruction. Set Temporal Reconstruction to Analytical TAA, FSR or NVIDIA DLSS to use these settings.",
+                                              .section = "Indirect Lighting",
+                                              .tint = 0xFF0000,
+                                              .is_visible = [shader_injection] { return shader_injection->reconstruction_mode == 0.f; },
+                                          },
                                       });
   registry->insert(std::ranges::find_if(*registry, [](const auto* setting) {
                      return setting->section == "Options";
@@ -946,6 +998,149 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     il::history_size = {};
   }
 
+  // 6b. Denoise the trace result with NRD on the D3D12 bridge. The temporal
+  // average still supplies the direction fits, which the output pass scales
+  // to NRD's result. A replay reuses the last output. A rejected submission
+  // keeps the temporal average for this frame; an error keeps it until the
+  // device is recreated.
+  auto& nrd_state = il::denoiser;
+  bool nrd_applied = false;
+  if ((!nrd_state.attempted || nrd_state.usable) && temporal_ready && camera_valid && il::history_size == std::array<uint32_t, 2>{width, height}
+      && EnsureLightTarget(device, &il::denoised, width, height) && EnsureLightTarget(device, &il::denoised_direction, width, height)
+      && EnsureLightTarget(device, &il::denoised_occlusion_direction, width, height)
+      && EnsureLightPass(device, &il::denoiser_inputs_pass, "mgsv: GT-VBGI NRD inputs created", "gtvbgi_nrd_inputs", __gtvbgi_nrd_inputs)
+      && EnsureLightPass(device, &il::denoiser_output_pass, "mgsv: GT-VBGI NRD output created", "gtvbgi_nrd_output", __gtvbgi_nrd_output)) {
+    try {
+      auto& bridge = rendering::d3d12_bridge::Get(reinterpret_cast<ID3D11Device*>(device->get_native()));  // NOLINT(performance-no-int-to-ptr)
+      if (nrd_state.device != bridge.device12) {
+        // The bridge drains its queue before releasing an old device.
+        nrd_state = {};
+        nrd_state.device = bridge.device12;
+      }
+      const auto& last = nrd_state.previous_camera;
+      const bool same_size = nrd_state.runtime != nullptr && nrd_state.runtime->size == std::array<uint32_t, 2>{width, height};
+      const bool same_view = last.valid && same_size && camera.owner_generation == last.owner_generation
+                             && camera.reset_generation == last.reset_generation && camera.viewport_identity == last.viewport_identity
+                             && camera.camera_identity == last.camera_identity;
+      if (same_view && camera.reservation == last.reservation) {
+        nrd_applied = true;
+      } else {
+        if (!nrd_state.attempted) {
+          nrd_state.attempted = true;
+          nrd_state.runtime = std::make_unique<rendering::denoising::Runtime>();
+          // REBLUR's defaults, with the stabilization pass the reflections drop:
+          // the diffuse light was judged in game with it on.
+          nrd_state.runtime->Create(bridge.device12.Get(), nrd::Denoiser::REBLUR_DIFFUSE, nrd::ReblurSettings{});
+          nrd_state.usable = true;
+        }
+        if (nrd_state.usable && !same_size) {
+          rendering::d3d12_bridge::Drain();
+          constexpr std::array formats = {
+              DXGI_FORMAT_R16G16_FLOAT,
+              DXGI_FORMAT_R10G10B10A2_UNORM,
+              DXGI_FORMAT_R32_FLOAT,
+              DXGI_FORMAT_R16G16B16A16_FLOAT,
+              DXGI_FORMAT_R16G16B16A16_FLOAT,
+          };
+          for (size_t index = 0u; index < formats.size(); ++index) {
+            nrd_state.images[index] = rendering::d3d12_compute::CreateSharedInput(&bridge, width, height, formats[index]);
+          }
+          rendering::d3d12_bridge::Check(bridge.device11->CreateShaderResourceView(nrd_state.images[4].texture.Get(), nullptr, &nrd_state.output_view),
+                                         "Create NRD diffuse output view");
+          nrd_state.runtime->Resize(bridge.device12.Get(), width, height);
+          nrd_state.previous_camera = {};
+        }
+        if (nrd_state.usable && nrd_state.constants == nullptr) {
+          const D3D11_BUFFER_DESC description = {.ByteWidth = sizeof(il::Denoiser::Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+          rendering::d3d12_bridge::Check(bridge.device11->CreateBuffer(&description, nullptr, &nrd_state.constants), "Create NRD diffuse constants");
+        }
+        // History continues from the last denoised frame when it was this
+        // scene's previous camera. Motion then needs the reprojection (b1),
+        // bound when the chain's history is valid, and that must lead from the
+        // same camera.
+        const bool consecutive = same_view && history_valid && camera.reservation == last.reservation + 1u
+                                 && previous.reservation == last.reservation;
+        if (nrd_state.usable) {
+          nrd::CommonSettings settings;
+          rendering::denoising::SetCameras(&settings, camera, consecutive ? last : camera, {width, height});
+          // The trace samples each lighting pixel at the full-resolution pixel
+          // floor((pixel + 0.5) * scale), off the lighting pixel's center.
+          const float sample_offset = ((static_cast<float>(scale / 2u) + 0.5f) / static_cast<float>(scale)) - 0.5f;
+          for (size_t axis = 0u; axis < 2u; ++axis) {
+            settings.resourceSize[axis] = settings.resourceSizePrev[axis] = settings.rectSize[axis] = settings.rectSizePrev[axis] = static_cast<uint16_t>(axis == 0u ? width : height);
+            settings.cameraJitter[axis] += sample_offset;
+            settings.cameraJitterPrev[axis] += sample_offset;
+          }
+          // The inputs pass marks pixels without a usable result with this
+          // view depth, the temporal pass's limit.
+          settings.denoisingRange = 1.0e6f;
+          settings.frameIndex = nrd_state.frame_index;
+          settings.accumulationMode = consecutive ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::CLEAR_AND_RESTART;
+          // The view rotation's transpose: camera.view is column-major, so its
+          // first three columns, read as rows, are the inverse rotation's rows.
+          il::Denoiser::Constants pass_constants = {.flags = (consecutive ? 1u : 0u)};
+          for (uint32_t row = 0u; row < 3u; ++row) {
+            std::copy_n(camera.view.begin() + (row * 4u), 3u, pass_constants.view_to_world.begin() + (row * 4u));
+          }
+          const auto record = [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
+            auto& arena = nrd_state.frames[dispatch.slot_index];
+            arena.Reset(bridge.device12.Get());
+            std::array<ID3D12Resource*, rendering::denoising::Runtime::RESOURCE_COUNT> resources = {};
+            resources[static_cast<size_t>(nrd::ResourceType::IN_MV)] = nrd_state.images[0].image.resource.Get();
+            resources[static_cast<size_t>(nrd::ResourceType::IN_NORMAL_ROUGHNESS)] = nrd_state.images[1].image.resource.Get();
+            resources[static_cast<size_t>(nrd::ResourceType::IN_VIEWZ)] = nrd_state.images[2].image.resource.Get();
+            resources[static_cast<size_t>(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST)] = nrd_state.images[3].image.resource.Get();
+            resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST)] = nrd_state.images[4].image.resource.Get();
+            nrd_state.runtime->Record(bridge.device12.Get(), dispatch.commands, &arena, settings, resources, {}, dispatch.timing);
+            return true;
+          };
+          const auto prepare = [&]() {
+            context->UpdateSubresource(nrd_state.constants.Get(), 0u, nullptr, &pass_constants, 0u, 0u);
+            context->CSSetConstantBuffers(2u, 1u, nrd_state.constants.GetAddressOf());
+            const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> inputs = {
+                frame.depth,
+                frame.normal,
+                il::indirect_diffuse_target.view,
+                {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
+            };
+            std::array<reshade::api::resource_view, lighting::LIGHT_OUTPUT_COUNT> outputs = {};
+            for (size_t index = 0u; index < outputs.size(); ++index) {
+              outputs[index] = {reinterpret_cast<uintptr_t>(nrd_state.images[index].uav.Get())};
+            }
+            DispatchLightPass(cmd_list, &il::denoiser_inputs_pass, constants, inputs, outputs, width, height);
+          };
+          if (bridge.ExecuteWork(context, {.id = owner.scene, .generation = owner.generation}, &nrd_state.commands, record, prepare, [] {}, false, rendering::d3d12_timing::Stream::DIFFUSE)) {
+            ++nrd_state.frame_index;
+            nrd_state.previous_camera = camera;
+            const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> inputs = {
+                reshade::api::resource_view{reinterpret_cast<uintptr_t>(nrd_state.output_view.Get())},
+                il::history[il::history_slot].view,
+                il::history_receiver[il::history_slot].view,
+                il::history_direction[il::history_slot].view,
+                il::history_occlusion_direction[il::history_slot].view,
+            };
+            DispatchLightPass(cmd_list, &il::denoiser_output_pass, constants, inputs,
+                              {il::denoised.uav, il::denoised_direction.uav, il::denoised_occlusion_direction.uav, fallback_outputs[0]}, width, height);
+            nrd_applied = true;
+            static std::atomic_flag reported = {};
+            LogLightOnce(&reported, reshade::log::level::info, "Diffuse light denoised with NRD; lighting=", width, "x", height);
+          } else {
+            nrd_state.previous_camera = {};
+            static std::atomic_flag reported = {};
+            LogLightOnce(&reported, reshade::log::level::warning, "NRD diffuse submission skipped: ", bridge.rejection != nullptr ? bridge.rejection : "unknown");
+          }
+        }
+      }
+    } catch (const std::exception& error) {
+      // After a partial NRD recording its pool state cannot be trusted; keep
+      // the temporal average from here on.
+      nrd_state.attempted = true;
+      nrd_state.usable = false;
+      nrd_state.previous_camera = {};
+      LogLight(reshade::log::level::warning, "NRD diffuse denoiser stopped; using the temporal average: ", error.what());
+    }
+  }
+
   // 7. Apply. The application shader rebuilds the captured native ambient term
   // with its exact sampler, phase weights, and native b5 constants (bound here
   // at s0 and b3), so AO darkens only the ambient part of total diffuse. A
@@ -969,13 +1164,18 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     context->CSSetConstantBuffers(3u, 1u, &ambient_constants);
   }
   context->CSSetSamplers(0u, 1u, &ambient_sampler);
+  const auto result_view = [&](const lighting::LightTarget& nrd_result, const std::array<lighting::LightTarget, 2>& average,
+                               const lighting::LightTarget& trace) {
+    if (nrd_applied) return nrd_result.view;
+    return temporal_ready ? average[il::history_slot].view : trace.view;
+  };
   const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> apply_sources = {
-      temporal_ready ? il::history[il::history_slot].view : il::indirect_diffuse_target.view,
+      result_view(il::denoised, il::history, il::indirect_diffuse_target),
       frame.depth,
       diagnostic_ready ? il::diagnostic_target.view : fallback_input,
-      temporal_ready ? il::history_direction[il::history_slot].view : il::indirect_direction_target.view,
+      result_view(il::denoised_direction, il::history_direction, il::indirect_direction_target),
       frame.normal,
-      temporal_ready ? il::history_occlusion_direction[il::history_slot].view : il::occlusion_direction_target.view,
+      result_view(il::denoised_occlusion_direction, il::history_occlusion_direction, il::occlusion_direction_target),
       ambient != nullptr && ambient->sky_weight_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->sky_weight_view.Get())} : fallback_input,
       fallback_input,
       fallback_input,
@@ -1005,7 +1205,6 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                " directions=", constants.diffuse_direction_count,
                " samples_per_side=", constants.diffuse_samples_per_side,
                " ambient_occlusion_strength=", constants.ambient_occlusion_strength,
-               " filter_radius=", constants.diffuse_filter_radius,
                " diffuse_bounce_strength=", constants.diffuse_bounce_strength,
                " multiple_bounces=", multiple_bounces,
                " temporal=", temporal_ready,

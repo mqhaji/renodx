@@ -14,13 +14,15 @@
 #include <vector>
 
 #include <Windows.h>
+#include <include/reshade.hpp>
 #include "../../../utils/path.hpp"
+#include "../reconstruction/camera_state.hpp"
 #include "../third_party/nrd/NRD.h"
 #include "d3d12_compute.hpp"
 #include "d3d12_timing.hpp"
 
-// Runs NVIDIA's NRD REBLUR specular denoiser for reflections on the D3D12
-// bridge, with no NRI or other interop layer.
+// Runs one of NVIDIA's NRD REBLUR denoisers (specular for reflections, diffuse
+// for the diffuse GI) on the D3D12 bridge, with no NRI or other interop layer.
 namespace mgsv::rendering::denoising {
 
 // Loads NRD.dll from the game folder. NRD supplies the algorithm and its shader
@@ -72,6 +74,21 @@ struct Library {
   }
 };
 
+// Whether NRD.dll loads and matches the interface above. Checked once; the
+// library stays out of the process until a denoiser is created.
+inline bool LibraryAvailable() {
+  static const bool AVAILABLE = [] {
+    try {
+      const Library library;
+      return true;
+    } catch (const std::exception& error) {
+      reshade::log::message(reshade::log::level::warning, error.what());
+      return false;
+    }
+  }();
+  return AVAILABLE;
+}
+
 struct InstanceDeleter {
   std::shared_ptr<Library> library;
   void operator()(nrd::Instance* instance) const {
@@ -85,17 +102,57 @@ struct Texture {
 };
 
 // REBLUR's settings for reflections: the SDK's defaults without its final
-// stabilization pass. A temporal upscaler always follows the denoiser (with
-// Reconstruction Off reflections are not denoised) and does that work: with
-// the pass on, reflections looked the same still and during a camera turn.
+// stabilization pass. A temporal upscaler always follows the denoiser, since
+// Global Illumination requires one, and does that work: with the pass on,
+// reflections looked the same still and during a camera turn.
 inline nrd::ReblurSettings DefaultSettings() {
   nrd::ReblurSettings settings;
   settings.maxStabilizedFrameNum = 0u;
   return settings;
 }
 
+// NRD's camera matrices and jitter for an image of size pixels. Both cameras
+// are expressed relative to the current camera's origin in double precision:
+// the previous view keeps its real translation delta, and NRD never needs
+// large world offsets.
+inline void SetCameras(nrd::CommonSettings* settings, const reconstruction::camera_state::CameraFrame& camera,
+                       const reconstruction::camera_state::CameraFrame& previous, const std::array<uint32_t, 2>& size) {
+  const auto view_to_world = reconstruction::camera_state::Multiply(
+      camera.inverse_view_projection, reconstruction::camera_state::LoadColumnMajorMatrix(camera.projection.data()));
+  const std::array<double, 3> origin = {view_to_world.m[0][3], view_to_world.m[1][3], view_to_world.m[2][3]};
+  const auto set_camera = [&origin](const reconstruction::camera_state::CameraFrame& source, float* projection, float* view) {
+    std::ranges::copy(source.projection, projection);
+    std::ranges::copy(source.view, view);
+    for (uint32_t row = 0u; row < 3u; ++row) {
+      auto translation = static_cast<double>(source.view[12u + row]);
+      for (uint32_t column = 0u; column < 3u; ++column) {
+        translation += static_cast<double>(source.view[(column * 4u) + row]) * origin[column];
+      }
+      view[12u + row] = static_cast<float>(translation);
+    }
+    // MGSV mirrors screen X in its projection. NRD uses that sign when
+    // detecting handedness, which otherwise reverses reconstructed positions.
+    // Move the X reflection into the view instead: P * V and positive view Z
+    // stay identical, and world-space guides need no coordinate conversion.
+    if (projection[0] < 0.f) {
+      for (uint32_t axis = 0u; axis < 4u; ++axis) {
+        projection[axis] = -projection[axis];  // First column: P * reflectX.
+        view[axis * 4u] = -view[axis * 4u];    // First row: reflectX * V.
+      }
+    }
+  };
+  set_camera(camera, settings->viewToClipMatrix, settings->worldToViewMatrix);
+  set_camera(previous, settings->viewToClipMatrixPrev, settings->worldToViewMatrixPrev);
+  // Our jitter moves projected geometry. NRD wants the opposite sampling
+  // offset: sample = pixel + jitter, measured in the denoised image's pixels.
+  settings->cameraJitter[0] = -camera.jitter_uv_x * static_cast<float>(size[0]);
+  settings->cameraJitter[1] = -camera.jitter_uv_y * static_cast<float>(size[1]);
+  settings->cameraJitterPrev[0] = -previous.jitter_uv_x * static_cast<float>(size[0]);
+  settings->cameraJitterPrev[1] = -previous.jitter_uv_y * static_cast<float>(size[1]);
+}
+
 struct Runtime {
-  static constexpr nrd::Identifier SPECULAR = 0u;
+  static constexpr nrd::Identifier IDENTIFIER = 0u;
   static constexpr size_t RESOURCE_COUNT = static_cast<size_t>(nrd::ResourceType::MAX_NUM);
   std::unique_ptr<nrd::Instance, InstanceDeleter> instance;
   std::vector<d3d12_compute::Pipeline> pipelines;
@@ -103,12 +160,12 @@ struct Runtime {
   std::vector<Texture> transient;
   std::array<uint32_t, 2> size = {};
 
-  void Create(ID3D12Device* device) {
+  void Create(ID3D12Device* device, nrd::Denoiser method, const nrd::ReblurSettings& settings) {
     const auto library = std::make_shared<Library>();
-    const nrd::DenoiserDesc denoiser = {.identifier = SPECULAR, .denoiser = nrd::Denoiser::REBLUR_SPECULAR};
+    const nrd::DenoiserDesc denoiser = {.identifier = IDENTIFIER, .denoiser = method};
     const nrd::InstanceCreationDesc creation = {.denoisers = &denoiser, .denoisersNum = 1u};
     nrd::Instance* created = nullptr;
-    if (library->create(creation, created) != nrd::Result::SUCCESS) throw std::runtime_error("Cannot create NRD specular denoiser");
+    if (library->create(creation, created) != nrd::Result::SUCCESS) throw std::runtime_error("Cannot create NRD denoiser");
     instance = {created, InstanceDeleter{.library = library}};
     const auto& description = *library->describe(*instance);
     if (description.constantBufferRegisterIndex != 0u || description.samplersBaseRegisterIndex != 0u || description.resourcesBaseRegisterIndex != 0u
@@ -131,14 +188,14 @@ struct Runtime {
       pipelines[index].Create(device, {static_cast<const uint8_t*>(source.computeShaderDXIL.bytecode), static_cast<size_t>(source.computeShaderDXIL.size)},
                               reads, writes, source.hasConstantData ? 1u : 0u, description.resourcesSpaceIndex, description.constantBufferAndSamplersSpaceIndex);
     }
-    Configure(DefaultSettings());
+    Configure(settings);
   }
 
   // Call on the render thread before Record asks the SDK for dispatches. Work
   // already queued has its own copy of the constants and keeps the same pools.
   void Configure(const nrd::ReblurSettings& settings) {
-    if (instance.get_deleter().library->set_denoiser(*instance, SPECULAR, &settings) != nrd::Result::SUCCESS) {
-      throw std::runtime_error("Cannot configure NRD specular denoiser");
+    if (instance.get_deleter().library->set_denoiser(*instance, IDENTIFIER, &settings) != nrd::Result::SUCCESS) {
+      throw std::runtime_error("Cannot configure NRD denoiser");
     }
   }
 
@@ -193,7 +250,7 @@ struct Runtime {
     uint32_t count = 0u;
     uint32_t captured_bytes = 0u;
     if (library->set_common(*instance, settings) != nrd::Result::SUCCESS
-        || library->get_dispatches(*instance, &SPECULAR, 1u, dispatches, count) != nrd::Result::SUCCESS) {
+        || library->get_dispatches(*instance, &IDENTIFIER, 1u, dispatches, count) != nrd::Result::SUCCESS) {
       throw std::runtime_error("Cannot prepare NRD dispatches");
     }
     std::array<D3D12_RESOURCE_STATES, RESOURCE_COUNT> states = {};

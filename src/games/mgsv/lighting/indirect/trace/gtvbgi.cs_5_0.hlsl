@@ -17,8 +17,8 @@
 // direction_output and the blocked share's direction to
 // occlusion_direction_output, packed as in indirect_diffuse.hlsli, and debug
 // views to diagnostic_output. The temporal pass (gtvbgi_temporal)
-// averages GI and AO over frames, and the application pass (gtvbgi_add) applies
-// AO only to native ambient and adds GI.
+// averages GI and AO over frames, NRD denoises them, and the application pass
+// (gtvbgi_add) applies AO only to native ambient and adds GI.
 
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
@@ -28,11 +28,10 @@
 #define AO_PI 3.14159265358979323846
 // Each mask bit covers an equal share of the slice's cosine-weighted measure.
 #define AO_SECTORS 32u
-// How far each side of a slice searches, as a share of the render width. In a
-// sweep at the Mother Base containers, shorter reaches lost a wall's farther
-// occluders and bounce light, and longer ones spread the steps thinner for no
-// gain.
-#define AO_SEARCH_RADIUS 0.52
+// How far each side of a slice searches, as a share of the render width.
+// Against a converged reference in seven scenes, shorter reaches missed
+// farther occluders and bounce light, and longer ones spread the steps thinner.
+#define AO_SEARCH_RADIUS 1.0
 // The most an occluder is taken to be thick, in game units. The automatic
 // thickness grows with how far an occluder runs along the search, which on a
 // long continuous surface (a Mother Base pillar and the deck it joins) reached
@@ -301,15 +300,13 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   // moment of the blocked part of the cosine-weighted hemisphere.
   float3 blocked_moment = 0.0;
 
-  // With reconstruction on, the noise changes with each camera sample so the
-  // temporal pass averages it. With reconstruction off, a fixed pattern
-  // keeps the image still.
-  const uint noise_frame = CUSTOM_RECONSTRUCTION_MODE != 0.0 ? (uint)CUSTOM_MGSV_DIFFUSE_NOISE_FRAME : 0u;
+  // The noise changes with each camera sample so the denoiser averages it.
+  const uint noise_frame = (uint)CUSTOM_MGSV_DIFFUSE_NOISE_FRAME;
   const uint2 noise_pixel = ao_pixel & 127u;
 
   // 4. Rotate each slice using IS-FAST noise (EA's importance-sampled
   // filter-adapted spatiotemporal noise). Each slice searches both screen
-  // directions, with distances growing as the cube of the step.
+  // directions, with distances growing as the square of the step.
   [loop] for (int slice = 0; slice < slices; ++slice) {
     // The noise texel holds two uniform values: slice angle and step phase.
     // A second read at an R2-sequence offset supplies the sector offset and
@@ -370,9 +367,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     //
     // A scale of 2^(-1..1), per pixel, slice and camera sample, multiplies
     // every thickness and, as in the reference, the sideways part of the step
-    // in the new-occluder test, so the heuristic's guesses average out under
-    // temporal reconstruction instead of leaving bands. With reconstruction
-    // off the noise, and this scale, hold still.
+    // in the new-occluder test, so the heuristic's guesses average out over
+    // frames instead of leaving bands.
     const float thickness_scale = exp2(2.0 * phases.w - 1.0);
     // ViewPos is linear in depth and in the pixel, so a gap of g pixels along
     // this slice at depth z spans g * z * gap_scale in view space, on either
@@ -412,11 +408,11 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
       // overlap, so they count as one leafy occluder.
       uint occluder_leaves = 0u;
       [loop] for (int step = 0; step < steps; ++step) {
-        // Cube spacing, at least a pixel per step near the receiver. Growing by
+        // Square spacing, at least a pixel per step near the receiver. Growing by
         // a constant factor spent most steps within a few pixels, many on the
         // same pixel, and missed more occlusion at the same step count.
         const float step_position = (float(step) + side_phase) * inverse_steps;
-        const float sample_distance = max(radius_px * step_position * step_position * step_position, float(step) + 1.0);
+        const float sample_distance = max(radius_px * step_position * step_position, float(step) + 1.0);
         const float gap_px = sample_distance - previous_distance_px;
         previous_distance_px = sample_distance;
         // One shared geometry sample supplies both visibility and bounce.

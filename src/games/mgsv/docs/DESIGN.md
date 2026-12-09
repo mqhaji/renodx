@@ -140,7 +140,7 @@ Planned, from the earlier gather plan (`build/analysis/mgsv/mgsv-gi-unified-2026
 - A pyramid that stores the nearest surface's depth together with its source light, so one read gives both, and fewer steps where the pyramid makes them redundant.
 - A test of whether a D3D12 gather started right after the G-buffer overlaps the game's shadow and light draws. The trace moves to D3D12 only if it measurably does; without overlap a D3D12 gather would only add a round trip.
 
-The gather keeps what today's diffuse chain has: no spatial denoiser beyond the application's tent, and a history at lighting resolution that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, and so turn off with Reconstruction Off.
+The gather keeps what today's diffuse chain has: NRD's REBLUR diffuse denoiser on the D3D12 bridge at lighting resolution, beside a history that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. The history also averages the direction fits, which are scaled to NRD's result. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, which Global Illumination requires.
 
 ### 4.3 Reflections
 
@@ -304,7 +304,7 @@ The preset sets the rest; changing any of them selects Custom. Reference Accumul
 
 **Direct Lighting (Advanced)** keeps Shadow Softness, Contact Shadow Length (`DirectLightingContactShadowLength`), Contact Shadow Spotlight Limit (`DirectLightingContactShadowSpotlightLimit`) and the debug views as they are, and gains **Local Light Shadows** (`DirectLightingLocalShadows`: Vanilla (default), All Lights; All Lights needs ray tracing).
 
-**Indirect Lighting (Advanced)** keeps the four strength controls, Multiple Bounces and the debug views. Diffuse Resolution, the diffuse direction and sample controls and Diffuse Filter Radius are retired as the planned gather and reflection changes fix the values they tune; their work moves into Lighting Quality.
+**Indirect Lighting (Advanced)** keeps the four strength controls, Multiple Bounces and the debug views. Diffuse Resolution and the diffuse direction and sample controls are retired as the planned gather and reflection changes fix the values they tune; their work moves into Lighting Quality.
 
 **Atmosphere**
 
@@ -346,7 +346,7 @@ Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 
 DLSS Ray Reconstruction is selectable under the Ray Traced method and forced under Path Traced.
 
-**Stated dependencies.** Global Illumination needs the RenoDX tone mapper (today's rule). Ray Traced and Path Traced need a ray-tracing GPU. Path Traced needs an RTX GPU for Ray Reconstruction. Frame generation needs the D3D12 presentation path; DLSS Frame Generation needs an RTX 40-series GPU or newer.
+**Stated dependencies.** Global Illumination needs the RenoDX tone mapper, NRD.dll and temporal reconstruction (today's rule). Ray Traced and Path Traced need a ray-tracing GPU. Path Traced needs an RTX GPU for Ray Reconstruction. Frame generation needs the D3D12 presentation path; DLSS Frame Generation needs an RTX 40-series GPU or newer.
 
 **Debug views** live in the Advanced sections: the gather's and the reflections' stages as today, fog slices and sun visibility, the water surface record, and for the traced methods the acceleration structure against the G-buffer, screen-probe placement and rays, the radiance cache and emitter pairing.
 

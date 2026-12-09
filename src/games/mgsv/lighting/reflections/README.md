@@ -59,7 +59,7 @@ Descriptors/uploads belong to retired bridge slots, which retain shared outputs 
 
 History advances after successful submission for the same camera's next reservation. Skips, camera/viewport or generation changes, resize, visibility-strength changes and live shader reloads restart it. Replaying the latest matching view/result reuses output without advancing history or adding a handoff. Different or older views cannot borrow that history.
 
-Missing/incompatible NRD or unmatched motion/camera ownership uses raw output with a warning. Reconstruction Off publishes no camera sample, so the result is never denoised in that mode; the Global Illumination tooltip says so. An SDK recording failure disables further NRD use while retaining allocations for safe retirement. Missing reflection inputs preserve environment light rather than expose a stale canceled native image.
+Global Illumination is off without a loadable NRD.dll or with Reconstruction Off, so reflections run only with NRD loaded and reconstruction publishing camera samples. An NRD creation failure or unmatched motion/camera ownership uses raw output with a warning. An SDK recording failure disables further NRD use while retaining allocations for safe retirement. Missing reflection inputs preserve environment light rather than expose a stale canceled native image.
 
 Enhanced skips traces 0xD6714838, 0xBC4665A3, 0xB301C16D and 0xA621C684. Gaussian/reduction shaders 0x7B69DE2B, 0xE135BBD1, 0x051711F2 and 0xA8529A23, plus copies, are skipped only when descending from a canceled trace. Unrelated uses still run. Tracking belongs to command-list recording. GPU readiness has two states: unavailable (0) and enhanced complete (255).
 

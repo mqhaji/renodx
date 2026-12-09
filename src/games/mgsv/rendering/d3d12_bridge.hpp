@@ -25,10 +25,11 @@
 #include "d3d12_timing.hpp"
 #include "shared_texture.hpp"
 
-// Runs the mod's D3D12 compute work (DLSS, FSR, Analytical TAA, reflections) for
-// the game's D3D11 renderer on one D3D12 device and queue. Images are shared
-// between the APIs, and fences order each submission on the GPU: D3D11 signals,
-// D3D12 waits and runs, then D3D11 waits before it reads the result.
+// Runs the mod's D3D12 compute work (DLSS, FSR, Analytical TAA, reflections,
+// diffuse denoising) for the game's D3D11 renderer on one D3D12 device and
+// queue. Images are shared between the APIs, and fences order each submission
+// on the GPU: D3D11 signals, D3D12 waits and runs, then D3D11 waits before it
+// reads the result.
 namespace mgsv::rendering::d3d12_bridge {
 
 inline void Check(HRESULT result, const char* operation) {
@@ -313,7 +314,8 @@ class Bridge {
 
   template <typename Record, typename Prepare, typename Complete>
   [[nodiscard]] bool ExecuteWork(ID3D11DeviceContext* context, const Scene& scene, WorkPool* pool,
-                                 Record record, Prepare prepare, Complete complete, bool copied_output) {
+                                 Record record, Prepare prepare, Complete complete, bool copied_output,
+                                 d3d12_timing::Stream stream) {
     rejection = nullptr;
     if (failed || context == nullptr || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
         || scene.id == 0u || scene.generation == 0u) {
@@ -349,7 +351,7 @@ class Bridge {
     Check(slot->allocator->Reset(), "Reset compute allocator");
     Check(slot->commands->Reset(slot->allocator.Get(), nullptr), "Reset compute list");
     d3d12_timing::Collect(completed12);
-    d3d12_timing::Scope timing(device12.Get(), queue12.Get(), slot->commands.Get(), d3d12_timing::Stream::LIGHTING);
+    d3d12_timing::Scope timing(device12.Get(), queue12.Get(), slot->commands.Get(), stream);
     try {
       if (!record(Dispatch{.commands = slot->commands.Get(), .slot_index = index, .timing = &timing})) {
         Check(slot->commands->Close(), "Close canceled compute list");

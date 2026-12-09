@@ -373,13 +373,14 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
     runtime.filtered = compute::CreateTexture(bridge.device12.Get(), width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
     runtime.history_valid = false;
   }
-  // Load NRD once. If its DLL is missing or incompatible, log a warning once and
-  // use the raw, undenoised estimate instead of retrying every frame.
+  // Create NRD once; Enhanced indirect lighting runs only when its DLL loads. If
+  // creation fails, log a warning once and use the raw, undenoised estimate
+  // instead of retrying every frame.
   if (!runtime.denoiser_attempted) {
     runtime.denoiser_attempted = true;
     try {
       auto denoiser = std::make_unique<rendering::denoising::Runtime>();
-      denoiser->Create(bridge.device12.Get());
+      denoiser->Create(bridge.device12.Get(), nrd::Denoiser::REBLUR_SPECULAR, rendering::denoising::DefaultSettings());
       runtime.denoiser = std::move(denoiser);
       runtime.denoiser_usable = true;
     } catch (const std::exception& error) {
@@ -479,42 +480,7 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
   constants.hit_distance_parameters = {denoiser_settings.hitDistanceParameters.A, denoiser_settings.hitDistanceParameters.B, denoiser_settings.hitDistanceParameters.C};
   nrd::CommonSettings denoising;
   if (camera_valid) {
-    const auto view_to_world = reconstruction::camera_state::Multiply(
-        camera.inverse_view_projection, reconstruction::camera_state::LoadColumnMajorMatrix(camera.projection.data()));
-    const std::array<double, 3> origin = {view_to_world.m[0][3], view_to_world.m[1][3], view_to_world.m[2][3]};
-    const auto set_camera = [&origin](const reconstruction::camera_state::CameraFrame& source, float* projection, float* view) {
-      std::ranges::copy(source.projection, projection);
-      std::ranges::copy(source.view, view);
-      // Express both cameras relative to the current camera origin in double
-      // precision. The previous view keeps its real translation delta; removing
-      // both translations would erase motion. NRD never needs large world offsets.
-      for (uint32_t row = 0u; row < 3u; ++row) {
-        auto translation = static_cast<double>(source.view[12u + row]);
-        for (uint32_t column = 0u; column < 3u; ++column) {
-          translation += static_cast<double>(source.view[(column * 4u) + row]) * origin[column];
-        }
-        view[12u + row] = static_cast<float>(translation);
-      }
-      // MGSV mirrors screen X in its projection. NRD uses that sign when
-      // detecting handedness, which otherwise reverses reconstructed positions.
-      // Move the X reflection into the view instead: P * V and positive view Z
-      // stay identical, and world-space guides need no coordinate conversion.
-      if (projection[0] < 0.f) {
-        for (uint32_t axis = 0u; axis < 4u; ++axis) {
-          projection[axis] = -projection[axis];  // First column: P * reflectX.
-          view[axis * 4u] = -view[axis * 4u];    // First row: reflectX * V.
-        }
-      }
-    };
-    set_camera(camera, denoising.viewToClipMatrix, denoising.worldToViewMatrix);
-    const auto& previous = consecutive ? runtime.previous_camera : camera;
-    set_camera(previous, denoising.viewToClipMatrixPrev, denoising.worldToViewMatrixPrev);
-    // Our jitter moves projected geometry. NRD wants the opposite sampling
-    // offset: sample = pixel + jitter, measured in input pixels.
-    denoising.cameraJitter[0] = -camera.jitter_uv_x * static_cast<float>(width);
-    denoising.cameraJitter[1] = -camera.jitter_uv_y * static_cast<float>(height);
-    denoising.cameraJitterPrev[0] = -previous.jitter_uv_x * static_cast<float>(width);
-    denoising.cameraJitterPrev[1] = -previous.jitter_uv_y * static_cast<float>(height);
+    rendering::denoising::SetCameras(&denoising, camera, consecutive ? runtime.previous_camera : camera, runtime.size);
   }
   for (size_t axis = 0u; axis < 2u; ++axis) {
     denoising.resourceSize[axis] = denoising.resourceSizePrev[axis] = denoising.rectSize[axis] = denoising.rectSizePrev[axis] = static_cast<uint16_t>(runtime.size[axis]);
@@ -650,7 +616,8 @@ inline void Execute(reshade::api::command_list* cmd_list, const Inputs& inputs) 
       context->ClearUnorderedAccessViewFloat(inputs.result->ready.uav.Get(), ready.data());
     };
     succeeded = bridge.ExecuteWork(context, {.id = owner.scene, .generation = owner.generation},
-                                   &runtime.commands, record_reflections, prepare_inputs, publish_output, false);
+                                   &runtime.commands, record_reflections, prepare_inputs, publish_output, false,
+                                   rendering::d3d12_timing::Stream::REFLECTIONS);
   } catch (...) {
     // After a partially recorded NRD sequence, its CPU-side pool state cannot
     // be trusted. Keep its allocations until the slot completes, and use the

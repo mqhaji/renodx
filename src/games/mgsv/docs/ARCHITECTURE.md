@@ -87,7 +87,7 @@ Explicit registrations precede generated entries and win duplicate keys. `on_inj
 
 ## D3D12 bridge
 
-DLSS, FSR, Analytical TAA and stochastic reflections use one D3D12 device and direct queue. Each consumer owns a bounded command pool and descriptors. Reflection history uses scene-owned camera reservations and the native motion producer. `rendering/nrd.hpp` records the pinned SDK on that backend without NRI or another interop layer. Method switches preserve the shared backend. The game and native post-processing remain on D3D11; reconstruction insertion, executed scene identity and output ownership are unchanged.
+DLSS, FSR, Analytical TAA, stochastic reflections and the diffuse light's NRD denoiser use one D3D12 device and direct queue. Each consumer owns a bounded command pool and descriptors. Reflection history uses scene-owned camera reservations and the native motion producer. `rendering/nrd.hpp` records the pinned SDK on that backend without NRI or another interop layer. Method switches preserve the shared backend. The game and native post-processing remain on D3D11; reconstruction insertion, executed scene identity and output ownership are unchanged.
 
 | File | Responsibility |
 |---|---|
@@ -95,6 +95,8 @@ DLSS, FSR, Analytical TAA and stochastic reflections use one D3D12 device and di
 | `rendering/d3d12_bridge.hpp` | Create the same-adapter device and queue, synchronize the APIs, and retire command slots |
 | `rendering/d3d12_compute.hpp` | Store per-slot descriptors and constants; create private textures, buffers, inputs shared from D3D11 and compute pipelines; record a pass with its views and constants |
 | `lighting/reflections/runtime.hpp` | Prepare shared native inputs, record the complete reflection chain, and publish paired shared results |
+| `lighting/indirect/runtime.hpp` | Write NRD's inputs for the diffuse trace result into shared images, record REBLUR_DIFFUSE, and pack its output for the application |
+| `rendering/nrd.hpp` | Load and check NRD.dll, set NRD's cameras, and record a REBLUR denoiser with its pools |
 | `reconstruction/d3d12.hpp` | Prepare shared inputs, record a method's evaluation and encoding, and retain resources |
 | `reconstruction/GBufferVelocity_*`, `GBufferMaskedVelocity_*`, `MotionBlurCameraVelocity_*`, `postprocess/motion_blur/MotionBlurTile_*`, `MotionBlurBakeVelocityDepth_*` | While temporal reconstruction is on, write object motion and the combined motion image in precise form in place of the game's 8-bit encoding, and read either form in the two motion blur passes that read the combined image (`rendering/motion.hlsli`) |
 | `reconstruction/input_capture.hpp` | Build and check the scene's inputs where its post-processing starts |

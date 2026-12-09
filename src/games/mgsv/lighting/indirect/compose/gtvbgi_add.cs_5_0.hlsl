@@ -4,10 +4,10 @@
 // GT-VBGI application, run at full render resolution just before the game's
 // first skin-scattering pass.
 //
-// Reads the lighting-resolution result averaged over frames (packed as in
-// indirect_diffuse.hlsli; the trace result when the temporal pass is
-// missing), depth, normals, and the game's half-resolution ambient diffuse with its
-// upsample weights and light probe sum. Each pixel resolves the filtered GI for its own normal. Updates the native diffuse light buffer
+// Reads the lighting-resolution result denoised by NRD (packed as in
+// indirect_diffuse.hlsli; the temporal average or the trace result when those
+// steps are missing), depth, normals, and the game's half-resolution ambient diffuse with its
+// upsample weights and light probe sum. Each pixel resolves the interpolated GI for its own normal. Updates the native diffuse light buffer
 // and the skin-scattering copy in place, in linear pre-exposed light. AO
 // darkens only the native ambient part, and its sky share by the sky's light
 // from the blocked directions; direct light is kept, and GI is added once.
@@ -47,52 +47,22 @@ RWTexture2D<float4> light_output : register(u0);
 RWTexture2D<float4> light_change : register(u1);
 RWTexture2D<float4> scattering_copy : register(u2);
 
-// GI is filtered over a tent of up to this many lighting pixels in each
-// direction; a radius of 1 is plain bilinear upsampling.
-#define GI_FILTER_MAX_RADIUS 3
 // The most the GI's change with facing may brighten it; measured against one
 // trace per pixel, 4 matched 2 in error and flickered less.
 #define GI_DIRECTION_MAX_GAIN 4.0
-// The lighting pixels one 8x8 group can read: 8 bases at divisor 1, plus the
-// filter's reach on both sides.
-#define GI_TILE_SIZE (8 + 2 * GI_FILTER_MAX_RADIUS - 1)
-// GI RGB, with the view depth of the pixel it was traced at in alpha; zero
-// alpha where the result or its depth is not usable.
-groupshared float4 gi_tile[GI_TILE_SIZE * GI_TILE_SIZE];
-// The GI's change with facing at the same lighting pixels.
-groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
 
-[numthreads(8, 8, 1)] void main(uint3 thread_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID,
-                                uint group_index : SV_GroupIndex) {
-  // 1. Load the lighting pixels the group's filters read, once per group. Every
-  // thread takes part before any returns.
-  // The trace placed lighting pixel q at full-resolution pixel
-  // floor((q + 0.5) * scale), which is q * scale + floor(scale / 2) for the
-  // divisors 1, 2, 4 and 8. The filters measure distances from that pixel.
+[numthreads(8, 8, 1)]
+void main(uint3 thread_id: SV_DispatchThreadID) {
+  // 1. Interpolate AO and GI from the four nearest lighting pixels. The trace
+  // placed lighting pixel q at full-resolution pixel floor((q + 0.5) * scale),
+  // which is q * scale + floor(scale / 2) for the divisors 1, 2, 4 and 8. Depth
+  // weights keep foreground light from spreading into the background. AO and
+  // GI are each normalized over their own valid taps.
+  const uint2 pixel = thread_id.xy;
+  if (pixel.x >= buffer_width || pixel.y >= buffer_height) return;
   const float scale = max(CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR, 1.0);
   uint gi_width, gi_height;
   lighting_buffer.GetDimensions(gi_width, gi_height);
-  const int2 tile_origin = (int2)floor((float2(group_id.xy * 8u) - floor(0.5 * scale)) / scale) - (GI_FILTER_MAX_RADIUS - 1);
-  for (uint index = group_index; index < GI_TILE_SIZE * GI_TILE_SIZE; index += 64u) {
-    const int2 q = clamp(tile_origin + int2(index % GI_TILE_SIZE, index / GI_TILE_SIZE), int2(0, 0), int2(gi_width, gi_height) - 1);
-    const int2 traced = clamp((int2)floor((float2(q) + 0.5) * scale), int2(0, 0), int2(buffer_width, buffer_height) - 1);
-    const float traced_depth = depth_buffer.Load(int3(traced, 0)).x;
-    const float traced_z = LinearZ(traced_depth);
-    const float4 tap = lighting_buffer.Load(int3(q, 0));
-    // Valid black stays usable; missing or invalid results and taps without
-    // valid geometry do not.
-    const bool usable = traced_depth > 0.0 && traced_z > 0.0 && traced_z < 1.0e6 && HasDiffuseGI(tap);
-    gi_tile[index] = usable ? float4(tap.rgb, traced_z) : 0.0;
-    direction_tile[index] = usable ? direction_buffer.Load(int3(q, 0)) : 0.0;
-  }
-  GroupMemoryBarrierWithGroupSync();
-
-  // 2. Reconstruct full-resolution AO from four low-resolution taps, and GI
-  // from the tent filter. Depth weights keep foreground light from spreading
-  // into the background. AO and GI are each normalized over their own valid
-  // taps.
-  const uint2 pixel = thread_id.xy;
-  if (pixel.x >= buffer_width || pixel.y >= buffer_height) return;
   const float2 position = (float2(pixel) - floor(0.5 * scale)) / scale;
   const int2 base = (int2)floor(position);
   const float2 fraction = frac(position);
@@ -112,6 +82,9 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
   const int diagnostic = (int)clamp(CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW, 0.0, 18.0);
   float3 diagnostic_sum = 0.0;
   float diagnostic_weight = 0.0;
+  float3 radiance = 0.0;
+  float4 direction = 0.0;
+  float weight_sum = 0.0;
   [unroll] for (int y = 0; y < 2; ++y) {
     [unroll] for (int x = 0; x < 2; ++x) {
       const int2 q = clamp(base + int2(x, y), int2(0, 0), int2(gi_width, gi_height) - 1);
@@ -130,38 +103,24 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
       visibility += (HasAmbientVisibility(tap) ? saturate(tap.a) : 1.0) * weight;
       if (HasAmbientVisibility(tap)) blocked_moment += occlusion_direction_buffer.Load(int3(q, 0)).xyz * weight;
       visibility_weight += weight;
+      // Valid black GI stays usable; missing or invalid results and taps
+      // without valid geometry do not.
+      const bool traced = qdepth > 0.0 && qz > 0.0 && qz < 1.0e6;
+      if (gi_receiver_valid && traced && HasDiffuseGI(tap)) {
+        radiance += tap.rgb * weight;
+        direction += direction_buffer.Load(int3(q, 0)) * weight;
+        weight_sum += weight;
+      }
       // Debug views keep their own weights so invalid GI still shows in the
       // validity view. They never feed the radiance result.
-      if (diagnostic >= 2 && diagnostic <= 6 && gi_receiver_valid && qdepth > 0.0 && qz > 0.0 && qz < 1.0e6) {
+      if (diagnostic >= 2 && diagnostic <= 6 && gi_receiver_valid && traced) {
         diagnostic_sum += diagnostic_buffer.Load(int3(q, 0)).rgb * weight;
         diagnostic_weight += weight;
       }
     }
   }
 
-  // The tent weighs each lighting pixel by its distance from this pixel's
-  // position; at radius 1 these are the bilinear weights above.
-  float3 radiance = 0.0;
-  float4 direction = 0.0;
-  float weight_sum = 0.0;
-  if (gi_receiver_valid) {
-    const int radius = (int)clamp(CUSTOM_MGSV_DIFFUSE_FILTER_RADIUS, 1.0, GI_FILTER_MAX_RADIUS);
-    const int2 tile_base = base - tile_origin;
-    [loop] for (int y = 1 - radius; y <= radius; ++y) {
-      const float tent_y = radius - abs(y - fraction.y);
-      [loop] for (int x = 1 - radius; x <= radius; ++x) {
-        const uint tile_index = (tile_base.y + y) * GI_TILE_SIZE + tile_base.x + x;
-        const float4 tap = gi_tile[tile_index];
-        if (!(tap.a > 0.0)) continue;
-        const float weight = (radius - abs(x - fraction.x)) * tent_y / (1.0 + 32.0 * abs(tap.a - z) * inv_z);
-        radiance += tap.rgb * weight;
-        direction += direction_tile[tile_index] * weight;
-        weight_sum += weight;
-      }
-    }
-  }
-
-  // 3. Rebuild the native ambient diffuse exactly as the game upsampled it, so
+  // 2. Rebuild the native ambient diffuse exactly as the game upsampled it, so
   // subtracting it from the light buffer leaves direct light unchanged. The
   // trace upsample above differs and cannot be reused for this.
   // The normal is mirrored toward the camera as in the trace.
@@ -243,7 +202,7 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
                     && all(abs(size - full_size) < 0.5);
     ambient = ambient_valid ? min(ambient, max(center_light.rgb, 0.0)) : 0.0;
   }
-  // 4. AO attenuates ambient alone. GI already integrates sampled visibility,
+  // 3. AO attenuates ambient alone. GI already integrates sampled visibility,
   // so multiplying it by AO again would double-count the same obstruction.
   // Receiving albedo is applied once later by native deferred composition.
   const float3 direct = center_light.rgb - ambient;
@@ -266,7 +225,7 @@ groupshared float4 direction_tile[GI_TILE_SIZE * GI_TILE_SIZE];
   if (diagnostic == 9) output = shaded_diffuse + bounce;
   if (diagnostic == 10) output = ambient_valid ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 1.0);
   if (diagnostic == 18) output = ambient_valid ? applied_visibility : float3(1.0, 0.0, 1.0);
-  // 5. Write the same RGB to both buffers the skin-scattering passes read. Each
+  // 4. Write the same RGB to both buffers the skin-scattering passes read. Each
   // keeps its own alpha: accumulation alpha in the light buffer, the skin
   // mask in the copy. Only skin pixels of the copy are written. Clamp to the
   // RGBA16F maximum so high strengths stay finite.
