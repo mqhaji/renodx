@@ -49,7 +49,7 @@ inline constexpr size_t MAX_PENDING_JOBS = 64u;
 inline constexpr size_t RESERVED_JOBS = 8u;
 // Reconstruction's Present installs the bridge for the temporal features. A
 // feature it does not know sets this to have the bridge installed as well;
-// contact shadows do.
+// Enhanced shadows, the fog and the clouds do.
 inline std::atomic<bool> install_requested = false;
 
 // Serializes scheduling and the execution of jobs with the work that changes

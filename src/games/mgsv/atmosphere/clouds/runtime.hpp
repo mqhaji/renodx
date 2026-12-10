@@ -318,7 +318,8 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
       reshade::log::message(reshade::log::level::info, "MgsvClouds: the clouds are blended in linear light and cast shadows in the main view.");
     }
   };
-  if (shadow_ready && !rendering::submission::Schedule(cmd_list, {.run = fill})) {
+  // Until the next Present installs the bridge, the shadows wait.
+  if (shadow_ready && rendering::submission::Device() != nullptr && !rendering::submission::Schedule(cmd_list, {.run = fill})) {
     static std::atomic_flag reported = {};
     if (!reported.test_and_set()) {
       reshade::log::message(reshade::log::level::warning, "MgsvClouds: could not insert the cloud shadow pass into a command list; that list does not refresh the cloud shadows.");

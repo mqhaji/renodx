@@ -567,6 +567,10 @@ inline void OnShadowedSpotDraw(reshade::api::command_list* cmd_list) {
 inline void Apply(reshade::api::command_list* cmd_list) {
   const auto owner = engine::views::GetScope().owner;
   if (!volumetric.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return;
+  // Cutting the list needs the submission bridge whatever else is on; the
+  // next Present installs it, and until then the game's fog stays.
+  rendering::submission::install_requested.store(true, std::memory_order_release);
+  if (rendering::submission::Device() == nullptr) return;
   // The game replays its lists for many frames; a replay runs the recorded
   // copies of the draws' constants again, so the job runs on each execution
   // with the view build it was recorded for.
