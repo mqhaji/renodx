@@ -248,15 +248,6 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .parse = [](float value) { return value * 0.01f; },
           },
           new renodx::utils::settings::Setting{
-              .key = "FxSunBrightnessBoostEnabled",
-              .binding = &shader_injection->sun_brightness_boost_enabled,
-              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-              .default_value = 1.f,
-              .label = "Boost Sun Brightness",
-              .section = "Effects",
-              .tooltip = "Boosts the brightness of the sun.",
-          },
-          new renodx::utils::settings::Setting{
               .key = "FxMotionBlurStrength",
               .binding = &shader_injection->motion_blur_strength,
               .default_value = 100.f,
@@ -380,7 +371,6 @@ inline void ApplyPresetOff(renodx::utils::settings::Settings* registry, ShaderIn
       {"ColorGradeSceneScaling", 0.f},
       {"FxBloomStrength", 100.f},
       {"FxBloomType", 0.f},
-      {"FxSunBrightnessBoostEnabled", 0.f},
       {"FxFilmGrainStrength", 0.f},
       {"FxMotionBlurStrength", 100.f},
       {"DirectLightingShadowsMode", 0.f},

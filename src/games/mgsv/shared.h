@@ -31,7 +31,6 @@ struct ShaderInjectData {
   // Effects.
   float bloom_type;  // 0 = Vanilla, 1 = Enhanced.
   float bloom_strength;
-  float sun_brightness_boost_enabled;
   float film_grain_random;
   float film_grain_strength;
   float motion_blur_strength;
@@ -110,7 +109,6 @@ cbuffer RenoDXSettings : register(b13) {
 
 #define CUSTOM_BLOOM_TYPE                   shader_injection.bloom_type
 #define CUSTOM_BLOOM_STRENGTH               shader_injection.bloom_strength
-#define CUSTOM_SUN_BRIGHTNESS_BOOST_ENABLED shader_injection.sun_brightness_boost_enabled
 #define CUSTOM_FILM_GRAIN_RANDOM            shader_injection.film_grain_random
 #define CUSTOM_FILM_GRAIN_STRENGTH          shader_injection.film_grain_strength
 #define CUSTOM_MOTION_BLUR_STRENGTH         shader_injection.motion_blur_strength

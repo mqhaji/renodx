@@ -26,7 +26,7 @@ namespace mgsv::bloom {
 
 inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* injection) {
   if (std::ranges::any_of(*registry, [](auto* setting) { return setting->key == "FxBloomType"; })) return;
-  const auto position = std::ranges::find_if(*registry, [](auto* setting) { return setting->key == "FxSunBrightnessBoostEnabled"; });
+  const auto position = std::ranges::find_if(*registry, [](auto* setting) { return setting->key == "FxMotionBlurStrength"; });
   registry->insert(
       position, {
                     new renodx::utils::settings::Setting{

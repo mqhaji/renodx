@@ -1,6 +1,6 @@
 // Port of a native sky draw shader. The mod replaces its TppTonemap curve with
 // ApplyTppTonemap, which skips the curve when RenoDX tone mapping is on, and
-// applies the Boost Sun Brightness setting to the sun and moon texture.
+// then lifts the game's cap on the sun and moon disc.
 #include "../../tonemap/tonemap.hlsli"
 #include "../../atmosphere/fog/fog_read.hlsli"
 
@@ -127,10 +127,6 @@ void main(
   r3.xy = r3.xy;
   r4.xyzw = inMoonTexture.Sample(inMoonSampler_s, v2.zw).xyzw;
 
-  if (CUSTOM_SUN_BRIGHTNESS_BOOST_ENABLED != 0.f) {
-    r4.w /= 10.f;
-  }
-
   r2.xyzw = r4.xyzw * r2.xyzw;
   r3.zw = cmp(float2(1,1) >= r3.xy);
   r3.zw = r3.zw ? float2(1,1) : float2(0,0);
@@ -147,7 +143,8 @@ void main(
   r3.x = r3.x * r3.y;
   r3.yzw = r2.xyz * r2.www;
   r3.yzw = max(float3(0,0,0), r3.yzw);
-  r2.xyz = min(float3(1,1,1), r3.yzw);
+  // Mod edit: the game caps the disc at diffuse white for its 8-bit target.
+  r2.xyz = RENODX_TONE_MAP_TYPE != 0.f ? r3.yzw : min(float3(1, 1, 1), r3.yzw);
   r2.w = r2.w;
   r2.xyzw = r2.xyzw * r3.xxxx;
   r2.xyzw = r2.xyzw;
