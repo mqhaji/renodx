@@ -43,6 +43,7 @@
 #include "../../utils/shader.hpp"
 #include "../../utils/state.hpp"
 #include "../../utils/swapchain.hpp"
+#include "atmosphere/clouds/runtime.hpp"
 #include "atmosphere/fog/volume.hpp"
 #include "engine/build.hpp"
 #include "engine/image.hpp"
@@ -415,6 +416,7 @@ void OnPresent(
     const reshade::api::rect* dirty_rects) {
   bool lighting_enabled = false;
   bool fog_volumetric = false;
+  bool clouds_enhanced = false;
   bool sun_continuous = false;
   bool terrain_shadows = false;
   mgsv::atmosphere::fog::Controls fog_controls;
@@ -429,6 +431,7 @@ void OnPresent(
                        && shader_injection.nrd_available >= 0.5f && shader_injection.d3d12_shaders_available >= 0.5f
                        && shader_injection.reconstruction_mode != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
+    clouds_enhanced = shader_injection.cloud_mode >= 0.5f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     terrain_shadows = shader_injection.shadows_mode >= 0.5f;
     fog_controls = {
@@ -471,6 +474,9 @@ void OnPresent(
       {
         const std::unique_lock fog_lock(mgsv::atmosphere::fog::state.mutex);
         mgsv::atmosphere::fog::state.controls = fog_controls;
+      }
+      if (mgsv::atmosphere::clouds::enhanced.exchange(clouds_enhanced, std::memory_order_acq_rel) && !clouds_enhanced) {
+        mgsv::atmosphere::clouds::Destroy(/*keep_shadow_map=*/true);
       }
       // Turning off what reads the terrain drops the mod's references to its
       // images and the game's terrain textures; recorded lists, and the views
@@ -521,6 +527,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::views::Shutdown();
   mgsv::lighting::reflections::Destroy();
   mgsv::atmosphere::fog::Destroy();
+  mgsv::atmosphere::clouds::Destroy();
   mgsv::shadows::terrain::Destroy();
   mgsv::rendering::terrain::Destroy();
   mgsv::inputs::OnDestroyDevice(device);
@@ -554,6 +561,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::reconstruction::settings::AppendSettings(&settings, &shader_injection, &reconstruction_settings);
       mgsv::lighting::AppendSettings(&settings, &shader_injection);
       mgsv::atmosphere::fog::AppendSettings(&settings, &shader_injection);
+      mgsv::atmosphere::clouds::AppendSettings(&settings, &shader_injection);
 
       // Before the menu is first drawn, list the features whose engine entries
       // or structure fields did not verify in the running executable.

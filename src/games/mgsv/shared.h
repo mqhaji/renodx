@@ -80,6 +80,7 @@ struct ShaderInjectData {
   float fog_local_lights;     // 0 to 1.
   float fog_terrain_shadows;  // 0 = Off, 1 = On.
   float fog_debug_view;       // 0 = Off, 1 = Shadows, 2 = Local Lights.
+  float cloud_mode;           // 0 = Vanilla, 1 = Enhanced.
 };
 
 #ifndef __cplusplus

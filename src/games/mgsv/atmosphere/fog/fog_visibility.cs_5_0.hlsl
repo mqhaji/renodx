@@ -19,6 +19,7 @@
 // thousand units) the density is varied by a drifting noise, around the
 // game's value as the mean; clear-weather haze stays even.
 
+#include "../clouds/cloud_shadow.hlsli"
 #include "./fog_volume.hlsli"
 
 // The shadowed sun or moon draw's object constants: the cloud shadow's
@@ -29,6 +30,8 @@ cbuffer SunDrawObject : register(b7) {
 
 Texture2D<float> shadow_map : register(t0);
 Texture2D<float4> cloud_shadow : register(t1);
+// The clouds' shadow (cloud_shadow.hlsli), when Clouds is Enhanced.
+Texture2D<float> cloud_shadow_map : register(t2);
 Texture2D<float4> world_shadow_mask : register(t5);
 Texture2D<float2> terrain_shadow : register(t6);
 Texture3D<float> noise : register(t11);
@@ -181,7 +184,8 @@ float SunVisibility(float3 view_position) {
     const float3 view_position = FogViewPosition(FogClip((cell + across) / cells), lerp(near_depth, far_depth, (float(tap) + offset.z) / float(TAPS)));
     float reached = 1.0;
     if (from_maps > 0.0) {
-      reached = lerp(1.0, SunVisibility(view_position), from_maps);
+      const float clouds = CloudShadow(cloud_shadow_map, linear_wrap, view_position, sun_scene.m_view, sun_light_params[0].xyz);
+      reached = lerp(1.0, SunVisibility(view_position) * clouds, from_maps);
     }
     if (from_terrain > 0.0) {
       // A point is lit at and above the shadow's top at its place on the

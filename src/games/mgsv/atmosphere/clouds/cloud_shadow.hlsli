@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+#ifndef SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_SHADOW_HLSLI_
+#define SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_SHADOW_HLSLI_
+
+// The shadow of the game's clouds on the world (runtime.hpp,
+// cloud_shadow.cs_5_0.hlsl). The map covers one repeat of the game's cloud
+// pattern on the level plane at the camera's height: a texel holds the share
+// of the sun's or moon's light that reaches the plane there through the
+// clouds. The pattern repeats, so the map needs no origin. The smallest mip
+// holds the map's mean.
+
+static const float CLOUD_SHADOW_TEXELS = 512.0;
+// The mip of one texel.
+static const int CLOUD_SHADOW_MEAN_MIP = 9;
+// Readers take the second mip: the pass samples the game's noise more
+// coarsely than its texels, and the average steadies the shadow as it drifts.
+static const float CLOUD_SHADOW_READ_MIP = 1.0;
+// The pattern repeats every 40 km over the cloud material's noise scale,
+// which is 9 in the game's data. The pass writes no shadow for another scale.
+static const float CLOUD_SHADOW_NOISE_SCALE = 9.0;
+static const float CLOUD_SHADOW_REPEAT = 40000.0 / CLOUD_SHADOW_NOISE_SCALE;
+
+// The light at a place as a share of the light the game's weather sets. The
+// artists' light color is the light under that weather's clouds, so the
+// clouds move it between their shadows and their gaps and keep its mean. 1
+// without a map. The place and the direction toward the light are in view
+// space; view_to_world is the scene constants' m_view.
+float CloudShadow(Texture2D<float> shadow_map, SamplerState linear_wrap, float3 view_position, float4x4 view_to_world, float3 view_toward_light) {
+  const float mean = shadow_map.Load(int3(0, 0, CLOUD_SHADOW_MEAN_MIP));
+  if (mean <= 0.0) return 1.0;
+  const float3 from_eye = mul(float4(view_position, 0.0), view_to_world).xyz;
+  const float3 toward_light = normalize(mul(float4(view_toward_light, 0.0), view_to_world).xyz);
+  // Where the light that reaches the place passed the camera's height.
+  const float2 passed = mul(float4(0.0, 0.0, 0.0, 1.0), view_to_world).xz + from_eye.xz - toward_light.xz * (from_eye.y / max(toward_light.y, 0.05));
+  return shadow_map.SampleLevel(linear_wrap, passed / CLOUD_SHADOW_REPEAT, CLOUD_SHADOW_READ_MIP) / mean;
+}
+
+#endif  // SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_SHADOW_HLSLI_

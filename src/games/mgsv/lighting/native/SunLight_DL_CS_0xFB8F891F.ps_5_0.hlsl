@@ -1,6 +1,7 @@
 // Port of a native shadowed sun light. The mod adds PCSS shadow-map filtering and
 // Bend Studio's contact shadows, and clears the environment and readiness outputs.
 #include "../shadows/screen_space_shadows.hlsli"
+#include "../../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../shadows/terrain_shadows.hlsli"
 
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:35 2026
@@ -51,6 +52,7 @@ Texture2D<float4> g_SpecularTexture : register(t1);
 Texture2D<float4> g_DepthTexture : register(t2);
 Texture2D<float4> g_ShadowTexture : register(t3);
 Texture2D<float4> g_CloudTexture : register(t4);
+Texture2D<float> cloud_shadow_map : register(t24);
 Texture3D<float4> g_lut2 : register(t8);
 Texture2D<float4> g_lut1 : register(t9);
 Texture2D<float4> g_MaterialTexture : register(t10);
@@ -403,6 +405,8 @@ void main(
   r0.y = max(0, r0.y);
   r0.y = min(1, r0.y);
   r0.x = r0.x * r0.y;
+  // The clouds' shadow (atmosphere/clouds/cloud_shadow.hlsli).
+  r0.x *= CloudShadow(cloud_shadow_map, g_samplerLinear_Wrap_s, r6.xyz, g_psScene.m_view, g_psLight.m_lightParams[0].xyz);
   r0.y = -g_psObject.m_localParam[2].x;
   r0.y = r6.z + r0.y;
   r0.y = g_psObject.m_localParam[2].y * r0.y;

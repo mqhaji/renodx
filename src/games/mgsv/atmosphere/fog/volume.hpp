@@ -31,6 +31,7 @@
 #include "../../rendering/submission.hpp"
 #include "../../rendering/terrain.hpp"
 #include "../../shared.h"
+#include "../clouds/runtime.hpp"
 
 // The engine's fog volume, which engine/render_targets.hpp creates with more
 // cells per slice than the engine asks for when Fog is Enhanced at startup.
@@ -617,8 +618,10 @@ inline void Apply(reshade::api::command_list* cmd_list) {
                || FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
                || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.estimate_output.ReleaseAndGetAddressOf()))
                || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.estimate_input.ReleaseAndGetAddressOf()));
-      // 16 bits, so a blend that keeps most of the old value still moves it.
-      created.Format = DXGI_FORMAT_R16_UNORM;
+      // Half floats: the clouds' shadow lifts the sun's visibility above 1 in
+      // their gaps (atmosphere/clouds). A blend that keeps 95% of the old
+      // value still moves it unless the change is under about 1%.
+      created.Format = DXGI_FORMAT_R16_FLOAT;
       for (size_t index = 0u; index < state.visibility_outputs.size() && !failed; ++index) {
         failed = FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
                  || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.visibility_outputs[index].ReleaseAndGetAddressOf()))
@@ -941,7 +944,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       run(state.terrain_shadow_shader.Get(), {state.terrain_heights_input.Get()}, {state.terrain_shadow_output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
     }
     run(state.visibility_shader.Get(),
-        {state.shadow_map.Get(), state.cloud_shadow.Get(), nullptr, nullptr, nullptr, state.world_shadow_mask.Get(), state.terrain_shadow_input.Get(), nullptr,
+        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, nullptr, state.world_shadow_mask.Get(), state.terrain_shadow_input.Get(), nullptr,
          nullptr, nullptr, nullptr, state.noise.Get()},
         {state.estimate_output.Get()}, description.Width, description.Height);
     if (lights != nullptr) {

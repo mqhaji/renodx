@@ -18,6 +18,7 @@
 
 #include "../../mods/shader.hpp"
 #include "../../utils/mutex.hpp"
+#include "atmosphere/clouds/runtime.hpp"
 #include "atmosphere/fog/volume.hpp"
 #include "lighting/environment_specular.hpp"
 #include "lighting/indirect/ambient_diffuse.hpp"
@@ -144,12 +145,14 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
     if (has_shadow_map) {
       mgsv::atmosphere::fog::OnShadowedSunDraw(cmd_list, has_world_shadow_mask);
     }
+    mgsv::atmosphere::clouds::OnSunDraw(cmd_list);
     begin_shadows(cmd_list, 0u, has_shadow_map);
     mgsv::lighting::temporal_inputs::CaptureScene(cmd_list);
     mgsv::lighting::environment_specular::BeginCapture(cmd_list, mgsv::lighting::UsesEnhancedIndirectLighting());
     return true;
   };
   const auto end_directional = [](reshade::api::command_list* cmd_list) {
+    mgsv::atmosphere::clouds::OnSunDrawn(cmd_list);
     mgsv::lighting::environment_specular::EndCapture(cmd_list);
     mgsv::shadows::screen_space::End(cmd_list);
   };
@@ -172,13 +175,14 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
     };
   };
   // Use the replacement only when the capture or the shadow pass accepted this
-  // draw's bindings; otherwise the original light shader runs.
+  // draw's bindings, or the draw got the cloud shadow map; otherwise the
+  // original light shader runs.
   const auto directional_shadow_shader = [begin_directional, end_directional, capture_active, shadow_active](
                                              uint32_t hash, std::span<const uint8_t> code, bool has_shadow_map, bool has_world_shadow_mask = false) {
     return renodx::mods::shader::CustomShader{
         .crc32 = hash,
         .code = code,
-        .on_replace = [capture_active, shadow_active](auto* cmd_list) { return capture_active(cmd_list) || shadow_active(cmd_list); },
+        .on_replace = [capture_active, shadow_active](auto* cmd_list) { return capture_active(cmd_list) || shadow_active(cmd_list) || mgsv::atmosphere::clouds::shadow_bound; },
         .on_draw = [begin_directional, has_shadow_map, has_world_shadow_mask](auto* cmd_list) { return begin_directional(cmd_list, has_shadow_map, has_world_shadow_mask); },
         .on_drawn = end_directional,
     };
@@ -189,6 +193,35 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       {
           0x4FBDBB39,
           {.crc32 = 0x4FBDBB39, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyDrawn},
+      },
+      // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: with Clouds on
+      // Enhanced the main view's draws blend the clouds in linear light, and
+      // the second's list fills their shadow map.
+      {
+          0x5333C257,
+          {
+              .crc32 = 0x5333C257,
+              .code = __0x5333C257,
+              .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
+              .on_inject = [](auto*) { return false; },
+              .on_draw = [](auto* cmd_list) {
+                mgsv::atmosphere::clouds::BindSceneCopy(cmd_list);
+                return true; },
+              .on_drawn = &mgsv::atmosphere::clouds::OnCloudDrawn,
+          },
+      },
+      {
+          0x22DC672A,
+          {
+              .crc32 = 0x22DC672A,
+              .code = __0x22DC672A,
+              .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
+              .on_inject = [](auto*) { return false; },
+              .on_draw = [](auto* cmd_list) {
+                mgsv::atmosphere::clouds::OnCloudDraw(cmd_list);
+                return true; },
+              .on_drawn = &mgsv::atmosphere::clouds::OnCloudDrawn,
+          },
       },
       // SSLighting2_SH_MultiBlend and its three shapes, the light probe volumes:
       // the ports also write the probes' direction for directional AO.

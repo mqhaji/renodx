@@ -37,6 +37,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `lighting/reflections/` | GGX screen/environment estimation, NRD history and native reflection-chain bypass |
 | `lighting/compose/` | Native deferred lighting/fog composition ports, including their early tone curves |
 | `atmosphere/fog/` | The enlarged fog volume's fill viewport, and with Fog set to Enhanced the passes that fill the main view's volume with the sun's shadows: from the cascade maps nearby and from the terrain's heights across the map, and with the view's local lights from the contact-shadow batch's light list |
+| `atmosphere/clouds/` | With Clouds set to Enhanced: the game's cloud march shared by the generative clouds' port (in `sky/native/`) and the shadow pass, the linear-light blend both cloud ports use, the pass that fills the cloud shadow map, and the hooks on the game's two cloud draws (scene copy for the blend) and on the sun draws (which read the shadow map) |
 | `effects/particles/` | Ports of the lit particle shaders the game draws without sun shadows; they take the fog volume's sun visibility |
 | `sky/native/`, `water/native/`, `effects/` | Existing sky/cloud, ocean, and wormhole/sand-wind ports, not new rendering models |
 | `copy/` | Native image-copy shader edits |

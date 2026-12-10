@@ -1,6 +1,7 @@
 // Port of the native sun light for the largest shadow cascade. The mod adds PCSS
 // shadow-map filtering and Bend Studio's contact shadows on direct light, writes
 // the environment specular term to an extra output, and clears reflection readiness.
+#include "../../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../shadows/screen_space_shadows.hlsli"
 
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:21 2026
@@ -51,6 +52,7 @@ Texture2D<float4> g_SpecularTexture : register(t1);
 Texture2D<float4> g_DepthTexture : register(t2);
 Texture2D<float4> g_ShadowTexture : register(t3);
 Texture2D<float4> g_CloudTexture : register(t4);
+Texture2D<float> cloud_shadow_map : register(t24);
 Texture3D<float4> g_lut2 : register(t8);
 Texture2D<float4> g_lut1 : register(t9);
 Texture2D<float4> g_MaterialTexture : register(t10);
@@ -404,6 +406,8 @@ void main(
   r0.y = max(0, r0.y);
   r0.y = min(1, r0.y);
   r0.x = r0.x * r0.y;
+  // The clouds' shadow (atmosphere/clouds/cloud_shadow.hlsli).
+  r0.x *= CloudShadow(cloud_shadow_map, g_samplerLinear_Wrap_s, r5.xyz, g_psScene.m_view, g_psLight.m_lightParams[0].xyz);
   r0.x = r0.x;
   r0.x = r0.x;
   r0.x = r0.x;

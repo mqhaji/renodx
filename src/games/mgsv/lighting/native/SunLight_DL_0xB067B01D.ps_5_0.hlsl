@@ -2,6 +2,7 @@
 // contact shadows and the terrain's shadow, and clears the environment and
 // readiness outputs.
 #include "../shadows/screen_space_shadows.hlsli"
+#include "../../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../shadows/terrain_shadows.hlsli"
 
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:31 2026
@@ -34,6 +35,7 @@ cbuffer cPSLight : register(b3) {
 
 SamplerState g_samplerPoint_Wrap_s : register(s8);
 SamplerState g_samplerPoint_Clamp_s : register(s9);
+SamplerState g_samplerLinear_Wrap_s : register(s10);
 SamplerState g_samplerLinear_Clamp_s : register(s11);
 Texture2D<float4> g_NormalTexture : register(t0);
 Texture2D<float4> g_SpecularTexture : register(t1);
@@ -41,6 +43,7 @@ Texture2D<float4> g_DepthTexture : register(t2);
 Texture3D<float4> g_lut2 : register(t8);
 Texture2D<float4> g_lut1 : register(t9);
 Texture2D<float4> g_MaterialTexture : register(t10);
+Texture2D<float> cloud_shadow_map : register(t24);
 
 // 3Dmigoto declarations
 #define cmp -
@@ -264,8 +267,10 @@ void main(
   // light past the cascades: diffuse in full, specular down to the light's
   // floor.
   const float terrain_visibility = TerrainSunVisibility(mul(float4(view_position, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
-  o0.rgb *= terrain_visibility;
-  o1.rgb *= max(g_psLight.m_lightParams[7].x, terrain_visibility);
+  // The clouds shade it as a shadow does (atmosphere/clouds/cloud_shadow.hlsli).
+  const float visibility = terrain_visibility * CloudShadow(cloud_shadow_map, g_samplerLinear_Wrap_s, view_position, g_psScene.m_view, g_psLight.m_lightParams[0].xyz);
+  o0.rgb *= visibility;
+  o1.rgb *= max(g_psLight.m_lightParams[7].x, visibility);
   // Contact shadows darken RGB only; native output alpha stays as written.
   ApplyBendShadow(v0.xy, 0u, g_DepthTexture, o0.rgb, o1.rgb);
   if (CUSTOM_TERRAIN_SHADOW_DEBUG) {
