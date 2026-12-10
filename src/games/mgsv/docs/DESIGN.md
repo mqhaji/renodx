@@ -156,7 +156,7 @@ The gather keeps what today's diffuse chain has: NRD's REBLUR diffuse denoiser o
 
 Today's chain stays: stochastic GGX rays traced on the screen and denoised by NRD, then the area's cube map and the sky where a ray leaves the screen. Reflections keep real rays at every roughness: in the captured scenes most receivers are medium gloss (half between 0.4 and 0.6, only 2.5% above 0.7), which low-resolution light from probes cannot represent. Planned, from step 4 of the earlier plan:
 
-- Variable ray density: one ray per pixel where the surface is sharp enough to need it, one per 2×2 pixels elsewhere, rotating over four frames. First with NRD's built-in reconstruction of skipped pixels; if that is noisier than today, the trace stores each hit and a reuse pass gives each pixel its neighbors' hits, weighted by its own BRDF over the neighbor's PDF.
+- Variable ray density: one ray per pixel where the surface is sharp enough to need it, one per 2×2 pixels elsewhere, rotating over four frames. It saves trace time only: one ray per two pixels everywhere (NRD's checkerboard mode, tried and not kept) left NRD's cost unchanged and saved a few percent of the frame. First with NRD's built-in reconstruction of skipped pixels; if that is noisier than today, the trace stores each hit and a reuse pass gives each pixel its neighbors' hits, weighted by its own BRDF over the neighbor's PDF.
 - The input pass drops outputs that duplicate each other, and the engine's targets are tried shareable so D3D12 reads them directly.
 
 Where the rays run is decided in section 3.1: in the main block, reading last frame's image, if the G-buffer marks receivers well enough and the delay is not visible; otherwise at the engine's reflection pass, as today.
