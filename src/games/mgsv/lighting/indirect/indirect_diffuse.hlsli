@@ -30,7 +30,8 @@ float4 PackIndirectDiffuse(float3 gi, bool gi_valid, float visibility, bool ao_v
 //
 // A third carries which way the blocked share of the hemisphere faces, in
 // view space: xyz is the blocked directions' cosine-weighted sum, each
-// direction weighted by its share and scaled by Ambient Occlusion Strength;
-// w is unused. Zero where nothing is traced.
+// direction weighted by its share, less what blocking every direction alike
+// would give (the blocked share of 2/3 of the normal), scaled by Ambient
+// Occlusion Strength; w is unused. Zero where nothing is traced.
 
 #endif  // SRC_GAMES_MGSV_GTVBGI_INDIRECT_DIFFUSE_HLSLI_

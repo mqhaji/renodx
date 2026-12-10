@@ -714,9 +714,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::register_event<reshade::addon_event::init_command_list>(mgsv::lighting::environment_specular::OnInitCommandList);
     reshade::register_event<reshade::addon_event::init_command_list>(mgsv::lighting::material_inputs::OnInitCommandList);
     reshade::register_event<reshade::addon_event::init_command_list>(mgsv::lighting::source_preparation::OnInitCommandList);
+    reshade::register_event<reshade::addon_event::init_command_list>(mgsv::lighting::ambient_diffuse::OnInitCommandList);
     reshade::register_event<reshade::addon_event::reset_command_list>(mgsv::lighting::environment_specular::OnResetCommandList);
     reshade::register_event<reshade::addon_event::reset_command_list>(mgsv::lighting::material_inputs::OnResetCommandList);
     reshade::register_event<reshade::addon_event::reset_command_list>(mgsv::lighting::source_preparation::OnResetCommandList);
+    reshade::register_event<reshade::addon_event::reset_command_list>(mgsv::lighting::ambient_diffuse::OnResetCommandList);
     reshade::register_event<reshade::addon_event::init_command_list>(mgsv::lighting::reflections::native_chain::OnInitCommandList);
     reshade::register_event<reshade::addon_event::init_command_list>(mgsv::lighting::reflections::OnInitCommandList);
     reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::reflections::native_chain::OnDestroyCommandList);
@@ -728,6 +730,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::environment_specular::OnDestroyCommandList);
     reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::material_inputs::OnDestroyCommandList);
     reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::source_preparation::OnDestroyCommandList);
+    reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::ambient_diffuse::OnDestroyCommandList);
     reshade::register_event<reshade::addon_event::clear_render_target_view>(mgsv::lighting::environment_specular::OnClearRenderTarget);
     reshade::register_event<reshade::addon_event::clear_render_target_view>(mgsv::lighting::material_inputs::OnClearRenderTarget);
     reshade::register_event<reshade::addon_event::clear_render_target_view>(mgsv::shadows::screen_space::OnClearRenderTarget);
@@ -758,9 +761,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::lighting::environment_specular::OnInitCommandList);
     reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::lighting::material_inputs::OnInitCommandList);
     reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::lighting::source_preparation::OnInitCommandList);
+    reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::lighting::ambient_diffuse::OnInitCommandList);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(mgsv::lighting::environment_specular::OnResetCommandList);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(mgsv::lighting::material_inputs::OnResetCommandList);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(mgsv::lighting::source_preparation::OnResetCommandList);
+    reshade::unregister_event<reshade::addon_event::reset_command_list>(mgsv::lighting::ambient_diffuse::OnResetCommandList);
     reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::lighting::reflections::native_chain::OnInitCommandList);
     reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::lighting::reflections::OnInitCommandList);
     reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::reflections::native_chain::OnDestroyCommandList);
@@ -772,6 +777,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::environment_specular::OnDestroyCommandList);
     reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::material_inputs::OnDestroyCommandList);
     reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::source_preparation::OnDestroyCommandList);
+    reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::lighting::ambient_diffuse::OnDestroyCommandList);
     reshade::unregister_event<reshade::addon_event::clear_render_target_view>(mgsv::lighting::environment_specular::OnClearRenderTarget);
     reshade::unregister_event<reshade::addon_event::clear_render_target_view>(mgsv::lighting::material_inputs::OnClearRenderTarget);
     reshade::unregister_event<reshade::addon_event::clear_render_target_view>(mgsv::shadows::screen_space::OnClearRenderTarget);

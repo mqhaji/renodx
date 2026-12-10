@@ -6,11 +6,13 @@
 //
 // Reads the lighting-resolution result denoised by NRD (packed as in
 // indirect_diffuse.hlsli; the temporal average or the trace result when those
-// steps are missing), depth, normals, and the game's half-resolution ambient diffuse with its
-// upsample weights and light probe sum. Each pixel resolves the interpolated GI for its own normal. Updates the native diffuse light buffer
-// and the skin-scattering copy in place, in linear pre-exposed light. AO
-// darkens only the native ambient part, and its sky share by the sky's light
-// from the blocked directions; direct light is kept, and GI is added once.
+// steps are missing), depth, normals, and the game's half-resolution ambient
+// diffuse with its upsample weights, light probe sum and the probes'
+// direction. Each pixel resolves the interpolated GI for its normal. Updates
+// the native diffuse light buffer and the skin-scattering copy in place, in
+// linear pre-exposed light. AO darkens only the native ambient part, its sky
+// share by the sky's light and its probe share by the probes' light from the
+// blocked directions; direct light is kept, and GI is added once.
 // Fog, tone curves, and display encoding happen in later game passes.
 // It also records, for the next frame's source pass (gtvbgi_source), how much
 // it changed each pixel's light, with the pixel's view depth; 0 depth where
@@ -28,6 +30,10 @@ Texture2D<float4> normal_buffer : register(t4);
 Texture2D<float4> occlusion_direction_buffer : register(t5);
 // The game's light probe sum; alpha is the sky's weight against the probes.
 Texture2D<float4> ambient_probe_sum : register(t6);
+// The linear part of the probe sum's luminance over the view-space normal,
+// weighted as the sum is (the light probe volume ports). Without probe
+// volumes it is not drawn; the sum is then zero and the direction unused.
+Texture2D<float4> ambient_probe_direction : register(t7);
 Texture2D<float4> ambient_diffuse : register(t10);
 Texture2D<float4> ambient_weights : register(t11);
 SamplerState ambient_point_wrap : register(s0);
@@ -77,7 +83,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   const float inv_z = 1.0 / z;
 
   float visibility = 0.0;
-  float3 blocked_moment = 0.0;
+  float3 blocked_lean = 0.0;
   float visibility_weight = 0.0;
   const int diagnostic = (int)clamp(CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW, 0.0, 18.0);
   float3 diagnostic_sum = 0.0;
@@ -101,7 +107,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
       const float weight = bilinear * depth_match;
       const float4 tap = lighting_buffer.Load(int3(q, 0));
       visibility += (HasAmbientVisibility(tap) ? saturate(tap.a) : 1.0) * weight;
-      if (HasAmbientVisibility(tap)) blocked_moment += occlusion_direction_buffer.Load(int3(q, 0)).xyz * weight;
+      if (HasAmbientVisibility(tap)) blocked_lean += occlusion_direction_buffer.Load(int3(q, 0)).xyz * weight;
       visibility_weight += weight;
       // Valid black GI stays usable; missing or invalid results and taps
       // without valid geometry do not.
@@ -124,9 +130,9 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // subtracting it from the light buffer leaves direct light unchanged. The
   // trace upsample above differs and cannot be reused for this.
   // The normal is mirrored toward the camera as in the trace.
-  float3 normal = DecodeNormal(normal_buffer.Load(int3(pixel, 0)).xyz);
+  const float3 stored_normal = DecodeNormal(normal_buffer.Load(int3(pixel, 0)).xyz);
   const float3 surface_view = normalize(-ViewPos(float2(pixel), z));
-  normal -= 2.0 * min(dot(normal, surface_view), 0.0) * surface_view;
+  const float3 normal = stored_normal - 2.0 * min(dot(stored_normal, surface_view), 0.0) * surface_view;
   const float inverse_weight = 1.0 / max(weight_sum, 1.0e-4);
   // The fit's luminance for this normal over the GI's gives its brightness,
   // between none and GI_DIRECTION_MAX_GAIN times the GI.
@@ -138,18 +144,23 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   bounce *= CUSTOM_MGSV_DIFFUSE_BOUNCE_STRENGTH;
   const float4 center_light = light_output.Load(pixel);
   const float ao = visibility_weight > 1.0e-4 ? visibility / visibility_weight : 1.0;
-  // The open share's first moment for this normal: all of the hemisphere's,
-  // 2/3 of the normal, less the blocked share's. The sky's irradiance has a
-  // constant, a linear and a quadratic part. The light from the open directions
-  // is exact for the first two; for the third, the irradiance's quadratic part
-  // is taken at the open directions' mean, so nothing blocked gives 1. Each
-  // channel's ambient keeps that light's share of the whole hemisphere's.
+  // The open share's first moment for this normal: ao of the hemisphere's,
+  // 2/3 of the normal, less how far the blocked share leans from blocking
+  // every direction alike, which the trace measured around the lighting
+  // pixel's normal.
+  // The sky's irradiance has a constant, a linear and a quadratic part. The
+  // light from the open directions is exact for the first two; for the third,
+  // the irradiance's quadratic part is taken at the open directions' mean, so
+  // nothing blocked gives 1. Each channel's ambient keeps that light's share
+  // of the whole hemisphere's.
   // Uniform light gives ao.
   float3 ambient_visibility = saturate(ao);
-  if (visibility_weight > 1.0e-4 && all(isfinite(normal))) {
+  const bool directional = visibility_weight > 1.0e-4 && all(isfinite(normal));
+  const float3 view_open_moment = (2.0 / 3.0) * saturate(ao) * normal - blocked_lean / max(visibility_weight, 1.0e-4);
+  if (directional) {
     const float3x3 view_to_sky = float3x3(-sky_view_to_world[0].xyz, -sky_view_to_world[2].xyz, sky_view_to_world[1].xyz);
     const float3 sky_normal = mul(view_to_sky, normal);
-    const float3 open_moment = mul(view_to_sky, (2.0 / 3.0) * normal - blocked_moment / visibility_weight);
+    const float3 open_moment = mul(view_to_sky, view_open_moment);
     const float open_length = length(open_moment);
     const float3 open_mean = open_length > 1.0e-4 ? open_moment / open_length : sky_normal;
     [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
@@ -162,6 +173,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   }
   float3 ambient = 0.0;
   float sky_weight = 0.0;
+  float probe_visibility = saturate(ao);
   bool ambient_valid = false;
   uint ambient_width, ambient_height;
   ambient_diffuse.GetDimensions(ambient_width, ambient_height);
@@ -191,7 +203,26 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
     const float4 d = ambient_diffuse.SampleLevel(ambient_point_wrap, upper, 0);
     ambient = a.rgb * weights.x + b.rgb * weights.y + c.rgb * weights.z + d.rgb * weights.w;
     // The same four texels: a, b, c and d are Gather's w, z, x and y.
-    sky_weight = dot(weights, saturate(ambient_probe_sum.GatherAlpha(ambient_point_wrap, (block + 2.0) * inverse_size).wzxy));
+    const float2 corner = (block + 2.0) * inverse_size;
+    sky_weight = dot(weights, saturate(ambient_probe_sum.GatherAlpha(ambient_point_wrap, corner).wzxy));
+    // The probes' luminance is taken as a constant plus a linear part over the
+    // normal, with the game's sum as the whole at the stored normal. The linear
+    // part is shortened until its light is negative from no direction (1.5
+    // times its length within the constant), so a blocked direction never adds
+    // light. The open directions keep ao of the constant and the linear part
+    // of their moment, as for the sky above.
+    const float probe_light = renodx::color::y::from::BT709(float3(dot(weights, ambient_probe_sum.GatherRed(ambient_point_wrap, corner).wzxy),
+                                                                   dot(weights, ambient_probe_sum.GatherGreen(ambient_point_wrap, corner).wzxy),
+                                                                   dot(weights, ambient_probe_sum.GatherBlue(ambient_point_wrap, corner).wzxy)));
+    float3 probe_direction = float3(dot(weights, ambient_probe_direction.GatherRed(ambient_point_wrap, corner).wzxy),
+                                    dot(weights, ambient_probe_direction.GatherGreen(ambient_point_wrap, corner).wzxy),
+                                    dot(weights, ambient_probe_direction.GatherBlue(ambient_point_wrap, corner).wzxy));
+    probe_direction *= saturate(probe_light / max(1.5 * length(probe_direction) + dot(probe_direction, stored_normal), 1.0e-8));
+    const float probe_constant = probe_light - dot(probe_direction, stored_normal);
+    const float probe_whole = probe_constant + dot(probe_direction, normal);
+    if (directional && probe_whole > 1.0e-8) {
+      probe_visibility = saturate((saturate(ao) * probe_constant + 1.5 * dot(probe_direction, view_open_moment)) / probe_whole);
+    }
     // Native ambient was rounded to FP16 before direct lighting was added, so
     // allow that rounding error when checking ambient <= total light. Reject
     // larger mismatches.
@@ -206,9 +237,9 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // so multiplying it by AO again would double-count the same obstruction.
   // Receiving albedo is applied once later by native deferred composition.
   const float3 direct = center_light.rgb - ambient;
-  // Only the sky's share of the ambient takes the sky's shape. The game's light
-  // probes carry their own sky visibility, so their share keeps AO alone.
-  const float3 applied_visibility = lerp(saturate(ao).xxx, ambient_visibility, saturate(sky_weight));
+  // The sky's share of the ambient takes the sky's shape and the rest the
+  // probes'.
+  const float3 applied_visibility = lerp(probe_visibility.xxx, ambient_visibility, saturate(sky_weight));
   const float3 shaded_diffuse = direct + ambient * applied_visibility;
   if (!gi_receiver_valid) {
     light_output[pixel] = float4(shaded_diffuse, center_light.a);

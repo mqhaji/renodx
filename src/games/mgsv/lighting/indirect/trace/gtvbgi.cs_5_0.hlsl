@@ -561,8 +561,11 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
   const float3 bounce = indirect / float(slices);
   const bool gi_valid = all(isfinite(bounce));
   lighting_output[ao_pixel] = PackIndirectDiffuse(clamp(bounce, 0.0, 65504.0), gi_valid, 1.0 - applied, true);
-  // Scaled with the blocked share by Ambient Occlusion Strength.
-  occlusion_direction_output[ao_pixel] = float4(occlusion > 0.0 ? blocked_moment / float(slices) * (applied / occlusion) : 0.0, 0.0);
+  // How far the blocked share's moment is from blocking every direction
+  // alike, which blocks that share of the hemisphere's 2/3 of the normal, so
+  // the application can use each full-resolution pixel's normal. Scaled with
+  // the blocked share by Ambient Occlusion Strength.
+  occlusion_direction_output[ao_pixel] = float4(occlusion > 0.0 ? (blocked_moment / float(slices) - occlusion * (2.0 / 3.0) * normal) * (applied / occlusion) : 0.0, 0.0);
   // A linear (L1) fit of the light over the gathered hemisphere, shifted to be
   // exact at this normal. For uniform light it is within about 2% of the
   // (1 + cos) / 2 falloff of a tilted plane.

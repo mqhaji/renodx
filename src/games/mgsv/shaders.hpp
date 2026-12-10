@@ -71,6 +71,25 @@ namespace mgsv::game {
       },                                                          \
   }
 
+#define MGSV_PROBE_VOLUME_SHADER(value)                                     \
+  {                                                                         \
+      (value),                                                              \
+      {                                                                     \
+          .crc32 = (value),                                                 \
+          .code = __##value,                                                \
+          .on_replace = [](reshade::api::command_list* cmd_list) {                            \
+            const auto* list = cmd_list->get_private_data<mgsv::lighting::ambient_diffuse::ProbeVolumeList>(); \
+            return list != nullptr && list->bound; },       \
+          .on_inject = [](auto*) { return false; },                         \
+          .on_draw = [](auto* cmd_list) {                                            \
+            if (mgsv::lighting::UsesEnhancedIndirectLighting()) {                    \
+              mgsv::lighting::ambient_diffuse::OnProbeVolumeDraw(cmd_list);          \
+            }                                                                        \
+            return true; },                                \
+          .on_drawn = &mgsv::lighting::ambient_diffuse::OnProbeVolumeDrawn, \
+      },                                                                    \
+  }
+
 // The ports that write motion in precise form, and the motion blur ports that
 // read it, replace the game's shaders while temporal reconstruction is on
 // (rendering/motion.hlsli).
@@ -171,6 +190,12 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           0x4FBDBB39,
           {.crc32 = 0x4FBDBB39, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyDrawn},
       },
+      // SSLighting2_SH_MultiBlend and its three shapes, the light probe volumes:
+      // the ports also write the probes' direction for directional AO.
+      MGSV_PROBE_VOLUME_SHADER(0x4C4D58DA),
+      MGSV_PROBE_VOLUME_SHADER(0x265CB788),  // Type1
+      MGSV_PROBE_VOLUME_SHADER(0x0C682C5B),  // Type2
+      MGSV_PROBE_VOLUME_SHADER(0x2C2DD73B),  // Type3
       // SH_SphereMap_ps: its sky tile carries the sky's light for directional AO.
       {
           0x0E691525,
@@ -476,5 +501,6 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
 
 #undef MGSV_DEFERRED_COMPOSITE_SHADER
 #undef MGSV_BLOOM_SHADER
+#undef MGSV_PROBE_VOLUME_SHADER
 
 }  // namespace mgsv::game

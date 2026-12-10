@@ -26,12 +26,17 @@
 // native diffuse target. Capture snapshots that upsampler's small inputs, so the
 // application shader can rebuild the ambient term and apply AO to it alone.
 // OnDiffuseCopied publishes the native diffuse copy that the chain starts from.
+// The light probe volume callbacks add the target that holds the probes'
+// direction.
 namespace mgsv::lighting::ambient_diffuse {
 
 inline constexpr GUID SKY_SOURCE_GUID = {.Data1 = 0xa1465c18, .Data2 = 0x1276, .Data3 = 0x4697, .Data4 = {0x8a, 0xd0, 0x9c, 0x21, 0x35, 0xf7, 0xd8, 0x43}};
 // The sky draw's light probe sum (t4), whose alpha is the sky's weight against
 // the probes, as an interface on the sky draw's output.
 inline constexpr GUID SKY_WEIGHT_GUID = {.Data1 = 0x5d0c7e21, .Data2 = 0x8b3f, .Data3 = 0x4c1a, .Data4 = {0x9e, 0x47, 0x2f, 0x61, 0xd8, 0x0b, 0xa3, 0x95}};
+// The light probe volumes' second target, as an interface on the probe sum they
+// draw into: how each pixel's probe light changes with direction.
+inline constexpr GUID PROBE_DIRECTION_GUID = {.Data1 = 0x3be7a4c9, .Data2 = 0x61d2, .Data3 = 0x4f08, .Data4 = {0xb3, 0x5a, 0x7c, 0x90, 0x1e, 0x46, 0xd2, 0x8f}};
 
 // Snapshot the small inputs to native ambient upsampling, not a new full-size
 // ambient image. The application shader reproduces that upsampling later.
@@ -48,6 +53,9 @@ struct Target {
   // The game's probe sum, read in place by the application: nothing writes it
   // between the sky draw and the skin scatter (all twelve reference captures).
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_weight_view;
+  // The probes' direction target (OnProbeVolumeDraw), also read in place.
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> probe_direction;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> probe_direction_view;
   UINT first_constant = 0u;
   UINT constant_count = 0u;
   UINT width = 0u;
@@ -96,6 +104,89 @@ inline void OnSkyDrawn(reshade::api::command_list* cmd_list) {
   } else {
     resource->SetPrivateData(SKY_WEIGHT_GUID, 0u, nullptr);
   }
+}
+
+// Set once a command list has started the direction target over. One job draws
+// all of a view's volumes (ExecuteDrawLight, docs/render-engine.html) and the
+// game clears its probe sum in another list, so the first volume draw of a list
+// clears the direction target; a replayed list then clears it too.
+struct __declspec(uuid("5C0F7A36-2E84-4D19-A6B1-93D07C4E5F28")) ProbeVolumeList {
+  bool started = false;
+  // The direction target is bound for the draw in progress, which the port
+  // then replaces.
+  bool bound = false;
+};
+
+inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
+  cmd_list->create_private_data<ProbeVolumeList>();
+}
+
+inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
+  if (auto* list = cmd_list->get_private_data<ProbeVolumeList>()) {
+    *list = {};
+  }
+}
+
+inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) {
+  cmd_list->destroy_private_data<ProbeVolumeList>();
+}
+
+// Draw callbacks of the light probe volume ports (SSLighting2_SH_MultiBlend).
+// The port's second output goes to a target of the probe sum's size, bound for
+// the draw only. The game's blend state covers both targets, so the direction
+// is blended as the light is.
+inline void OnProbeVolumeDraw(reshade::api::command_list* cmd_list) {
+  auto* list = cmd_list->get_private_data<ProbeVolumeList>();
+  if (list == nullptr) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> output;
+  Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
+  Microsoft::WRL::ComPtr<ID3D11Resource> probe_sum;
+  context->OMGetRenderTargets(1u, &output, &depth);
+  if (output == nullptr) return;
+  output->GetResource(&probe_sum);
+  Microsoft::WRL::ComPtr<IUnknown> tagged;
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> direction;
+  UINT bytes = sizeof(IUnknown*);
+  if (SUCCEEDED(probe_sum->GetPrivateData(PROBE_DIRECTION_GUID, &bytes, tagged.ReleaseAndGetAddressOf()))) {
+    tagged.As(&direction);
+  }
+  if (direction == nullptr) {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> created;
+    if (FAILED(probe_sum.As(&texture))) return;
+    D3D11_TEXTURE2D_DESC description = {};
+    texture->GetDesc(&description);
+    if (description.ArraySize != 1u || description.MipLevels != 1u || description.SampleDesc.Count != 1u) return;
+    description.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    description.Usage = D3D11_USAGE_DEFAULT;
+    description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    description.CPUAccessFlags = description.MiscFlags = 0u;
+    auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());  // NOLINT(performance-no-int-to-ptr)
+    if (FAILED(device->CreateTexture2D(&description, nullptr, &created))
+        || FAILED(device->CreateRenderTargetView(created.Get(), nullptr, &direction))) return;
+    probe_sum->SetPrivateDataInterface(PROBE_DIRECTION_GUID, direction.Get());
+  }
+  if (!list->started) {
+    // No direction, and the alpha the game's blend multiplies the first volume by.
+    const std::array<float, 4> start = {0.f, 0.f, 0.f, 1.f};
+    context->ClearRenderTargetView(direction.Get(), start.data());
+    list->started = true;
+  }
+  const std::array<ID3D11RenderTargetView*, 2> targets = {output.Get(), direction.Get()};
+  context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth.Get());
+  list->bound = true;
+}
+
+inline void OnProbeVolumeDrawn(reshade::api::command_list* cmd_list) {
+  auto* list = cmd_list->get_private_data<ProbeVolumeList>();
+  if (list == nullptr || !list->bound) return;
+  list->bound = false;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> output;
+  Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
+  context->OMGetRenderTargets(1u, &output, &depth);
+  context->OMSetRenderTargets(1u, output.GetAddressOf(), depth.Get());
 }
 
 // The sky's light as the game last drew it (every frame), for directional AO. Rows 0
@@ -191,6 +282,17 @@ inline void Capture(reshade::api::command_list* cmd_list) {
   if (FAILED(source->GetPrivateData(SKY_WEIGHT_GUID, &bytes, tagged_probe_sum.ReleaseAndGetAddressOf()))) tagged_probe_sum.Reset();
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_weight_view;
   if (tagged_probe_sum != nullptr) tagged_probe_sum.As(&sky_weight_view);
+  // The sky draw writes over the probe sum the volumes drew into, so the
+  // upsampler's input carries the direction target.
+  Microsoft::WRL::ComPtr<IUnknown> tagged_direction;
+  bytes = sizeof(IUnknown*);
+  if (FAILED(source->GetPrivateData(PROBE_DIRECTION_GUID, &bytes, tagged_direction.ReleaseAndGetAddressOf()))) {
+    tagged_direction.Reset();
+  }
+  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> probe_direction;
+  if (tagged_direction != nullptr) {
+    tagged_direction.As(&probe_direction);
+  }
   Microsoft::WRL::ComPtr<ID3D11Texture2D> source_texture;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> output_texture;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_texture;
@@ -280,7 +382,7 @@ inline void Capture(reshade::api::command_list* cmd_list) {
       || target->constant_bytes != constant_desc.ByteWidth || target->depth.Get() != depth.Get()
       || target->weight_format != weight_view.Format || target->source_format != source_desc.Format
       || target->sampler.Get() != sampler.Get() || target->first_constant != first || target->constant_count != count
-      || target->sky_weight_view.Get() != sky_weight_view.Get()) {
+      || target->sky_weight_view.Get() != sky_weight_view.Get() || target->probe_direction.Get() != probe_direction.Get()) {
     auto created = std::make_shared<Target>();
     created->generation = selected.generation;
     created->width = output_desc.Width;
@@ -312,6 +414,13 @@ inline void Capture(reshade::api::command_list* cmd_list) {
         || FAILED(device->CreateTexture2D(&weight_desc, nullptr, &created->weights))
         || FAILED(device->CreateShaderResourceView(created->weights.Get(), &weight_view, &created->weight_view))
         || FAILED(device->CreateBuffer(&constant_desc, nullptr, &created->constants))) return;
+    // Without a view the probes' share keeps AO alone.
+    if (probe_direction != nullptr) {
+      Microsoft::WRL::ComPtr<ID3D11Resource> direction;
+      probe_direction->GetResource(&direction);
+      device->CreateShaderResourceView(direction.Get(), nullptr, &created->probe_direction_view);
+    }
+    created->probe_direction = std::move(probe_direction);
     const std::array<float, 4> missing = {0.f, 0.f, 0.f, -1.f};
     context->ClearRenderTargetView(created->clear_view.Get(), missing.data());
     std::shared_ptr<Target> retired;

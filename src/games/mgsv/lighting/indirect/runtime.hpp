@@ -1277,7 +1277,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       frame.normal,
       result_view(il::Block::OCCLUSION_DIRECTION),
       ambient != nullptr && ambient->sky_weight_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->sky_weight_view.Get())} : fallback_input,
-      fallback_input,
+      ambient != nullptr && ambient->probe_direction_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->probe_direction_view.Get())} : fallback_input,
       fallback_input,
       fallback_input,
       ambient != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->view.Get())} : fallback_input,
