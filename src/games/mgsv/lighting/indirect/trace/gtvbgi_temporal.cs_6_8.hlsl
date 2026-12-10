@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: ../README.md#credits-and-license.
 
-// GT-VBGI temporal accumulation, run at the diffuse lighting resolution
-// between the trace and the application.
+// GT-VBGI temporal accumulation, run on D3D12 at the diffuse lighting
+// resolution between the trace and the application.
 //
 // The trace's noise changes with every camera sample. Each lighting pixel
 // averages this frame's result with the history found where its receiver was
@@ -32,12 +32,13 @@ Texture2D<float4> trace_direction : register(t2);
 Texture2D<float4> trace_occlusion_direction : register(t3);
 // The previous frame's output: averaged GI and ambient visibility, and the
 // receiver's view depth with the number of frames averaged (zero depth where
-// the trace had no usable result).
-Texture2D<float4> previous_history : register(t5);
-Texture2D<float4> previous_receiver : register(t6);
-Texture2D<float4> previous_direction : register(t7);
-Texture2D<float4> previous_occlusion_direction : register(t8);
-Texture2D<float4> object_velocity_buffer : register(t9);
+// the trace had no usable result). Read only when history_usable is set.
+Texture2D<float4> previous_history : register(t4);
+Texture2D<float4> previous_receiver : register(t5);
+Texture2D<float4> previous_direction : register(t6);
+Texture2D<float4> previous_occlusion_direction : register(t7);
+// At lighting resolution: the object motion at each lighting pixel's receiver.
+Texture2D<float4> receiver_motion : register(t8);
 RWTexture2D<float4> history_output : register(u0);
 RWTexture2D<float4> receiver_output : register(u1);
 RWTexture2D<float4> direction_output : register(u2);
@@ -79,8 +80,8 @@ RWTexture2D<float4> occlusion_direction_output : register(u3);
   float frames = 0.0;
   float accepted = 0.0;
   PreviousPoint previous;
-  if (FindPreviousPoint(pixel, depth, z, GetDepthSlope(depth_buffer, pixel, z, size, scale), size,
-                        object_velocity_buffer.Load(int3(pixel, 0)), previous)) {
+  if (history_usable != 0u && FindPreviousPoint(pixel, depth, z, GetDepthSlope(depth_buffer, pixel, z, size, scale), size,
+                        receiver_motion.Load(int3(lighting_pixel, 0)), previous)) {
     const float2 position = (previous.position - floor(0.5 * scale)) / scale;
     const int2 base = int2(floor(position));
     const float2 fraction = position - float2(base);

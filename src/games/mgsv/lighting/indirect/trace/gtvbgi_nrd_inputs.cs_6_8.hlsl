@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: ../README.md#credits-and-license.
 
-// NRD's inputs for the diffuse trace result, run at the diffuse lighting
-// resolution after the temporal pass. Each lighting pixel describes the
+// NRD's inputs for the diffuse trace result, run on D3D12 at the diffuse
+// lighting resolution after the temporal pass. Each lighting pixel describes the
 // receiver the trace placed there (the application pass describes the
 // placement). Pixels the temporal pass leaves out get a view depth beyond
 // NRD's denoising range, so NRD skips them and the output pass keeps the
@@ -19,9 +19,10 @@
 #include "../../../third_party/nrd/NRD.hlsli"
 
 Texture2D<float4> depth_buffer : register(t0);
-Texture2D<float4> normal_buffer : register(t1);
+// At lighting resolution: each lighting pixel's receiver.
+Texture2D<float4> receiver_normal : register(t1);
 Texture2D<float4> trace_result : register(t2);
-Texture2D<float4> object_velocity_buffer : register(t3);
+Texture2D<float4> receiver_motion : register(t3);
 RWTexture2D<float2> motion_output : register(u0);
 RWTexture2D<float4> normal_roughness_output : register(u1);
 RWTexture2D<float> view_depth_output : register(u2);
@@ -50,7 +51,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   const bool usable = depth > 0.0 && z > 0.0 && z < 1.0e6 && HasDiffuseGI(current) && HasAmbientVisibility(current);
 
   // Normals facing away from the camera are flipped, as for reflections.
-  const float3 normal = DecodeNormal(normal_buffer.Load(int3(pixel, 0)).xyz);
+  const float3 normal = DecodeNormal(receiver_normal.Load(int3(lighting_pixel, 0)).xyz);
   const float orientation = dot(normal, ViewPos(float2(pixel), z)) > 0.0 ? -1.0 : 1.0;
   float3 world_normal = normalize(mul(view_to_world, float4(normal, 0.0))) * orientation;
   if (!usable || any(!isfinite(world_normal))) world_normal = float3(0.0, 0.0, 1.0);
@@ -63,7 +64,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // without its projection jitter.
   float2 velocity = 0.0;
   if ((denoiser_flags & 1u) != 0u) {
-    const float4 object_motion = object_velocity_buffer.Load(int3(pixel, 0));
+    const float4 object_motion = receiver_motion.Load(int3(lighting_pixel, 0));
     if (object_motion.r > 0.5) {
       velocity = MotionPixels(object_motion) / float2(size) - current_jitter_uv * velocity_projection_jitter_scale;
     } else if (!GetCameraVelocity((float2(pixel) + 0.5) / float2(size), depth, current_jitter_uv, current_to_previous_clip, velocity)) {

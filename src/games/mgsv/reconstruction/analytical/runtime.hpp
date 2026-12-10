@@ -17,7 +17,7 @@
 
 namespace mgsv::reconstruction::analytical {
 
-// Matches TaaResolveConstants (b1) in mgsv_taa.cs_6_0.hlsl.
+// Matches TaaResolveConstants (b1) in mgsv_taa.cs_6_8.hlsl.
 struct alignas(16) ResolveConstants {
   float diagnostic_view = state::DEFAULT_DIAGNOSTIC_VIEW;
   float velocity_visualization_range = state::DEFAULT_VELOCITY_VISUALIZATION_RANGE;

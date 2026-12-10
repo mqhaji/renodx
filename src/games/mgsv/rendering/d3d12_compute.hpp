@@ -246,7 +246,8 @@ struct ImageView {
 // Records one pass: width x height threads in groups of 8 x 8 (one group for
 // a 1 x 1 pass). Every image begins and ends in COMMON. The views name exact
 // mip subresources, so a reduction can read one level while writing the next.
-// constants bind as b0 onward.
+// constants bind as b0 onward; a zero address leaves its register unbound,
+// for a shader that does not read it.
 inline void DispatchPass(ID3D12Device* device, ID3D12GraphicsCommandList* commands, Frame* frame, const Pipeline& pipeline,
                          std::span<const D3D12_GPU_VIRTUAL_ADDRESS> constants, std::span<const ImageView> inputs,
                          std::span<const ImageView> outputs, UINT width, UINT height) {
@@ -270,7 +271,9 @@ inline void DispatchPass(ID3D12Device* device, ID3D12GraphicsCommandList* comman
   }
   pipeline.Bind(commands, *frame, first);
   for (UINT index = 0u; index < constants.size(); ++index) {
-    commands->SetComputeRootConstantBufferView(index + 1u, constants[index]);
+    if (constants[index] != 0u) {
+      commands->SetComputeRootConstantBufferView(index + 1u, constants[index]);
+    }
   }
   commands->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
   for (const auto& output : outputs) {

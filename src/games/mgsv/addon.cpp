@@ -22,6 +22,7 @@
 
 #include <windows.h>
 
+#include <d3d11.h>
 #include <dxgi.h>
 
 #include <deps/imgui/imgui.h>
@@ -76,6 +77,7 @@
 #include "reconstruction/runtime.hpp"
 #include "reconstruction/settings.hpp"
 #include "reconstruction/state.hpp"
+#include "rendering/d3d12_bridge.hpp"
 #include "rendering/inputs.hpp"
 #include "rendering/nrd.hpp"
 #include "rendering/probe_controls.hpp"
@@ -373,9 +375,14 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   // Checked before the first frame, so the menu, the host and the shaders agree
   // from the start. Loading a library is not allowed during DllMain.
   const bool nrd_available = mgsv::rendering::denoising::LibraryAvailable();
+  if (auto* device = swapchain->get_device(); device->get_api() == reshade::api::device_api::d3d11) {
+    mgsv::rendering::d3d12_bridge::CheckShaderSupport(reinterpret_cast<ID3D11Device*>(device->get_native()));  // NOLINT(performance-no-int-to-ptr)
+  }
   {
     const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
     shader_injection.nrd_available = (nrd_available ? 1.f : 0.f);
+    shader_injection.d3d12_shaders_available =
+        (mgsv::rendering::d3d12_bridge::shader_support.load() == mgsv::rendering::d3d12_bridge::ShaderSupport::SUPPORTED ? 1.f : 0.f);
   }
   mgsv::inputs::OnInitSwapchain(swapchain, resize);
   mgsv::output::OnInitSwapchain(&output_state, swapchain);
@@ -415,11 +422,12 @@ void OnPresent(
   uint32_t shadow_noise_frame = 0u;
   {
     const std::shared_lock settings_lock(renodx::utils::mutex::global_mutex);
-    // Enhanced indirect lighting needs the RenoDX tone mapper, NRD and an active temporal
-    // reconstruction, and its controls say so. This is the host side of
+    // Enhanced indirect lighting needs the RenoDX tone mapper, NRD, Shader Model 6.8 and an
+    // active temporal reconstruction, and its controls say so. This is the host side of
     // CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING in shared.h.
     lighting_enabled = shader_injection.indirect_lighting_mode >= 0.5f && shader_injection.tone_map_type != 0.f
-                       && shader_injection.nrd_available >= 0.5f && shader_injection.reconstruction_mode != 0.f;
+                       && shader_injection.nrd_available >= 0.5f && shader_injection.d3d12_shaders_available >= 0.5f
+                       && shader_injection.reconstruction_mode != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     terrain_shadows = shader_injection.shadows_mode >= 0.5f;

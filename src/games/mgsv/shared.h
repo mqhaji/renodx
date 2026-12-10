@@ -66,7 +66,8 @@ struct ShaderInjectData {
   float diffuse_multiple_bounces;  // Read by the host only: the trace's source includes the previous frame's indirect light.
   float indirect_lighting_debug_view;
   // Set by the host when the swapchain is created, not by the menu.
-  float nrd_available;  // 1 when NRD.dll loads; Enhanced indirect lighting needs it.
+  float nrd_available;            // 1 when NRD.dll loads; Enhanced indirect lighting needs it.
+  float d3d12_shaders_available;  // 1 when D3D12 runs Shader Model 6.8; Enhanced indirect lighting needs it too.
   // Set by the host for each diffuse dispatch, not by the menu.
   float diffuse_resolution_divisor;  // Full-resolution pixels per trace pixel along each axis: 1, 2, 4, or 8.
   float diffuse_noise_frame;         // Selects the IS-FAST layer; does not say whether history is valid.
@@ -127,9 +128,9 @@ cbuffer RenoDXSettings : register(b13) {
 
 // The vanilla tone curve runs inside deferred composition, before the late reflection pass could
 // swap in linear light, so Enhanced needs the RenoDX tone mapper. NRD denoises the diffuse light and
-// the reflections and needs reconstruction's camera records. OnPresent in addon.cpp applies the
-// same rule on the host side.
-#define CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING   (shader_injection.indirect_lighting_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0 && shader_injection.nrd_available >= 0.5 && CUSTOM_RECONSTRUCTION_MODE != 0.0)
+// the reflections and needs reconstruction's camera records, and the reflections run the mod's
+// Shader Model 6.8 shaders. OnPresent in addon.cpp applies the same rule on the host side.
+#define CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING   (shader_injection.indirect_lighting_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0 && shader_injection.nrd_available >= 0.5 && shader_injection.d3d12_shaders_available >= 0.5 && CUSTOM_RECONSTRUCTION_MODE != 0.0)
 #define CUSTOM_MGSV_AMBIENT_OCCLUSION_STRENGTH   shader_injection.ambient_occlusion_strength
 #define CUSTOM_MGSV_DIFFUSE_BOUNCE_STRENGTH      shader_injection.diffuse_bounce_strength
 #define CUSTOM_MGSV_REFLECTION_STRENGTH          shader_injection.reflection_strength

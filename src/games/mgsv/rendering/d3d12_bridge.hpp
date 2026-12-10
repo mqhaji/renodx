@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -19,6 +21,8 @@
 #include <d3d12.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+
+#include <include/reshade.hpp>
 
 #include "../../../utils/directx.hpp"
 #include "../../../utils/gpu_fence.hpp"
@@ -49,6 +53,68 @@ inline Microsoft::WRL::ComPtr<IUnknown> GetDeviceIdentity(ID3D11Device* device) 
   Microsoft::WRL::ComPtr<IUnknown> identity;
   Check(associated_device->QueryInterface(IID_PPV_ARGS(&identity)), "Query D3D11 device identity");
   return identity;
+}
+
+// The game's adapter, so the D3D12 device and shared images use its GPU.
+inline Microsoft::WRL::ComPtr<IDXGIAdapter> GameAdapter(ID3D11Device* device) {
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+  Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+  Check(device->QueryInterface(IID_PPV_ARGS(&dxgi_device)), "D3D11 adapter query");
+  Check(dxgi_device->GetAdapter(&adapter), "D3D11 adapter lookup");
+  return adapter;
+}
+
+// Whether the GPU and Windows run the mod's own D3D12 shaders: Shader Model
+// 6.8, and resource binding tier 3 for the bindless descriptor heaps the main
+// block will use. The mod uses the D3D12 runtime built into Windows, so that
+// runtime decides with the driver. Unknown until the first swapchain.
+enum class ShaderSupport : uint8_t {
+  UNKNOWN,
+  SUPPORTED,
+  UNSUPPORTED,
+};
+inline std::atomic<ShaderSupport> shader_support = ShaderSupport::UNKNOWN;
+
+inline void CheckShaderSupport(ID3D11Device* device) {
+  if (shader_support.load(std::memory_order_acquire) != ShaderSupport::UNKNOWN) return;
+  bool supported = false;
+  try {
+    if (!renodx::utils::directx::Initialize()) throw std::runtime_error("DirectX entry points unavailable");
+    Microsoft::WRL::ComPtr<ID3D12Device> d3d12;
+    Check(renodx::utils::directx::pD3D12CreateDevice(GameAdapter(device).Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d3d12)),
+          "Create D3D12 device for the shader check");
+    // A runtime rejects a model newer than it knows, so ask from the newest down.
+    auto highest = D3D_SHADER_MODEL_NONE;
+    for (const auto requested : {D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6, D3D_SHADER_MODEL_6_5}) {
+      D3D12_FEATURE_DATA_SHADER_MODEL model = {.HighestShaderModel = requested};
+      if (SUCCEEDED(d3d12->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model)))) {
+        highest = model.HighestShaderModel;
+        break;
+      }
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
+    Check(d3d12->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)), "Query D3D12 options");
+    supported = highest >= D3D_SHADER_MODEL_6_8 && options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+    // Logged only. Wave sizes and the formats D3D11 can share with D3D12
+    // differ between platforms (the Steam Deck shares only tier 0 formats).
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS4 sharing = {};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS14 texture_operations = {};
+    static_cast<void>(d3d12->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &waves, sizeof(waves)));
+    static_cast<void>(d3d12->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &sharing, sizeof(sharing)));
+    static_cast<void>(d3d12->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS14, &texture_operations, sizeof(texture_operations)));
+    reshade::log::message(supported ? reshade::log::level::info : reshade::log::level::warning,
+                          ("D3D12 shader support: shader model " + std::to_string(highest >> 4) + "." + std::to_string(highest & 0xF)
+                           + ", resource binding tier " + std::to_string(options.ResourceBindingTier)
+                           + ", wave lanes " + std::to_string(waves.WaveLaneCountMin) + "-" + std::to_string(waves.WaveLaneCountMax)
+                           + ", shared resource tier " + std::to_string(sharing.SharedResourceCompatibilityTier)
+                           + ", advanced texture operations " + std::to_string(texture_operations.AdvancedTextureOpsSupported)
+                           + (supported ? "" : "; Global Illumination and Analytical TAA need shader model 6.8 and resource binding tier 3"))
+                              .c_str());
+  } catch (const std::exception& error) {
+    reshade::log::message(reshade::log::level::warning, (std::string("D3D12 shader check failed: ") + error.what()).c_str());
+  }
+  shader_support.store(supported ? ShaderSupport::SUPPORTED : ShaderSupport::UNSUPPORTED, std::memory_order_release);
 }
 
 struct Scene {
@@ -197,13 +263,8 @@ class Bridge {
     Check(device->QueryInterface(IID_PPV_ARGS(&device11)), "D3D11 shared-fence support");
     device_identity = GetDeviceIdentity(device);
     device->GetImmediateContext(&context11);
-    Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
-    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-    Check(device->QueryInterface(IID_PPV_ARGS(&dxgi_device)), "D3D11 adapter query");
-    Check(dxgi_device->GetAdapter(&adapter), "D3D11 adapter lookup");
     if (!renodx::utils::directx::Initialize()) throw std::runtime_error("DirectX entry points unavailable");
-    // Use the game's adapter so shared images stay on the same GPU.
-    Check(renodx::utils::directx::pD3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12_owner)), "Create D3D12 bridge device");
+    Check(renodx::utils::directx::pD3D12CreateDevice(GameAdapter(device).Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12_owner)), "Create D3D12 bridge device");
     device12 = device12_owner;
     // The mod's D3D12 passes manage their own scheduling, state and diagnostics,
     // so create their objects below ReShade, where add-on callbacks do not see

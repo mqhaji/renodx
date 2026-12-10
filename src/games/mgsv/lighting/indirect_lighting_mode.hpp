@@ -10,8 +10,8 @@
 namespace mgsv::lighting {
 
 // Present stores here whether Enhanced indirect lighting is in effect: the mode
-// is Enhanced, the RenoDX tone mapper is selected, NRD.dll loaded and temporal
-// reconstruction is on. Every pass recorded for
+// is Enhanced, the RenoDX tone mapper is selected, NRD.dll loaded, D3D12 runs
+// Shader Model 6.8 and temporal reconstruction is on. Every pass recorded for
 // one frame reads the same answer without taking the settings lock on a worker
 // thread.
 inline std::atomic<bool> indirect_lighting_enhanced = false;

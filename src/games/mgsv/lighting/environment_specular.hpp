@@ -61,6 +61,8 @@ struct Target {
   std::shared_mutex material_mutex;
   uint64_t generation = 0u;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+  // The texture's export for D3D12, where the reflection rays read it.
+  std::shared_ptr<rendering::SharedTexture> shared;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> material;
@@ -246,10 +248,11 @@ inline void BeginCapture(reshade::api::command_list* cmd_list, bool lighting_ena
     description.Usage = D3D11_USAGE_DEFAULT;
     description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     description.CPUAccessFlags = 0u;
-    description.MiscFlags = 0u;
+    description.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
     if (FAILED(device->CreateTexture2D(&description, nullptr, &created->texture))
         || FAILED(device->CreateRenderTargetView(created->texture.Get(), nullptr, &created->rtv))
-        || FAILED(device->CreateShaderResourceView(created->texture.Get(), nullptr, &created->srv))) {
+        || FAILED(device->CreateShaderResourceView(created->texture.Get(), nullptr, &created->srv))
+        || (created->shared = rendering::ExportTexture(created->texture.Get())) == nullptr) {
       static std::atomic_flag reported = {};
       if (!reported.test_and_set(std::memory_order_relaxed)) {
         reshade::log::message(reshade::log::level::warning, "MgsvLighting: environment specular capture allocation failed; keeping native lighting");

@@ -54,7 +54,6 @@ namespace mgsv::game {
           .on_draw = [](auto* cmd_list) {                                                                     \
             mgsv::inputs::CaptureCompositeInputs(cmd_list);                                                    \
             mgsv::lighting::environment_specular::BeginComposite(cmd_list);                                    \
-            mgsv::lighting::reflections::Capture(cmd_list);                                                    \
             return true; },                               \
           .on_drawn = &mgsv::lighting::environment_specular::EndComposite, \
       },                                                                   \

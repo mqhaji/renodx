@@ -19,7 +19,7 @@ namespace mgsv::lighting::reflections::probe {
 // copies these borrowed bytes before the request callback returns, so no owning
 // containers, COM objects, or allocations cross the DLL boundary.
 inline constexpr size_t PASS_COUNT = 5u;
-inline constexpr uint32_t CONSTANT_BYTES = 112u;
+inline constexpr uint32_t CONSTANT_BYTES = 96u;
 struct Bytecode {
   const uint8_t* data = nullptr;
   size_t size = 0u;
@@ -90,9 +90,9 @@ struct Status {
 // calling them, so unloading the game addon cannot leave the probe running code
 // from its DLL. The game addon never calls back into this interface while
 // holding its own lock. The UUID identifies this layout, including the NRD
-// guide layout, the 128-byte constants, and live denoiser configuration; change
+// guide layout, the reflection constants, and live denoiser configuration; change
 // it when the layout changes so an older probe cannot attach.
-struct __declspec(uuid("B4ED6C86-0731-40AE-8DC9-6A3E70EA1B02")) Interface {
+struct __declspec(uuid("B6D69AAE-E4CA-45E7-BF23-403B21D1AD60")) Interface {
   std::shared_mutex mutex;
   bool (*request)(const Request*, Status*) = nullptr;
   void (*read)(Status*) = nullptr;

@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <span>
 #include <sstream>
@@ -41,6 +43,7 @@
 #include "../../shared.h"
 #include "../environment_specular.hpp"
 #include "../indirect_lighting_mode.hpp"
+#include "../reflections/runtime.hpp"
 #include "ambient_diffuse.hpp"
 #include "source_preparation.hpp"
 
@@ -78,6 +81,11 @@ struct LightFrame {
   reshade::api::resource_view specular = {0};
   reshade::api::resource_view scattering_copy = {0};
   reshade::api::resource_view prepared_source = {0};
+  // The copy of the scatter's geometry constants bound at b0 and its range;
+  // null when the chain could not copy them.
+  ID3D11Buffer* geometry = nullptr;
+  UINT geometry_first = 0u;
+  UINT geometry_count = 0u;
   uint32_t width = 0;
   uint32_t height = 0;
 };
@@ -91,7 +99,8 @@ struct LightPass {
 // Every lighting stage binds this complete range so an unused slot cannot
 // retain an SRV from a preceding pass. Individual shaders assign their roles.
 inline constexpr uint32_t LIGHT_INPUT_COUNT = 14u;
-inline constexpr uint32_t LIGHT_OUTPUT_COUNT = 4u;
+// Direct3D 11 gives a compute shader eight output slots; the hand-off uses all.
+inline constexpr uint32_t LIGHT_OUTPUT_COUNT = 8u;
 
 struct LightTarget {
   reshade::api::resource resource = {0};
@@ -144,8 +153,8 @@ inline void ResetNativeLightViews(reshade::api::device* device) {
   // destruction callbacks cannot reenter a locked cache.
 }
 
-// PCSS soft shadows and GT-VBGI share this IS-FAST noise texture and its frame
-// phase. Return an owned reference, so destroying the device's lighting
+// PCSS soft shadows read this IS-FAST noise texture. GT-VBGI reads its own
+// copy (Block::noise) and shares the frame phase. Return an owned reference, so destroying the device's lighting
 // resources cannot invalidate a handle a caller still holds.
 inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> GetNoiseView(reshade::api::device* device) {
   if (inputs::ReadSelection(device).device == nullptr) return {};
@@ -186,7 +195,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> GetNoiseView(reshade::ap
       }
       static std::atomic_flag failed = {};
       noise_creation_failed = true;
-      LogLightOnce(&failed, reshade::log::level::warning, "IS-FAST noise unavailable until device recreation; PCSS uses a fixed disk and GT-VBGI is skipped");
+      LogLightOnce(&failed, reshade::log::level::warning, "IS-FAST noise unavailable until device recreation; PCSS uses a fixed disk");
     }
   }
   if (noise_view.handle == 0) return {};
@@ -256,7 +265,7 @@ inline bool EnsureLightPassLayout(reshade::api::device* device) {
   params[0].push_descriptors.dx_register_index = 0u;
   params[0].push_descriptors.dx_register_space = 0u;
   params[1].type = reshade::api::pipeline_layout_param_type::push_descriptors;
-  params[1].push_descriptors.count = LIGHT_OUTPUT_COUNT;  // u0-u3
+  params[1].push_descriptors.count = LIGHT_OUTPUT_COUNT;  // u0-u7
   params[1].push_descriptors.type = reshade::api::descriptor_type::texture_unordered_access_view;
   params[1].push_descriptors.dx_register_index = 0u;
   params[1].push_descriptors.dx_register_space = 0u;
@@ -489,45 +498,32 @@ using lighting::LightTarget;
 using lighting::LogLight;
 using lighting::LogLightOnce;
 
-inline LightPass gather_pass;
 inline LightPass add_pass;
-// RGB is diffuse GI; alpha is ambient visibility. Each keeps its own validity.
-inline LightTarget indirect_diffuse_target;
-// How the GI's luminance changes with the surface's facing
-// (indirect_diffuse.hlsli).
-inline LightTarget indirect_direction_target;
-// Which way the blocked share of the hemisphere faces (indirect_diffuse.hlsli).
-inline LightTarget occlusion_direction_target;
-inline LightTarget diagnostic_target;
 
-// Multiple bounces. The application records how much it changed each
-// pixel's light (light_change, with the pixel's view depth); in the next
-// frame the source pass carries that change to the new pixels and adds it to
-// the trace's source radiance (bounce_source), so each frame adds a bounce.
+// The hand-off pass (gtvbgi_source) writes the trace's source radiance and
+// what the chain's D3D12 passes read. With multiple bounces it adds the
+// indirect light the previous application recorded (light_change, with the
+// pixel's view depth) to the source, so each frame adds a bounce.
 inline LightPass source_pass;
-inline LightTarget bounce_source;
+inline LightTarget trace_source;
+// The trace (gtvbgi). It runs on D3D11, where the same shader on the same
+// inputs takes nearly a fifth less time than on D3D12.
+inline LightPass trace_pass;
+// The trace's debug image, at lighting resolution.
+inline LightTarget diagnostic;
 inline LightTarget light_change;
 // Whether the last application recorded light_change.
 inline bool change_recorded = false;
-// Temporal accumulation of the trace result. The pass writes one slot of each
-// pair (averaged GI and AO, the receiver's view depth with the frames
-// averaged, the GI's change with facing, and the blocked share's direction)
-// from the other, which holds the previous frame's output.
-inline LightPass temporal_pass;
-inline std::array<LightTarget, 2> history;
-inline std::array<LightTarget, 2> history_receiver;
-inline std::array<LightTarget, 2> history_direction;
-inline std::array<LightTarget, 2> history_occlusion_direction;
-inline uint32_t history_slot = 0u;
-// The lighting size of the slot written last; zero until one was written.
-inline std::array<uint32_t, 2> history_size = {};
-// The reprojection constants of both passes (reprojection.hlsli, b1).
+// The reprojection constants (reprojection.hlsli, b1).
 struct CameraHistoryConstants {
   std::array<float, 16> current_to_previous_clip = {};
   std::array<float, 2> current_jitter_uv = {};
   std::array<float, 2> previous_jitter_uv = {};
   float velocity_projection_jitter_scale = 0.f;
-  std::array<uint32_t, 3> padding = {};
+  uint32_t history_usable = 0u;
+  // Whether the matrices and jitter above lead to the previous frame's camera.
+  uint32_t previous_camera_known = 0u;
+  uint32_t padding = 0u;
   // Three rows of a 3x4 matrix; the fourth column is unused.
   std::array<float, 12> previous_to_current_view = {};
 };
@@ -538,73 +534,103 @@ inline reconstruction::camera_state::CameraFrame recorded_camera;
 inline std::array<float, 2> recorded_jitter_uv = {};
 inline std::array<uint32_t, 2> recorded_size = {};
 
-// NRD's diffuse denoiser on the D3D12 bridge. It filters the trace result in
-// place of the temporal average; the output pass packs its result as the
-// trace's and scales the average's direction fits.
-struct Denoiser {
-  Microsoft::WRL::ComPtr<ID3D12Device> device;
-  rendering::d3d12_bridge::Bridge::WorkPool commands;
-  std::array<rendering::d3d12_compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
-  // NRD's motion, normal and roughness, view depth and signal, then its output.
-  std::array<rendering::d3d12_compute::SharedInput, 5> images;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> output_view;
-  std::unique_ptr<rendering::denoising::Runtime> runtime;
-  // The inputs pass's view-to-world rotation and flags (b2).
+// The chain's D3D12 passes, one submission on the bridge: the trace result's
+// temporal average, NRD's diffuse denoiser and the pass that packs the result
+// for the application. The hand-off images, the trace's results and the
+// block's results are shared with D3D11; everything between stays on D3D12.
+struct Block {
+  enum Pass : uint8_t {
+    TEMPORAL,
+    DENOISER_INPUTS,
+    DENOISER_OUTPUT,
+    PASS_COUNT,
+  };
+  // What the hand-off pass writes for D3D12, in its output order after the
+  // trace's source.
+  enum Input : uint8_t {
+    // Native depth, with the foliage mark in its lowest bit.
+    DEPTH,
+    RECEIVER_NORMAL,
+    RECEIVER_MOTION,
+    GEOMETRY,
+    INPUT_COUNT,
+  };
+  // What the application reads: GI in RGB with ambient visibility in alpha,
+  // how the GI's luminance changes with the surface's facing, and which way
+  // the blocked share of the hemisphere faces (indirect_diffuse.hlsli).
+  enum Output : uint8_t {
+    RESULT,
+    DIRECTION,
+    OCCLUSION_DIRECTION,
+    OUTPUT_COUNT,
+  };
+  // The denoiser passes' constants (b2).
   struct Constants {
+    // Turns a view-space direction into world space; NRD takes world normals.
     std::array<float, 12> view_to_world = {};
+    // Bit 0: NRD's history continues. Bit 1: NRD does not run.
     uint32_t flags = 0u;
     std::array<uint32_t, 3> padding = {};
   };
-  Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
+
+  Microsoft::WRL::ComPtr<ID3D12Device> device;
+  rendering::d3d12_bridge::Bridge::WorkPool commands;
+  std::array<rendering::d3d12_compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
+  std::array<rendering::d3d12_compute::Pipeline, PASS_COUNT> pipelines;
+  uint32_t shader_revision = 0u;
+  bool pipelines_ready = false;
+  // The 32 noise layers stacked top to bottom, uploaded once.
+  rendering::d3d12_compute::SharedInput noise;
+  std::array<rendering::d3d12_compute::SharedInput, INPUT_COUNT> inputs;
+  std::array<rendering::d3d12_compute::SharedInput, OUTPUT_COUNT> outputs;
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, OUTPUT_COUNT> output_views;
+  // The scatter's geometry constants (b0), copied from the hand-off's texels.
+  Microsoft::WRL::ComPtr<ID3D12Resource> geometry;
+  // The trace's light and visibility, direction fit and blocked direction,
+  // written on D3D11.
+  std::array<rendering::d3d12_compute::SharedInput, 3> trace;
+  // The trace's D3D11 views of the depth, the receiver normals and the noise.
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> trace_views;
+  // The temporal average: light and visibility, the receiver's view depth with
+  // the frames averaged, the direction fit and the blocked direction. The pass
+  // writes one slot from the other.
+  std::array<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 4>, 2> history;
+  uint32_t history_slot = 0u;
+  // NRD's motion, normal and roughness, view depth and signal, then its output.
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 5> denoiser_images;
+  std::unique_ptr<rendering::denoising::Runtime> denoiser;
   // The camera of the last denoised frame; invalid until one was denoised.
-  reconstruction::camera_state::CameraFrame previous_camera;
-  uint32_t frame_index = 0u;
+  reconstruction::camera_state::CameraFrame denoised_camera;
+  uint32_t denoised_frames = 0u;
   // NRD is created once per device; after an error the temporal average stays.
-  bool attempted = false;
-  bool usable = false;
+  bool denoiser_attempted = false;
+  bool denoiser_usable = false;
+  std::array<uint32_t, 2> render_size = {};
+  std::array<uint32_t, 2> lighting_size = {};
+  // Whether the outputs and the history slot hold a result at these sizes.
+  bool results_valid = false;
+  // The reflection settings of the last submission, which are read when it
+  // runs and not when the game records the list. Empty after a submission
+  // that did not run, whose frame applied older results.
+  std::optional<std::array<float, 2>> traced_settings;
+  // Set by an error outside NRD; the chain stays off until the device ends.
+  bool failed = false;
 };
-inline Denoiser denoiser;
-inline LightPass denoiser_inputs_pass;
-inline LightPass denoiser_output_pass;
-inline LightTarget denoised;
-inline LightTarget denoised_direction;
-inline LightTarget denoised_occlusion_direction;
+inline Block block;
 
 inline void Destroy(reshade::api::device* device) {
-  if (denoiser.device != nullptr) {
+  if (block.device != nullptr) {
     rendering::d3d12_bridge::Drain();
   }
-  denoiser = {};
-  DestroyLightPass(device, &denoiser_inputs_pass);
-  DestroyLightPass(device, &denoiser_output_pass);
-  DestroyLightTarget(device, &denoised);
-  DestroyLightTarget(device, &denoised_direction);
-  DestroyLightTarget(device, &denoised_occlusion_direction);
-  DestroyLightPass(device, &gather_pass);
+  block = {};
   DestroyLightPass(device, &add_pass);
   DestroyLightPass(device, &source_pass);
-  DestroyLightPass(device, &temporal_pass);
-  DestroyLightTarget(device, &indirect_diffuse_target);
-  DestroyLightTarget(device, &indirect_direction_target);
-  DestroyLightTarget(device, &occlusion_direction_target);
-  DestroyLightTarget(device, &diagnostic_target);
-  DestroyLightTarget(device, &bounce_source);
+  DestroyLightPass(device, &trace_pass);
+  DestroyLightTarget(device, &trace_source);
+  DestroyLightTarget(device, &diagnostic);
   DestroyLightTarget(device, &light_change);
-  for (auto& target : history) {
-    DestroyLightTarget(device, &target);
-  }
-  for (auto& target : history_receiver) {
-    DestroyLightTarget(device, &target);
-  }
-  for (auto& target : history_direction) {
-    DestroyLightTarget(device, &target);
-  }
-  for (auto& target : history_occlusion_direction) {
-    DestroyLightTarget(device, &target);
-  }
   history_constants.Reset();
   change_recorded = false;
-  history_size = {};
   recorded_camera = {};
   recorded_size = {};
 }
@@ -721,7 +747,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
   };
   for (auto* setting : additions) {
     setting->is_enabled = [shader_injection] {
-      return shader_injection->tone_map_type != 0.f && shader_injection->nrd_available >= 0.5f && shader_injection->reconstruction_mode != 0.f;
+      return shader_injection->tone_map_type != 0.f && shader_injection->nrd_available >= 0.5f && shader_injection->d3d12_shaders_available >= 0.5f
+             && shader_injection->reconstruction_mode != 0.f;
     };
     if (setting->key != "IndirectLightingMode") {
       setting->is_visible = [shader_injection] { return shader_injection->indirect_lighting_mode >= 0.5f; };
@@ -757,6 +784,13 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
                                           },
                                           new renodx::utils::settings::Setting{
                                               .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                                              .label = "Global Illumination needs Direct3D 12 Shader Model 6.8, which this GPU or Windows version does not provide. Update Windows and the graphics driver, then restart the game to use these settings.",
+                                              .section = "Indirect Lighting",
+                                              .tint = 0xFF0000,
+                                              .is_visible = [shader_injection] { return shader_injection->d3d12_shaders_available < 0.5f; },
+                                          },
+                                          new renodx::utils::settings::Setting{
+                                              .value_type = renodx::utils::settings::SettingValueType::TEXT,
                                               .label = "Global Illumination needs temporal reconstruction. Set Temporal Reconstruction to Analytical TAA, FSR or NVIDIA DLSS to use these settings.",
                                               .section = "Indirect Lighting",
                                               .tint = 0xFF0000,
@@ -780,6 +814,7 @@ using lighting::EnsureLightPass;
 using lighting::EnsureLightTarget;
 using lighting::LogLight;
 using lighting::LogLightOnce;
+namespace reflections = lighting::reflections;
 
 inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list* cmd_list,
                   ShaderInjectData constants, const lighting::temporal_inputs::Snapshot& temporal) {
@@ -800,17 +835,17 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   const bool scene_sample = temporal.camera_publication != 0u;
   const uint32_t sample = (scene_sample ? temporal.camera_sample : lighting::noise_frame.load(std::memory_order_relaxed));
   constants.diffuse_noise_frame = static_cast<float>(sample & 31u);
-  const auto noise = lighting::GetNoiseView(device);
-  if (noise == nullptr) return;
   const uint32_t width = (frame.width + scale - 1u) / scale;
   const uint32_t height = (frame.height + scale - 1u) / scale;
-  const bool size_changed = il::indirect_diffuse_target.width != width || il::indirect_diffuse_target.height != height;
+  auto& block = il::block;
+  if (block.failed) return;
 
-  if (!EnsureLightTarget(device, &il::indirect_diffuse_target, width, height)
-      || !EnsureLightTarget(device, &il::indirect_direction_target, width, height)
-      || !EnsureLightTarget(device, &il::occlusion_direction_target, width, height)
-      || !EnsureLightPass(device, &il::gather_pass, "mgsv: GT-VBGI trace created", "gtvbgi", __gtvbgi)
+  const bool diagnostic_requested = (constants.indirect_lighting_debug_view >= 2.f && constants.indirect_lighting_debug_view <= 6.f);
+  if (!EnsureLightPass(device, &il::source_pass, "mgsv: GT-VBGI hand-off created", "gtvbgi_source", __gtvbgi_source)
+      || !EnsureLightPass(device, &il::trace_pass, "mgsv: GT-VBGI trace created", "gtvbgi", __gtvbgi)
       || !EnsureLightPass(device, &il::add_pass, "mgsv: GT-VBGI application created", "gtvbgi_add", __gtvbgi_add)
+      || !EnsureLightTarget(device, &il::trace_source, frame.width, frame.height)
+      || !EnsureLightTarget(device, &il::diagnostic, width, height)
       || !EnsureFallbackViews(device)) {
     static std::atomic_flag failed = {};
     LogLightOnce(&failed, reshade::log::level::warning,
@@ -818,23 +853,8 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     return;
   }
 
-  if (size_changed) {
-    // One message distinguishes a scene resize from a change to Lighting Resolution.
-    LogLight(reshade::log::level::info, "GT-VBGI resolution: scene=", frame.width, "x", frame.height,
-             " trace=", width, "x", height, " axis_divisor=", scale);
-  }
-
-  const bool diagnostic_requested = (constants.indirect_lighting_debug_view >= 2.f && constants.indirect_lighting_debug_view <= 6.f);
-  const bool diagnostic_ready = diagnostic_requested && EnsureLightTarget(device, &il::diagnostic_target, width, height);
-  if (diagnostic_requested && !diagnostic_ready) {
-    constants.indirect_lighting_debug_view = 0.f;
-    static std::atomic_flag failed = {};
-    LogLightOnce(&failed, reshade::log::level::warning,
-                 "Lighting debug texture unavailable; normal lighting remains enabled");
-  }
-
   // 2. Find the environment capture for this specular and depth pair. Its
-  // material view is the G-buffer material input the trace uses for clean
+  // material view is the G-buffer material input the hand-off uses for clean
   // diffuse radiance.
   Microsoft::WRL::ComPtr<ID3D11Resource> specular_resource;
   Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
@@ -851,12 +871,6 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   Microsoft::WRL::ComPtr<ID3D11Resource> albedo_resource;
   reinterpret_cast<ID3D11ShaderResourceView*>(frame.albedo.handle)->GetResource(&albedo_resource);  // NOLINT(performance-no-int-to-ptr)
   auto clean_material = lighting::material_inputs::Read(device, albedo_resource.Get());
-  const auto clean_color = (clean_material != nullptr
-                                ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(clean_material->color_srv.Get())}
-                                : fallback_input);
-  const auto clean_owner = (clean_material != nullptr
-                                ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(clean_material->owner_srv.Get())}
-                                : reshade::api::resource_view{0u});
   // 3. Results of the previous application are used only when it ran with
   // this scene's previous camera or the same one (a replayed list), at this
   // size; the camera and object motion carry them to this frame's pixels.
@@ -875,14 +889,16 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                              && camera.reset_generation == previous.reset_generation && camera.owner_generation == previous.owner_generation
                              && camera.viewport_identity == previous.viewport_identity && camera.camera_identity == previous.camera_identity
                              && il::recorded_size == std::array<uint32_t, 2>{frame.width, frame.height};
+  const bool same_sizes = block.render_size == std::array<uint32_t, 2>{frame.width, frame.height}
+                          && block.lighting_size == std::array<uint32_t, 2>{width, height};
+  il::CameraHistoryConstants reprojection = {.history_usable = (history_valid && same_sizes && block.results_valid ? 1u : 0u),
+                                             .previous_camera_known = (history_valid ? 1u : 0u)};
   if (history_valid) {
-    il::CameraHistoryConstants reprojection = {
-        .current_to_previous_clip = reconstruction::camera_state::ToRowMajorFloatArray(
-            reconstruction::camera_state::Multiply(previous.current_view_projection, camera.inverse_view_projection)),
-        .current_jitter_uv = temporal.current_jitter_uv,
-        .previous_jitter_uv = il::recorded_jitter_uv,
-        .velocity_projection_jitter_scale = temporal.velocity_projection_jitter_scale,
-    };
+    reprojection.current_to_previous_clip = reconstruction::camera_state::ToRowMajorFloatArray(
+        reconstruction::camera_state::Multiply(previous.current_view_projection, camera.inverse_view_projection));
+    reprojection.current_jitter_uv = temporal.current_jitter_uv;
+    reprojection.previous_jitter_uv = il::recorded_jitter_uv;
+    reprojection.velocity_projection_jitter_scale = temporal.velocity_projection_jitter_scale;
     // This view's rotation times the transpose of the previous one's (both
     // matrices are column-major and their rotations orthonormal).
     for (uint32_t row = 0u; row < 3u; ++row) {
@@ -894,40 +910,334 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
         reprojection.previous_to_current_view[(row * 4u) + column] = sum;
       }
     }
-    context->UpdateSubresource(il::history_constants.Get(), 0u, nullptr, &reprojection, 0u, 0u);
-    context->CSSetConstantBuffers(1u, 1u, il::history_constants.GetAddressOf());
   }
 
-  // 4. Multiple bounces: add the indirect light the previous application
-  // recorded to the trace's source.
+  // 4. Multiple bounces: the hand-off adds the indirect light the previous
+  // application recorded to the trace's source.
   const bool multiple_bounces = constants.diffuse_multiple_bounces >= 0.5f
-                                && EnsureLightTarget(device, &il::bounce_source, frame.width, frame.height)
-                                && EnsureLightTarget(device, &il::light_change, frame.width, frame.height)
-                                && EnsureLightPass(device, &il::source_pass, "mgsv: GT-VBGI source created", "gtvbgi_source", __gtvbgi_source);
+                                && EnsureLightTarget(device, &il::light_change, frame.width, frame.height);
   const bool bounce_history = multiple_bounces && history_valid && il::change_recorded;
-  if (bounce_history) {
-    const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> source_inputs = {
-        frame.depth,
-        frame.normal,
-        fallback_input,
-        frame.light_source,
-        frame.albedo,
-        il::light_change.view,
-        fallback_input,
-        environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->material.Get())} : fallback_input,
-        fallback_input,
-        {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
-        fallback_input,
-        clean_color,
-        clean_owner,
-        frame.prepared_source,
-    };
-    DispatchLightPass(cmd_list, &il::source_pass, constants, source_inputs,
-                      {il::bounce_source.uav, fallback_outputs[0], fallback_outputs[1], fallback_outputs[2]}, frame.width, frame.height);
-  }
 
-  // The sky's light shapes AO by direction (b4, read by the application);
-  // without a record AO stays a single share.
+  // 5. Run the hand-off and the trace, then on D3D12 the trace result's
+  // temporal average, NRD and the result packing, in one submission, followed
+  // by the reflection passes (reflections/runtime.hpp). A replay of this scene's
+  // lists traces the same camera sample, so it reuses the results unless a
+  // reflection setting has changed since; the replay keeps the chain's own.
+  const std::array traced_settings = {
+      lighting::material_inputs::controls->specular_occlusion_strength,
+      lighting::material_inputs::controls->indirect_lighting_debug_view,
+  };
+  const bool replay = reprojection.history_usable != 0u && camera.reservation == previous.reservation;
+  if (!replay || block.traced_settings != traced_settings) {
+    bool submitted = false;
+    // Whether the reflection passes are part of this submission, and whether
+    // preparing or recording them is what failed.
+    bool reflections_prepared = false;
+    bool reflections_failed = false;
+    try {
+      auto& bridge = rendering::d3d12_bridge::Get(reinterpret_cast<ID3D11Device*>(device->get_native()));  // NOLINT(performance-no-int-to-ptr)
+      namespace compute = rendering::d3d12_compute;
+      if (block.device != bridge.device12) {
+        // The bridge drains its queue before releasing an old device.
+        block = {};
+        block.device = bridge.device12;
+      }
+      const bool sized = block.render_size == std::array<uint32_t, 2>{frame.width, frame.height}
+                         && block.lighting_size == std::array<uint32_t, 2>{width, height};
+      // The history cannot be used after a resize or a submission that did
+      // not run, nor by a replay that traces again: it already holds this frame.
+      if (!sized || !block.results_valid || !block.traced_settings || replay) {
+        reprojection.history_usable = 0u;
+      }
+      if (const auto revision = rendering::live_shaders::Revision(); !block.pipelines_ready || block.shader_revision != revision) {
+        // A probe reload may stall once: drain before releasing the old pipelines.
+        rendering::d3d12_bridge::Drain();
+        const std::array<std::pair<const char*, std::span<const uint8_t>>, il::Block::PASS_COUNT> shaders = {{
+            {"gtvbgi_temporal", __gtvbgi_temporal},
+            {"gtvbgi_nrd_inputs", __gtvbgi_nrd_inputs},
+            {"gtvbgi_nrd_output", __gtvbgi_nrd_output},
+        }};
+        constexpr std::array<std::array<UINT, 2>, il::Block::PASS_COUNT> views = {{{9u, 4u}, {4u, 4u}, {5u, 3u}}};
+        for (size_t index = 0u; index < shaders.size(); ++index) {
+          // The settings bind at b13 (shared.h), so each root signature spans b0 to b13.
+          block.pipelines[index] = {};
+          block.pipelines[index].Create(bridge.device12.Get(), rendering::live_shaders::Bytes(shaders[index].first, shaders[index].second),
+                                        views[index][0], views[index][1], 14u);
+        }
+        block.shader_revision = revision;
+        block.pipelines_ready = true;
+      }
+      if (block.noise.texture == nullptr) {
+        const D3D11_SUBRESOURCE_DATA noise_data = {.pSysMem = FAST_NOISE_RG8.data(), .SysMemPitch = 128u * 2u};
+        block.noise = compute::CreateSharedInput(&bridge, 128u, 128u * 32u, DXGI_FORMAT_R8G8_UNORM, 1u, &noise_data);
+        block.geometry = compute::CreateBuffer(bridge.device12.Get(), D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_HEAP_TYPE_DEFAULT,
+                                               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+      }
+      if (!block.denoiser_attempted) {
+        block.denoiser_attempted = true;
+        try {
+          auto denoiser = std::make_unique<rendering::denoising::Runtime>();
+          // REBLUR's defaults, with the stabilization pass the reflections drop:
+          // the diffuse light was judged in game with it on.
+          denoiser->Create(bridge.device12.Get(), nrd::Denoiser::REBLUR_DIFFUSE, nrd::ReblurSettings{});
+          block.denoiser = std::move(denoiser);
+          block.denoiser_usable = true;
+        } catch (const std::exception& error) {
+          LogLight(reshade::log::level::warning, "NRD diffuse denoiser unavailable; using the temporal average: ", error.what());
+        }
+      }
+      if (!sized) {
+        rendering::d3d12_bridge::Drain();
+        block.results_valid = false;
+        block.denoised_camera = {};
+        auto* device12 = bridge.device12.Get();
+        // The reflection passes fill the depth's mips.
+        block.inputs[il::Block::DEPTH] = compute::CreateSharedInput(&bridge, frame.width, frame.height, DXGI_FORMAT_R32_FLOAT,
+                                                                    std::min(8u, static_cast<UINT>(std::bit_width(std::min(frame.width, frame.height)))));
+        block.inputs[il::Block::RECEIVER_NORMAL] = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R8G8B8A8_UNORM);
+        block.inputs[il::Block::RECEIVER_MOTION] = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        // One row of the constant buffer's size, so D3D12 copies it whole.
+        block.inputs[il::Block::GEOMETRY] = compute::CreateSharedInput(&bridge, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT / 16u, 1u, DXGI_FORMAT_R32G32B32A32_UINT);
+        for (size_t index = 0u; index < block.outputs.size(); ++index) {
+          block.outputs[index] = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+          rendering::d3d12_bridge::Check(bridge.device11->CreateShaderResourceView(block.outputs[index].texture.Get(), nullptr, &block.output_views[index]),
+                                         "Create diffuse result view");
+        }
+        for (auto& image : block.trace) {
+          image = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        }
+        const std::array trace_inputs = {block.inputs[il::Block::DEPTH].texture.Get(), block.inputs[il::Block::RECEIVER_NORMAL].texture.Get(), block.noise.texture.Get()};
+        for (size_t index = 0u; index < trace_inputs.size(); ++index) {
+          rendering::d3d12_bridge::Check(bridge.device11->CreateShaderResourceView(trace_inputs[index], nullptr, &block.trace_views[index]), "Create trace input view");
+        }
+        for (auto& slot : block.history) {
+          for (auto& image : slot) {
+            image = compute::CreateTexture(device12, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+          }
+        }
+        constexpr std::array formats = {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R32_FLOAT,
+                                        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
+        for (size_t index = 0u; index < formats.size(); ++index) {
+          block.denoiser_images[index] = compute::CreateTexture(device12, width, height, formats[index]);
+        }
+        if (block.denoiser_usable) {
+          block.denoiser->Resize(device12, width, height);
+        }
+        block.render_size = {frame.width, frame.height};
+        block.lighting_size = {width, height};
+        // One message distinguishes a scene resize from a change to Lighting Resolution.
+        LogLight(reshade::log::level::info, "GT-VBGI resolution: scene=", frame.width, "x", frame.height,
+                 " trace=", width, "x", height, " axis_divisor=", scale);
+      }
+
+      // NRD's history continues from the last denoised frame when that was
+      // this scene's previous camera. Motion then needs the reprojection,
+      // which must lead from the same camera.
+      const auto& last = block.denoised_camera;
+      const bool denoise = block.denoiser_usable && camera_valid;
+      const bool consecutive = denoise && last.valid && history_valid && camera.reservation == last.reservation + 1u
+                               && previous.reservation == last.reservation && camera.owner_generation == last.owner_generation
+                               && camera.reset_generation == last.reset_generation && camera.viewport_identity == last.viewport_identity
+                               && camera.camera_identity == last.camera_identity;
+      nrd::CommonSettings settings;
+      il::Block::Constants pass_constants = {.flags = (consecutive ? 1u : 0u) | (denoise ? 0u : 2u)};
+      if (denoise) {
+        rendering::denoising::SetCameras(&settings, camera, consecutive ? last : camera, {width, height});
+        // The trace samples each lighting pixel at the full-resolution pixel
+        // floor((pixel + 0.5) * scale), off the lighting pixel's center.
+        const float sample_offset = ((static_cast<float>(scale / 2u) + 0.5f) / static_cast<float>(scale)) - 0.5f;
+        for (size_t axis = 0u; axis < 2u; ++axis) {
+          settings.resourceSize[axis] = settings.resourceSizePrev[axis] = settings.rectSize[axis] = settings.rectSizePrev[axis] = static_cast<uint16_t>(axis == 0u ? width : height);
+          settings.cameraJitter[axis] += sample_offset;
+          settings.cameraJitterPrev[axis] += sample_offset;
+        }
+        // The inputs pass marks pixels without a usable result with this
+        // view depth, the temporal pass's limit.
+        settings.denoisingRange = 1.0e6f;
+        settings.frameIndex = block.denoised_frames;
+        settings.accumulationMode = consecutive ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::CLEAR_AND_RESTART;
+        // The view rotation's transpose: camera.view is column-major, so its
+        // first three columns, read as rows, are the inverse rotation's rows.
+        for (uint32_t row = 0u; row < 3u; ++row) {
+          std::copy_n(camera.view.begin() + (row * 4u), 3u, pass_constants.view_to_world.begin() + (row * 4u));
+        }
+      }
+      reflections::HandOff reflection_hand_off;
+      try {
+        reflections_prepared = reflections::Prepare(
+            &bridge,
+            {.device = device,
+             .width = frame.width,
+             .height = frame.height,
+             .environment = environment,
+             .specular = reinterpret_cast<ID3D11ShaderResourceView*>(frame.specular.handle),  // NOLINT(performance-no-int-to-ptr)
+             .depth = reinterpret_cast<ID3D11ShaderResourceView*>(frame.depth.handle),        // NOLINT(performance-no-int-to-ptr)
+             .geometry = frame.geometry,
+             .geometry_first = frame.geometry_first,
+             .geometry_count = frame.geometry_count,
+             .camera = camera,
+             .previous = previous,
+             .camera_valid = camera_valid,
+             .previous_valid = history_valid,
+             .sample = sample,
+             .jitter = temporal.current_jitter_uv,
+             .current_to_previous_clip = reprojection.current_to_previous_clip,
+             .depth_pyramid = block.inputs[il::Block::DEPTH].image.resource.Get()},
+            &reflection_hand_off);
+      } catch (const std::exception& error) {
+        reflections::Finish(false, true);
+        LogLight(reshade::log::level::warning, "Reflection preparation failed; the composite keeps environment lighting: ", error.what());
+      }
+      const uint32_t next_slot = block.history_slot ^ 1u;
+      const auto record = [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
+        auto& arena = block.frames[dispatch.slot_index];
+        arena.Reset(bridge.device12.Get());
+        const auto shared = [&](il::Block::Input input) { return compute::ImageView{.resource = block.inputs[input].image.resource.Get()}; };
+        const auto image = [](const Microsoft::WRL::ComPtr<ID3D12Resource>& resource) { return compute::ImageView{.resource = resource.Get()}; };
+        const auto result = [&](il::Block::Output output) { return compute::ImageView{.resource = block.outputs[output].image.resource.Get()}; };
+        auto* geometry_texels = block.inputs[il::Block::GEOMETRY].image.resource.Get();
+        compute::Transition(dispatch.commands, geometry_texels, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        compute::Transition(dispatch.commands, block.geometry.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = geometry_texels, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0u};
+        const D3D12_TEXTURE_COPY_LOCATION to = {
+            .pResource = block.geometry.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .Width = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT / 16u, .Height = 1u, .Depth = 1u, .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT}},
+        };
+        dispatch.commands->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
+        compute::Transition(dispatch.commands, geometry_texels, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        compute::Transition(dispatch.commands, block.geometry.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        // b0 geometry, b1 reprojection, b2 denoiser constants, b13 settings.
+        std::array<D3D12_GPU_VIRTUAL_ADDRESS, 14> buffers = {};
+        buffers[0] = block.geometry->GetGPUVirtualAddress();
+        buffers[1] = arena.Upload(&reprojection, sizeof(reprojection));
+        buffers[2] = arena.Upload(&pass_constants, sizeof(pass_constants));
+        buffers[13] = arena.Upload(&constants, sizeof(constants));
+        const auto pass = [&](il::Block::Pass index, std::span<const compute::ImageView> inputs, std::span<const compute::ImageView> outputs) {
+          compute::DispatchPass(bridge.device12.Get(), dispatch.commands, &arena, block.pipelines[index], buffers, inputs, outputs, width, height);
+        };
+        const auto& held = block.history[block.history_slot];
+        const auto& averaged = block.history[next_slot];
+        const auto traced = [&](size_t index) { return compute::ImageView{.resource = block.trace[index].image.resource.Get()}; };
+        pass(il::Block::TEMPORAL,
+             std::array{shared(il::Block::DEPTH), traced(0u), traced(1u), traced(2u),
+                        image(held[0]), image(held[1]), image(held[2]), image(held[3]), shared(il::Block::RECEIVER_MOTION)},
+             std::array{image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3])});
+        dispatch.Mark("temporal");
+        if (denoise) {
+          pass(il::Block::DENOISER_INPUTS,
+               std::array{shared(il::Block::DEPTH), shared(il::Block::RECEIVER_NORMAL), traced(0u), shared(il::Block::RECEIVER_MOTION)},
+               std::array{image(block.denoiser_images[0]), image(block.denoiser_images[1]), image(block.denoiser_images[2]), image(block.denoiser_images[3])});
+          dispatch.Mark("NRD inputs");
+          std::array<ID3D12Resource*, rendering::denoising::Runtime::RESOURCE_COUNT> resources = {};
+          resources[static_cast<size_t>(nrd::ResourceType::IN_MV)] = block.denoiser_images[0].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::IN_NORMAL_ROUGHNESS)] = block.denoiser_images[1].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::IN_VIEWZ)] = block.denoiser_images[2].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST)] = block.denoiser_images[3].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST)] = block.denoiser_images[4].Get();
+          block.denoiser->Record(bridge.device12.Get(), dispatch.commands, &arena, settings, resources, {}, dispatch.timing);
+        }
+        pass(il::Block::DENOISER_OUTPUT,
+             std::array{image(block.denoiser_images[4]), image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3])},
+             std::array{result(il::Block::RESULT), result(il::Block::DIRECTION), result(il::Block::OCCLUSION_DIRECTION)});
+        dispatch.Mark("result");
+        if (reflections_prepared) {
+          try {
+            reflections::Record(&bridge, dispatch, &arena, buffers, block.inputs[il::Block::DEPTH].image.resource.Get(), block.noise.image.resource.Get());
+          } catch (...) {
+            reflections_failed = true;
+            throw;
+          }
+        }
+        compute::Transition(dispatch.commands, block.geometry.Get(), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_RESOURCE_STATE_COMMON);
+        return true;
+      };
+      const auto hand_off = [&]() {
+        context->UpdateSubresource(il::history_constants.Get(), 0u, nullptr, &reprojection, 0u, 0u);
+        context->CSSetConstantBuffers(1u, 1u, il::history_constants.GetAddressOf());
+        const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> inputs = {
+            frame.depth,
+            frame.normal,
+            reflections_prepared ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(reflection_hand_off.palette.Get())} : fallback_input,
+            frame.light_source,
+            frame.albedo,
+            bounce_history ? il::light_change.view : fallback_input,
+            reflections_prepared ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(reflection_hand_off.captured_environment)} : fallback_input,
+            environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->material.Get())} : fallback_input,
+            fallback_input,
+            {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
+            fallback_input,
+            clean_material != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(clean_material->color_srv.Get())} : fallback_input,
+            clean_material != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(clean_material->owner_srv.Get())} : reshade::api::resource_view{0u},
+            frame.prepared_source,
+        };
+        std::array<reshade::api::resource_view, lighting::LIGHT_OUTPUT_COUNT> outputs = {il::trace_source.uav};
+        for (size_t index = 0u; index < block.inputs.size(); ++index) {
+          outputs[1u + index] = {reinterpret_cast<uintptr_t>(block.inputs[index].uav.Get())};
+        }
+        // The reflection material, rate and motion images follow the chain's.
+        for (size_t index = 0u; index < reflection_hand_off.outputs.size(); ++index) {
+          outputs[1u + block.inputs.size() + index] = (reflections_prepared ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(reflection_hand_off.outputs[index])}
+                                                                            : fallback_outputs[block.inputs.size() + index]);
+        }
+        DispatchLightPass(cmd_list, &il::source_pass, constants, inputs, outputs, frame.width, frame.height);
+        const auto trace_view = [&](size_t index) { return reshade::api::resource_view{reinterpret_cast<uintptr_t>(block.trace_views[index].Get())}; };
+        const auto trace_target = [&](size_t index) { return reshade::api::resource_view{reinterpret_cast<uintptr_t>(block.trace[index].uav.Get())}; };
+        DispatchLightPass(cmd_list, &il::trace_pass, constants,
+                          {trace_view(0u), trace_view(1u), il::trace_source.view, trace_view(2u)},
+                          {trace_target(1u), trace_target(0u), il::diagnostic.uav, trace_target(2u)}, width, height);
+      };
+      if (il::history_constants != nullptr
+          && bridge.ExecuteWork(context, {.id = owner.scene, .generation = owner.generation}, &block.commands, record, hand_off, [] {}, false, rendering::d3d12_timing::Stream::DIFFUSE)) {
+        submitted = true;
+        block.history_slot = next_slot;
+        block.results_valid = true;
+        block.traced_settings = traced_settings;
+        block.denoised_camera = (denoise ? camera : reconstruction::camera_state::CameraFrame{});
+        if (denoise) {
+          ++block.denoised_frames;
+          static std::atomic_flag reported = {};
+          LogLightOnce(&reported, reshade::log::level::info, "Diffuse light denoised with NRD on D3D12; lighting=", width, "x", height);
+        }
+        if (reflections_prepared) {
+          reflections::Finish(true, false);
+        }
+      } else {
+        if (reflections_prepared) {
+          reflections::Finish(false, false);
+        }
+        static std::atomic_flag reported = {};
+        LogLightOnce(&reported, reshade::log::level::warning, "Diffuse lighting submission skipped: ", bridge.rejection != nullptr ? bridge.rejection : "unknown");
+      }
+    } catch (const std::exception& error) {
+      // The recorded list never ran, and NRD's pool keeps its state between
+      // lists, so that state cannot be trusted: the temporal average takes
+      // over. An error without NRD ends the chain, unless recording the
+      // reflections raised it; they then stay off.
+      block.failed = !block.denoiser_usable && !reflections_failed;
+      block.denoiser_usable = false;
+      if (reflections_prepared) {
+        reflections::Finish(false, reflections_failed);
+      }
+      LogLight(reshade::log::level::warning,
+               reflections_failed ? "Reflection recording failed; reflections are off" : "Diffuse lighting on D3D12 stopped",
+               block.failed ? "" : "; diffuse light uses the temporal average", ": ", error.what());
+    }
+    if (!submitted) {
+      // This frame applies the last results once more. A second submission in
+      // a row that does not run drops them, and the frame keeps native light.
+      block.results_valid = block.results_valid && block.traced_settings.has_value();
+      block.traced_settings.reset();
+      block.denoised_camera = {};
+    }
+  }
+  if (!block.results_valid) return;
+
+  // 6. Apply. The application shader rebuilds the captured native ambient term
+  // with its exact sampler, phase weights, and native b5 constants (bound here
+  // at s0 and b3), so AO darkens only the ambient part of total diffuse. A
+  // missing capture skips diffuse AO but not GI. The sky's light shapes AO by
+  // direction (b4); without a record AO stays a single share.
   Microsoft::WRL::ComPtr<ID3D11Buffer> sky_record;
   {
     auto& record = lighting::ambient_diffuse::sky_record;
@@ -937,214 +1247,6 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     }
   }
   context->CSSetConstantBuffers(4u, 1u, sky_record.GetAddressOf());
-
-  // 5. Trace AO and diffuse GI together. Reflections are traced separately,
-  // later in the frame, and add no work to this chain.
-  const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> sources = {
-      frame.depth,
-      frame.normal,
-      fallback_input,
-      frame.light_source,
-      frame.albedo,
-      fallback_input,
-      {reinterpret_cast<uintptr_t>(noise.Get())},
-      environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->material.Get())} : fallback_input,
-      fallback_input,
-      fallback_input,
-      fallback_input,
-      clean_color,
-      clean_owner,
-      bounce_history ? il::bounce_source.view : frame.prepared_source,
-  };
-  DispatchLightPass(cmd_list, &il::gather_pass, constants, sources,
-                    {
-                        il::indirect_direction_target.uav,
-                        il::indirect_diffuse_target.uav,
-                        diagnostic_ready ? il::diagnostic_target.uav : fallback_outputs[1],
-                        il::occlusion_direction_target.uav,
-                    },
-                    width, height);
-
-  // 6. Average the trace result over frames. Without the pass's images the
-  // application reads the trace result directly. A replay of this scene's
-  // lists traced the same sample, so it reuses the average without adding
-  // to it.
-  const auto ensure_history = [&](lighting::LightTarget& target) { return EnsureLightTarget(device, &target, width, height); };
-  const bool temporal_ready = std::ranges::all_of(il::history, ensure_history) && std::ranges::all_of(il::history_receiver, ensure_history)
-                              && std::ranges::all_of(il::history_direction, ensure_history)
-                              && std::ranges::all_of(il::history_occlusion_direction, ensure_history)
-                              && EnsureLightPass(device, &il::temporal_pass, "mgsv: GT-VBGI temporal created", "gtvbgi_temporal", __gtvbgi_temporal);
-  const bool previous_ready = temporal_ready && history_valid && il::history_size == std::array<uint32_t, 2>{width, height};
-  if (temporal_ready && (!previous_ready || camera.reservation != previous.reservation)) {
-    const uint32_t slot = il::history_slot ^ 1u;
-    const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> temporal_sources = {
-        frame.depth,
-        il::indirect_diffuse_target.view,
-        il::indirect_direction_target.view,
-        il::occlusion_direction_target.view,
-        fallback_input,
-        previous_ready ? il::history[il::history_slot].view : fallback_input,
-        previous_ready ? il::history_receiver[il::history_slot].view : fallback_input,
-        previous_ready ? il::history_direction[il::history_slot].view : fallback_input,
-        previous_ready ? il::history_occlusion_direction[il::history_slot].view : fallback_input,
-        {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
-    };
-    DispatchLightPass(cmd_list, &il::temporal_pass, constants, temporal_sources,
-                      {il::history[slot].uav, il::history_receiver[slot].uav, il::history_direction[slot].uav, il::history_occlusion_direction[slot].uav},
-                      width, height);
-    il::history_slot = slot;
-    il::history_size = {width, height};
-  } else if (!temporal_ready) {
-    il::history_size = {};
-  }
-
-  // 6b. Denoise the trace result with NRD on the D3D12 bridge. The temporal
-  // average still supplies the direction fits, which the output pass scales
-  // to NRD's result. A replay reuses the last output. A rejected submission
-  // keeps the temporal average for this frame; an error keeps it until the
-  // device is recreated.
-  auto& nrd_state = il::denoiser;
-  bool nrd_applied = false;
-  if ((!nrd_state.attempted || nrd_state.usable) && temporal_ready && camera_valid && il::history_size == std::array<uint32_t, 2>{width, height}
-      && EnsureLightTarget(device, &il::denoised, width, height) && EnsureLightTarget(device, &il::denoised_direction, width, height)
-      && EnsureLightTarget(device, &il::denoised_occlusion_direction, width, height)
-      && EnsureLightPass(device, &il::denoiser_inputs_pass, "mgsv: GT-VBGI NRD inputs created", "gtvbgi_nrd_inputs", __gtvbgi_nrd_inputs)
-      && EnsureLightPass(device, &il::denoiser_output_pass, "mgsv: GT-VBGI NRD output created", "gtvbgi_nrd_output", __gtvbgi_nrd_output)) {
-    try {
-      auto& bridge = rendering::d3d12_bridge::Get(reinterpret_cast<ID3D11Device*>(device->get_native()));  // NOLINT(performance-no-int-to-ptr)
-      if (nrd_state.device != bridge.device12) {
-        // The bridge drains its queue before releasing an old device.
-        nrd_state = {};
-        nrd_state.device = bridge.device12;
-      }
-      const auto& last = nrd_state.previous_camera;
-      const bool same_size = nrd_state.runtime != nullptr && nrd_state.runtime->size == std::array<uint32_t, 2>{width, height};
-      const bool same_view = last.valid && same_size && camera.owner_generation == last.owner_generation
-                             && camera.reset_generation == last.reset_generation && camera.viewport_identity == last.viewport_identity
-                             && camera.camera_identity == last.camera_identity;
-      if (same_view && camera.reservation == last.reservation) {
-        nrd_applied = true;
-      } else {
-        if (!nrd_state.attempted) {
-          nrd_state.attempted = true;
-          nrd_state.runtime = std::make_unique<rendering::denoising::Runtime>();
-          // REBLUR's defaults, with the stabilization pass the reflections drop:
-          // the diffuse light was judged in game with it on.
-          nrd_state.runtime->Create(bridge.device12.Get(), nrd::Denoiser::REBLUR_DIFFUSE, nrd::ReblurSettings{});
-          nrd_state.usable = true;
-        }
-        if (nrd_state.usable && !same_size) {
-          rendering::d3d12_bridge::Drain();
-          constexpr std::array formats = {
-              DXGI_FORMAT_R16G16_FLOAT,
-              DXGI_FORMAT_R10G10B10A2_UNORM,
-              DXGI_FORMAT_R32_FLOAT,
-              DXGI_FORMAT_R16G16B16A16_FLOAT,
-              DXGI_FORMAT_R16G16B16A16_FLOAT,
-          };
-          for (size_t index = 0u; index < formats.size(); ++index) {
-            nrd_state.images[index] = rendering::d3d12_compute::CreateSharedInput(&bridge, width, height, formats[index]);
-          }
-          rendering::d3d12_bridge::Check(bridge.device11->CreateShaderResourceView(nrd_state.images[4].texture.Get(), nullptr, &nrd_state.output_view),
-                                         "Create NRD diffuse output view");
-          nrd_state.runtime->Resize(bridge.device12.Get(), width, height);
-          nrd_state.previous_camera = {};
-        }
-        if (nrd_state.usable && nrd_state.constants == nullptr) {
-          const D3D11_BUFFER_DESC description = {.ByteWidth = sizeof(il::Denoiser::Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-          rendering::d3d12_bridge::Check(bridge.device11->CreateBuffer(&description, nullptr, &nrd_state.constants), "Create NRD diffuse constants");
-        }
-        // History continues from the last denoised frame when it was this
-        // scene's previous camera. Motion then needs the reprojection (b1),
-        // bound when the chain's history is valid, and that must lead from the
-        // same camera.
-        const bool consecutive = same_view && history_valid && camera.reservation == last.reservation + 1u
-                                 && previous.reservation == last.reservation;
-        if (nrd_state.usable) {
-          nrd::CommonSettings settings;
-          rendering::denoising::SetCameras(&settings, camera, consecutive ? last : camera, {width, height});
-          // The trace samples each lighting pixel at the full-resolution pixel
-          // floor((pixel + 0.5) * scale), off the lighting pixel's center.
-          const float sample_offset = ((static_cast<float>(scale / 2u) + 0.5f) / static_cast<float>(scale)) - 0.5f;
-          for (size_t axis = 0u; axis < 2u; ++axis) {
-            settings.resourceSize[axis] = settings.resourceSizePrev[axis] = settings.rectSize[axis] = settings.rectSizePrev[axis] = static_cast<uint16_t>(axis == 0u ? width : height);
-            settings.cameraJitter[axis] += sample_offset;
-            settings.cameraJitterPrev[axis] += sample_offset;
-          }
-          // The inputs pass marks pixels without a usable result with this
-          // view depth, the temporal pass's limit.
-          settings.denoisingRange = 1.0e6f;
-          settings.frameIndex = nrd_state.frame_index;
-          settings.accumulationMode = consecutive ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::CLEAR_AND_RESTART;
-          // The view rotation's transpose: camera.view is column-major, so its
-          // first three columns, read as rows, are the inverse rotation's rows.
-          il::Denoiser::Constants pass_constants = {.flags = (consecutive ? 1u : 0u)};
-          for (uint32_t row = 0u; row < 3u; ++row) {
-            std::copy_n(camera.view.begin() + (row * 4u), 3u, pass_constants.view_to_world.begin() + (row * 4u));
-          }
-          const auto record = [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
-            auto& arena = nrd_state.frames[dispatch.slot_index];
-            arena.Reset(bridge.device12.Get());
-            std::array<ID3D12Resource*, rendering::denoising::Runtime::RESOURCE_COUNT> resources = {};
-            resources[static_cast<size_t>(nrd::ResourceType::IN_MV)] = nrd_state.images[0].image.resource.Get();
-            resources[static_cast<size_t>(nrd::ResourceType::IN_NORMAL_ROUGHNESS)] = nrd_state.images[1].image.resource.Get();
-            resources[static_cast<size_t>(nrd::ResourceType::IN_VIEWZ)] = nrd_state.images[2].image.resource.Get();
-            resources[static_cast<size_t>(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST)] = nrd_state.images[3].image.resource.Get();
-            resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST)] = nrd_state.images[4].image.resource.Get();
-            nrd_state.runtime->Record(bridge.device12.Get(), dispatch.commands, &arena, settings, resources, {}, dispatch.timing);
-            return true;
-          };
-          const auto prepare = [&]() {
-            context->UpdateSubresource(nrd_state.constants.Get(), 0u, nullptr, &pass_constants, 0u, 0u);
-            context->CSSetConstantBuffers(2u, 1u, nrd_state.constants.GetAddressOf());
-            const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> inputs = {
-                frame.depth,
-                frame.normal,
-                il::indirect_diffuse_target.view,
-                {reinterpret_cast<uintptr_t>(temporal.motion.object_velocity.Get())},
-            };
-            std::array<reshade::api::resource_view, lighting::LIGHT_OUTPUT_COUNT> outputs = {};
-            for (size_t index = 0u; index < outputs.size(); ++index) {
-              outputs[index] = {reinterpret_cast<uintptr_t>(nrd_state.images[index].uav.Get())};
-            }
-            DispatchLightPass(cmd_list, &il::denoiser_inputs_pass, constants, inputs, outputs, width, height);
-          };
-          if (bridge.ExecuteWork(context, {.id = owner.scene, .generation = owner.generation}, &nrd_state.commands, record, prepare, [] {}, false, rendering::d3d12_timing::Stream::DIFFUSE)) {
-            ++nrd_state.frame_index;
-            nrd_state.previous_camera = camera;
-            const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> inputs = {
-                reshade::api::resource_view{reinterpret_cast<uintptr_t>(nrd_state.output_view.Get())},
-                il::history[il::history_slot].view,
-                il::history_receiver[il::history_slot].view,
-                il::history_direction[il::history_slot].view,
-                il::history_occlusion_direction[il::history_slot].view,
-            };
-            DispatchLightPass(cmd_list, &il::denoiser_output_pass, constants, inputs,
-                              {il::denoised.uav, il::denoised_direction.uav, il::denoised_occlusion_direction.uav, fallback_outputs[0]}, width, height);
-            nrd_applied = true;
-            static std::atomic_flag reported = {};
-            LogLightOnce(&reported, reshade::log::level::info, "Diffuse light denoised with NRD; lighting=", width, "x", height);
-          } else {
-            nrd_state.previous_camera = {};
-            static std::atomic_flag reported = {};
-            LogLightOnce(&reported, reshade::log::level::warning, "NRD diffuse submission skipped: ", bridge.rejection != nullptr ? bridge.rejection : "unknown");
-          }
-        }
-      }
-    } catch (const std::exception& error) {
-      // After a partial NRD recording its pool state cannot be trusted; keep
-      // the temporal average from here on.
-      nrd_state.attempted = true;
-      nrd_state.usable = false;
-      nrd_state.previous_camera = {};
-      LogLight(reshade::log::level::warning, "NRD diffuse denoiser stopped; using the temporal average: ", error.what());
-    }
-  }
-
-  // 7. Apply. The application shader rebuilds the captured native ambient term
-  // with its exact sampler, phase weights, and native b5 constants (bound here
-  // at s0 and b3), so AO darkens only the ambient part of total diffuse. A
-  // missing capture skips diffuse AO but not GI.
   Microsoft::WRL::ComPtr<ID3D11Resource> diffuse_resource;
   reinterpret_cast<ID3D11UnorderedAccessView*>(frame.light.handle)->GetResource(&diffuse_resource);  // NOLINT(performance-no-int-to-ptr)
   auto ambient = lighting::ambient_diffuse::Read(device, diffuse_resource.Get());
@@ -1164,18 +1266,16 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     context->CSSetConstantBuffers(3u, 1u, &ambient_constants);
   }
   context->CSSetSamplers(0u, 1u, &ambient_sampler);
-  const auto result_view = [&](const lighting::LightTarget& nrd_result, const std::array<lighting::LightTarget, 2>& average,
-                               const lighting::LightTarget& trace) {
-    if (nrd_applied) return nrd_result.view;
-    return temporal_ready ? average[il::history_slot].view : trace.view;
+  const auto result_view = [&](il::Block::Output output) {
+    return reshade::api::resource_view{reinterpret_cast<uintptr_t>(block.output_views[output].Get())};
   };
   const std::array<reshade::api::resource_view, lighting::LIGHT_INPUT_COUNT> apply_sources = {
-      result_view(il::denoised, il::history, il::indirect_diffuse_target),
+      result_view(il::Block::RESULT),
       frame.depth,
-      diagnostic_ready ? il::diagnostic_target.view : fallback_input,
-      result_view(il::denoised_direction, il::history_direction, il::indirect_direction_target),
+      diagnostic_requested ? il::diagnostic.view : fallback_input,
+      result_view(il::Block::DIRECTION),
       frame.normal,
-      result_view(il::denoised_occlusion_direction, il::history_occlusion_direction, il::occlusion_direction_target),
+      result_view(il::Block::OCCLUSION_DIRECTION),
       ambient != nullptr && ambient->sky_weight_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->sky_weight_view.Get())} : fallback_input,
       fallback_input,
       fallback_input,
@@ -1199,7 +1299,6 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   static std::atomic_flag recorded = {};
   LogLightOnce(&recorded, reshade::log::level::info,
                "GT-VBGI commands recorded; effect=", width, "x", height,
-               " noise=IS-FAST",
                " full_resolution=", frame.width, "x", frame.height,
                " scale=", constants.diffuse_resolution_divisor,
                " directions=", constants.diffuse_direction_count,
@@ -1207,7 +1306,6 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                " ambient_occlusion_strength=", constants.ambient_occlusion_strength,
                " diffuse_bounce_strength=", constants.diffuse_bounce_strength,
                " multiple_bounces=", multiple_bounces,
-               " temporal=", temporal_ready,
                " debug_view=", constants.indirect_lighting_debug_view,
                "; command submission is not GPU completion");
 }
@@ -1541,18 +1639,21 @@ inline void ApplyLightPasses(reshade::api::command_list* cmd_list, const ShaderI
         .specular = {reinterpret_cast<uintptr_t>(specular.Get())},
         .scattering_copy = {reinterpret_cast<uintptr_t>(scattering_copy.Get())},
         .prepared_source = {reinterpret_cast<uintptr_t>(prepared.Get())},
+        .geometry = geometry.Get(),
+        .geometry_first = geometry_first,
+        .geometry_count = geometry_count,
         .width = width,
         .height = height,
     };
     mgsv::ao::Apply(submitted_frame, submitted, constants, temporal_inputs::Read(submitted->get_device(), submitted_frame.depth));
     mgsv::rendering::d3d11_compute_state::Restore(submitted, previous_state);
   };
-  if (geometry != nullptr && mgsv::rendering::submission::Schedule(cmd_list, {.run = apply})) return;
-
-  // Without a constants copy or a free submission slot, record the chain
-  // directly on this context.
-  const mgsv::rendering::submission::ExecutionGuard execution_guard;
-  apply(cmd_list, {.first = true});
+  // The chain's D3D12 submission needs the executing context. Without a
+  // constants copy or a free submission slot the frame keeps native light.
+  if (geometry == nullptr || !mgsv::rendering::submission::Schedule(cmd_list, {.run = apply})) {
+    static std::atomic_flag reported = {};
+    LogLightOnce(&reported, reshade::log::level::warning, "GT-VBGI skipped: no constants copy or submission slot");
+  }
 }
 
 }  // namespace mgsv::lighting

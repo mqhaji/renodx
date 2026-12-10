@@ -16,7 +16,11 @@ cbuffer CameraHistory : register(b1) {
   float2 current_jitter_uv;
   float2 previous_jitter_uv;
   float velocity_projection_jitter_scale;
-  uint3 history_padding;
+  // Whether the diffuse chain's previous results can be read (its D3D12 passes).
+  uint history_usable;
+  // Whether the previous frame's camera is known, so the matrices here lead to it.
+  uint previous_camera_known;
+  uint history_padding;
   // Turns a view-space direction of the previous frame into this frame's view.
   row_major float3x4 previous_to_current_view;
 }
@@ -27,6 +31,9 @@ cbuffer CameraHistory : register(b1) {
 // depth, so it is compared with the current depth, more loosely.
 static const float CAMERA_DEPTH_TOLERANCE = 0.05;
 static const float OBJECT_DEPTH_TOLERANCE = 0.15;
+// The most a view depth or its tolerance is stored as, inside the range of the
+// 16-bit float images that hold them. The sky lies beyond it.
+static const float MAX_STORED_DEPTH = 60000.0;
 
 // The view depth change across spacing pixels in each direction, taken on the
 // side that continues the surface so an edge does not widen the test. The cap

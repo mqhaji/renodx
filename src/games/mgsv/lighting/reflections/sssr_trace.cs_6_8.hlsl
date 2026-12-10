@@ -1,25 +1,40 @@
 // SPDX-License-Identifier: MIT
 #include "common.hlsli"
 
-// Enhanced reflection trace. For each receiver, sample 1 to 4 GGX reflection
-// directions and march each through the depth pyramids. A hit gathers
-// linear scene radiance; the rest falls back to the saved environment.
-// reflected_light holds the averaged demodulated light (material response
-// divided out) and normalized hit distance in NRD REBLUR packing.
-// environment_weight holds the importance weight left for the environment in
-// RGB and, in alpha, the fraction of rays not blocked by geometry.
+// Enhanced reflection trace, run on D3D12 in the diffuse chain's submission,
+// before the game composes the frame. For each receiver, sample one GGX
+// reflection direction and march it through this frame's depth pyramids. A hit
+// gathers the previous frame's lit scene where the hit surface was then; the
+// rest falls back to the environment light the game gave the receiver in the
+// previous frame.
+// reflected_light holds the demodulated light (material response divided out)
+// and normalized hit distance in NRD REBLUR packing. environment_weight holds
+// the importance weight left for the environment in RGB and, in alpha, whether
+// the ray was not blocked by geometry. The other two outputs are NRD's guides.
 
 Texture2D<float> depth_pyramid : register(t0);
-Texture2D<float4> source_radiance : register(t1);
+// The previous frame's scene before its reflections were added: linear light,
+// with the G-buffer's view depth in alpha (0: no usable color).
+Texture2D<float4> previous_scene : register(t1);
 Texture2D<float4> normals : register(t2);
 Texture2D<float4> materials : register(t3);
 Texture2D<float4> brdf_table : register(t4);
 Texture2D<float2> sampling_noise : register(t5);
-Texture2D<float4> saved_environment : register(t6);
+// The environment light composition gave each pixel in the previous frame,
+// with its fog transmission in alpha (negative: none).
+Texture2D<float4> previous_environment : register(t6);
 // Each cell's farthest depth, from level 1 up.
 Texture2D<float> farthest_pyramid : register(t7);
+// Per pixel: previous-minus-current UV motion without jitter, the view depth
+// the surface had in the previous frame and how far a record of it may differ.
+Texture2D<float4> motion : register(t8);
+// The environment light the game's light draws added in this frame, before
+// its occlusion and fog (alpha below 0.5: not captured).
+Texture2D<float4> captured_environment : register(t9);
 RWTexture2D<float4> reflected_light : register(u0);
 RWTexture2D<float4> environment_weight : register(u1);
+RWTexture2D<float4> normal_roughness_output : register(u2);
+RWTexture2D<float> view_depth_output : register(u3);
 
 // Under clutter (gratings, railings) a ray can need far more steps than
 // this; one that runs out takes the environment. 96 resolves as many rays as
@@ -42,11 +57,11 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   const float3 endpoint = origin + direction * ray_length;
   if (!(ray_length > 0.0) || !(endpoint.z > 0.0)) return false;
   const float2 size = float2(reflection_size);
-  const float2 start = ((origin.xy / (origin.z * current_scene.projection_parameters.xy) + current_scene.camera_center_offset.xy)
+  const float2 start = ((origin.xy / (origin.z * projection_parameters.xy) + camera_center_offset)
                             * float2(0.5, -0.5)
                         + 0.5)
                        * size;
-  const float2 end = ((endpoint.xy / (endpoint.z * current_scene.projection_parameters.xy) + current_scene.camera_center_offset.xy)
+  const float2 end = ((endpoint.xy / (endpoint.z * projection_parameters.xy) + camera_center_offset)
                           * float2(0.5, -0.5)
                       + 0.5)
                      * size;
@@ -66,7 +81,7 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   // accepting any crossed depth. The slab's back is nearer for a nearer
   // surface, so a ray behind the back of a cell's farthest surface is behind
   // every surface in the cell.
-  const float footprint = 1.0 + abs(current_scene.projection_parameters.y) * (2.0 / size.y);
+  const float footprint = 1.0 + abs(projection_parameters.y) * (2.0 / size.y);
   float current = epsilon;
   int level = 0;
   [loop] for (uint step = 0u; step < MAX_TRACE_STEPS && current < last; ++step) {
@@ -85,7 +100,7 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
     const float raw_depth = depth_pyramid.Load(int3(cell, level));
     float farthest_depth = raw_depth;
     if (level > 0) farthest_depth = farthest_pyramid.Load(int3(cell, level));
-    const float surface_inverse_z = (raw_depth - current_scene.projection_parameters.w) / current_scene.projection_parameters.z;
+    const float surface_inverse_z = (raw_depth - projection_parameters.w) / projection_parameters.z;
     const float inverse_z0 = lerp(inverse_start, inverse_end, current);
     const float inverse_z1 = lerp(inverse_start, inverse_end, next);
     // Background, or a depth that is not a number, has no surface to hit.
@@ -126,6 +141,20 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   return false;
 }
 
+// The previous frame's pixel that showed the surface now at pixel. False
+// where it was off screen, something else was there, or that frame cannot be
+// read.
+bool FindPreviousPixel(int2 pixel, out int2 previous) {
+  previous = 0;
+  if ((reflection_flags & 4u) == 0u) return false;
+  const float4 moved = motion.Load(int3(pixel, 0));
+  const float2 uv = (float2(pixel) + 0.5) / float2(reflection_size) - current_jitter_uv + moved.xy + previous_jitter_uv;
+  if (any(uv < 0.0) || any(uv >= 1.0)) return false;
+  previous = int2(uv * float2(reflection_size));
+  const float recorded = previous_scene.Load(int3(previous, 0)).a;
+  return recorded > 0.0 && abs(recorded - moved.z) <= moved.w;
+}
+
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= reflection_size)) return;
   const int2 pixel = id.xy;
@@ -133,7 +162,15 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   environment_weight[pixel] = float4(0.0, 0.0, 0.0, 1.0);
   const float4 guide = normals.Load(int3(pixel, 0));
   const float4 material = materials.Load(int3(pixel, 0));
-  if (guide.a < 0.0 || material.a <= 0.0) return;
+  // A surface that is not a receiver, or has no reflection rate, is not
+  // traced and the resolve writes its result itself. It lies outside NRD's
+  // denoising range: its zero light would be blurred into reflective pixels
+  // beside it on the same plane.
+  if (guide.a < 0.0 || material.a <= 0.0) {
+    normal_roughness_output[pixel] = NRD_FrontEnd_PackNormalAndRoughness(float3(0.0, 0.0, 1.0), 1.0, 0.0);
+    view_depth_output[pixel] = 1e6;
+    return;
+  }
 
   // The receiver, material response and tangent frame are shared by all rays.
   // Directions are sampled from the GGX lobe, so each hit distance tracks the
@@ -141,7 +178,10 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   // and multiple scattering below.
   const float3 position = GetReflectionPosition(float2(pixel) + 0.5, depth_pyramid.Load(int3(pixel, 0)));
   const float3 view = normalize(-position);
+  // Normals facing away from the camera are flipped, for NRD's guide too.
   const float3 normal = guide.xyz * (dot(guide.xyz, view) < 0.0 ? -1.0 : 1.0);
+  normal_roughness_output[pixel] = NRD_FrontEnd_PackNormalAndRoughness(normalize(mul(view_to_world, float4(normal, 0.0))), guide.a, 0.0);
+  view_depth_output[pixel] = position.z;
   const float3 tangent = normalize(cross(abs(normal.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0), normal));
   const float3 bitangent = cross(normal, tangent);
   const float3 local_view = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
@@ -162,9 +202,16 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   const float view_root = sqrt(a2 + (1.0 - a2) * no_v * no_v);
 
   // A single nonnegative estimate includes both screen and environment light.
-  // Demodulate the saved environment by this receiver's material response and
-  // fog transmission; the resolve restores that response exactly once.
-  const float4 environment = saved_environment.Load(int3(pixel, 0));
+  // Demodulate the environment by this receiver's material response and fog
+  // transmission; the resolve restores that response exactly once. The
+  // environment is the one composition gave this surface in the previous
+  // frame. A surface that was not on screen then takes this frame's captured
+  // environment light, which lacks the game's occlusion and the cubes its
+  // materials and rain add, until the next frame.
+  int2 previous_pixel;
+  float4 environment = float4(0.0, 0.0, 0.0, -1.0);
+  if (FindPreviousPixel(pixel, previous_pixel)) environment = previous_environment.Load(int3(previous_pixel, 0));
+  if (!(environment.a >= 0.0) || !all(isfinite(environment))) environment = float4(captured_environment.Load(int3(pixel, 0)).rgb, 1.0);
   const float3 energy = response.energy * material.a * environment.a;
   const float3 fallback = select(energy > 1e-20, environment.rgb / max(energy, 1e-20), 0.0);
   const float bias = max(1e-4, abs(position.z) * 1e-5);
@@ -216,23 +263,26 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
       // unresolved exits use a long distance, never a false zero-distance hit.
       if (!sky_hit) hit_distance_for_denoiser = hit_distance;
       if (sky_hit || (all(isfinite(hit_normal.xyz)) && dot(hit_normal.xyz, -direction) > 0.0)) {
-        // The hit pixel's own color: a filtered read would mix in the
-        // background across a silhouette.
-        const float4 source = source_radiance.Load(int3(hit_pixel, 0));
-        if (source.a > 0.0 && all(isfinite(source))) {
+        // The hit surface's color is not known yet in this frame, so it comes
+        // from the previous frame's pixel that showed the surface: that
+        // pixel's own color, since a filtered read would mix in the background
+        // across a silhouette. A surface that pixel did not show (newly in
+        // view, or the first frame) takes the environment, unblocked.
+        blocked = false;
+        int2 previous_hit;
+        if (FindPreviousPixel(hit_pixel, previous_hit)) {
           // Fade screen light out near the screen edge, where the next ray
           // leaves the screen and takes the environment; the faded share
           // takes the environment too, unblocked.
           const float edge = min(min(hit_uv.x, hit_uv.y), min(1.0 - hit_uv.x, 1.0 - hit_uv.y));
           const float confidence = smoothstep(0.0, 0.025, edge);
-          light = source.rgb * weight * confidence;
-          remaining_weight = weight * (1.0 - confidence * saturate(source.a));
-          blocked = false;
+          light = previous_scene.Load(int3(previous_hit, 0)).rgb * weight * confidence;
+          remaining_weight = weight * (1.0 - confidence);
         }
       }
     }
-    // Confirmed geometry blocks the environment only where its own color is
-    // unknown. Accepted screen radiance already contains visibility.
+    // Confirmed geometry blocks the environment only where it faces away from
+    // the ray. Accepted screen radiance already contains visibility.
     light += fallback * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
   }
   const float normalized_distance = REBLUR_FrontEnd_GetNormHitDist(hit_distance_for_denoiser, position.z, hit_distance_parameters, guide.a);

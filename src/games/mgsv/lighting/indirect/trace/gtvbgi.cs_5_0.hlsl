@@ -10,20 +10,19 @@
 // The same samples give ambient visibility (AO) and the diffuse light bounced
 // from newly blocked angles (GI).
 //
-// Reads native reverse-Z depth, encoded normals, IS-FAST noise, and linear
-// pre-exposed source radiance (prepared by CopyBuffer, or rebuilt here from the
-// source inputs when it is missing).
+// Reads what the hand-off pass (gtvbgi_source) writes: native reverse-Z depth
+// with the foliage mark, each receiver's encoded normal, and linear
+// pre-exposed source radiance, with IS-FAST noise.
 // Writes GI and AO to lighting_output, the GI's change with facing to
 // direction_output and the blocked share's direction to
 // occlusion_direction_output, packed as in indirect_diffuse.hlsli, and debug
-// views to diagnostic_output. The temporal pass (gtvbgi_temporal)
-// averages GI and AO over frames, NRD denoises them, and the application pass
+// views to diagnostic_output. On D3D12 the temporal pass (gtvbgi_temporal)
+// averages GI and AO over frames and NRD denoises them; the application pass
 // (gtvbgi_add) applies AO only to native ambient and adds GI.
 
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"
-#include "../source_radiance.hlsli"
 
 #define AO_PI 3.14159265358979323846
 // Each mask bit covers an equal share of the slice's cosine-weighted measure.
@@ -39,13 +38,12 @@
 // across a shaded pixel's hemisphere and lit it with a sunlit surface it cannot
 // see: red specks that flashed from frame to frame. Up to 4 units they are gone.
 #define AO_MAX_OCCLUDER_THICKNESS 4.0
-// Foliage (grass, bushes and tree leaves) is G-buffer material 43. A direction
-// that only foliage blocks keeps this share of the ambient light, through the
+// A direction that only foliage (grass, bushes and tree leaves, marked in the
+// depth's lowest bit) blocks keeps this share of the ambient light, through the
 // leaves and the gaps between them smaller than a pixel; where two or more
 // separate leafy occluders cover it, its square. Opaque blocking turned bushes
 // into dark blobs.
-#define AO_FOLIAGE_MATERIAL 43u
-#define AO_FOLIAGE_PASS     0.5
+#define AO_FOLIAGE_PASS 0.5
 // The least cosine between a sample's direction and the receiver's normal
 // used to weight it in the GI's direction, so a sample near the horizon
 // cannot outweigh the rest.
@@ -59,15 +57,12 @@
 #define AO_SURFACE_SLOPE 0.25
 
 Texture2D<float4> depth_buffer : register(t0);
-Texture2D<float4> normal_buffer : register(t1);
-Texture2DArray<float2> fast_noise : register(t6);
-Texture2D<float4> native_material : register(t7);
-
-Texture2D<float4> source_diffuse : register(t3);
-Texture2D<float4> source_albedo : register(t4);
-Texture2D<float4> clean_material : register(t11);
-Texture2D<uint4> material_owner : register(t12);
-Texture2D<float4> prepared_source : register(t13);
+// At lighting resolution: the normal of each lighting pixel's receiver.
+Texture2D<float4> receiver_normal : register(t1);
+// Linear, pre-exposed outgoing radiance of each full-resolution pixel.
+Texture2D<float4> source_radiance : register(t2);
+// The 32 noise layers of 128 x 128, stacked top to bottom.
+Texture2D<float2> fast_noise : register(t3);
 RWTexture2D<float4> direction_output : register(u0);
 RWTexture2D<float4> lighting_output : register(u1);
 RWTexture2D<float4> diagnostic_output : register(u2);
@@ -188,22 +183,6 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
                     : uint2(GetSectorMask(sectors.x, sectors.z), GetSectorMask(sectors.x, sectors.y));
 }
 
-// Linear, pre-exposed outgoing radiance of one full-resolution pixel (albedo
-// was decoded by its sRGB view): the prepared source where it exists, else
-// rebuilt from the source inputs. Alpha only flags a cube-material fallback.
-float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
-  // One return: FXC reports a value returned early from a branch as
-  // potentially uninitialized.
-  float4 source;
-  [branch] if (prepared_available) {
-    source = prepared_source.Load(int3(pixel, 0));
-  } else {
-    source = LoadSourceRadiance(source_diffuse, source_albedo, native_material, clean_material, material_owner,
-                                pixel, uint2(buffer_width, buffer_height), normal_buffer.Load(int3(pixel, 0)), depth, true);
-  }
-  return source;
-}
-
 [numthreads(8, 8, 1)] void main(uint3 thread_id : SV_DispatchThreadID) {
   // 1. Pick one full-resolution receiver for this lighting pixel. The lighting
   // grid is rounded up, so clamp its last receiver to the render edge.
@@ -211,9 +190,6 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   uint ao_width, ao_height;
   lighting_output.GetDimensions(ao_width, ao_height);
   if (ao_pixel.x >= ao_width || ao_pixel.y >= ao_height) return;
-  uint prepared_width, prepared_height;
-  prepared_source.GetDimensions(prepared_width, prepared_height);
-  const bool prepared_available = prepared_width == buffer_width && prepared_height == buffer_height;
   const int diagnostic = (int)CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW;
   // Debug views 2 to 6 read diagnostic_output. Fill it first so pixels that
   // exit early still show a defined value.
@@ -239,17 +215,17 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
   // when it faces away; this changes smoothly, unlike flipping the whole
   // normal.
   const float2 pixel = float2(receiver_pixel);
-  float3 normal = DecodeNormal(normal_buffer.Load(int3(receiver_pixel, 0)).xyz);
+  float3 normal = DecodeNormal(receiver_normal.Load(int3(ao_pixel, 0)).xyz);
   const float3 surface_position = ViewPos(pixel, z);
   const float3 surface_view = normalize(-surface_position);
   normal -= 2.0 * min(dot(normal, surface_view), 0.0) * surface_view;
   // The search's samples are rebuilt at the pixel centers whose depth they
   // read (below), so the receiver's own surface lies on its plane and does not
   // shade it. What is left to clear is rounding. The scene depth is a 32-bit
-  // float, so the view depth it gives is good to about one part in 2^23: the
-  // receiver and a neighbor can each be half of that off, and rebuilding their
-  // positions rounds about as much again. Four parts in 2^23 of the view depth
-  // cover both. Keep the biased point on the view-facing side of the receiver
+  // float whose lowest bit holds the foliage mark, so the receiver's view depth
+  // and a neighbor's can each be one part in 2^23 off, and rebuilding their
+  // positions rounds about half as much again. Four parts in 2^23 of the view
+  // depth cover both. Keep the biased point on the view-facing side of the receiver
   // plane; half the available distance leaves a margin for nearly tangent
   // normals.
   const float offset = min(4.76837158e-7 * z, 0.5 * max(dot(normal, -surface_position), 0.0));
@@ -315,8 +291,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     // texels.
     const uint sample_index = (noise_frame * (uint)slices + (uint)slice) & 31u;
     float4 phases;
-    phases.xy = fast_noise.Load(int4(noise_pixel, sample_index, 0));
-    phases.zw = fast_noise.Load(int4((noise_pixel + uint2(96u, 72u)) & 127u, sample_index, 0));
+    phases.xy = fast_noise.Load(int3(noise_pixel.x, noise_pixel.y + 128u * sample_index, 0));
+    phases.zw = fast_noise.Load(int3(((noise_pixel + uint2(96u, 72u)) & 127u) + uint2(0u, 128u * sample_index), 0));
     // Map the 256 stored ranks to bin centers, excluding exact zero/one.
     phases = (phases * 255.0 + 0.5) / 256.0;
     const float2 slice_direction = SampleCosineSliceDirection(normal_xy, (float(slice) + phases.x) / float(slices));
@@ -422,7 +398,8 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
         const float sample_depth = depth_buffer.Load(int3(sample_pixel, 0)).x;
         const float sample_z = LinearZ(sample_depth);
         uint covered = 0u;
-        bool foliage = false;
+        // The hand-off marks foliage in the depth's lowest bit.
+        const bool foliage = (asuint(sample_depth) & 1u) != 0u;
         // The sectors whose light this sample sends: its own slab.
         uint lit_sectors = 0u;
         // Native reverse-Z zero is background, not a finite surface slab.
@@ -458,9 +435,6 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
                                               normal_angle, cos_n, sin_n, cdf_scale, sector_offset);
           covered = masks.x;
           lit_sectors = masks.y;
-          [branch] if (covered != 0u) {
-            foliage = (uint)round(saturate(native_material.Load(int3(sample_pixel, 0)).b) * 255.0) == AO_FOLIAGE_MATERIAL;
-          }
         }
         // 5. Gather radiance only for newly covered diffuse sectors. Sectors
         // the occluder blocks but its sample does not light still block; they
@@ -499,7 +473,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
             // Black is a valid source. One that is not finite adds no light
             // but still blocks: marking the result invalid instead would
             // void the GI of every receiver whose search reaches that pixel.
-            const float3 radiance = LoadTraceSource(sample_pixel, sample_depth, prepared_available).rgb;
+            const float3 radiance = source_radiance.Load(int3(sample_pixel, 0)).rgb;
             if (all(isfinite(radiance))) {
               const float fresh_coverage = float(countbits(fresh)) / float(AO_SECTORS);
               // Foliage sends its light from the share it does not pass. A
@@ -585,7 +559,7 @@ float4 LoadTraceSource(int2 pixel, float depth, bool prepared_available) {
     if (diagnostic == 4) value = gi_valid ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     if (diagnostic == 5) {
       // What the search gathers from this pixel when it is a source.
-      value = LoadTraceSource(receiver_pixel, depth, prepared_available).rgb;
+      value = source_radiance.Load(int3(receiver_pixel, 0)).rgb;
       value = all(isfinite(value)) ? clamp(value, 0.0, 65504.0) : float3(1.0, 0.0, 0.0);
     }
     diagnostic_output[ao_pixel] = float4(value, 1.0);

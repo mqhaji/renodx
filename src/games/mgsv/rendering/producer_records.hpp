@@ -23,7 +23,6 @@
 #include <include/reshade.hpp>
 
 #include "../engine/views.hpp"
-#include "../lighting/reflections/inputs.hpp"
 #include "../reconstruction/camera_state.hpp"
 #include "inputs.hpp"
 
@@ -66,7 +65,6 @@ struct Snapshot {
   uint32_t camera_sample = 0u;
   bool jitter_valid = false;
   bool valid = false;
-  std::shared_ptr<const reflections::Inputs> reflection_inputs;
 };
 
 enum class ProducerKind : uint8_t {
@@ -74,7 +72,6 @@ enum class ProducerKind : uint8_t {
   MOTION,
   DIFFUSE_COPY,
   MATERIAL_PALETTE,
-  REFLECTION_INPUTS,
 };
 
 struct MaterialPaletteBinding {
@@ -100,7 +97,6 @@ struct Producer {
   Microsoft::WRL::ComPtr<ID3D11Resource> copy_destination;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> prepared_source;
   MaterialPaletteBinding material_palette;
-  std::shared_ptr<const reflections::Inputs> reflection_inputs;
 };
 
 struct State {
@@ -117,17 +113,15 @@ struct State {
 inline State state;
 inline std::atomic<bool> enabled = true;
 
-// Copy, material and reflection records describe lighting inputs. They do not
-// advance the scene/motion submission number that decides whether history can
-// advance.
+// Copy and material records describe lighting inputs. They do not advance the
+// scene/motion submission number that decides whether history can advance.
 inline void Publish(std::span<const Producer> producers) {
   {
     const std::unique_lock lock(state.mutex);
     // Publish the camera and motion from one list as a coherent snapshot.
     // Readers must not observe a partially updated producer sequence.
     for (const auto& producer : producers) {
-      if (producer.kind != ProducerKind::SCENE && producer.kind != ProducerKind::MOTION
-          && producer.kind != ProducerKind::REFLECTION_INPUTS) continue;
+      if (producer.kind != ProducerKind::SCENE && producer.kind != ProducerKind::MOTION) continue;
       if (producer.owner.scene == 0u) continue;
       if (state.device != producer.device) {
         state.submitted.clear();
@@ -146,10 +140,6 @@ inline void Publish(std::span<const Producer> producers) {
       auto& submitted = *entry;
       if (submitted.generation != producer.generation) {
         submitted = {.owner = producer.owner, .generation = producer.generation};
-      }
-      if (producer.kind == ProducerKind::REFLECTION_INPUTS) {
-        submitted.reflection_inputs = producer.reflection_inputs;
-        continue;  // Reflection inputs do not advance the submission number.
       }
       if (producer.kind == ProducerKind::MOTION) {
         submitted.motion = producer.motion;

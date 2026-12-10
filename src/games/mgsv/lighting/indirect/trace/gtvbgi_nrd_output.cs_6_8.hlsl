@@ -2,7 +2,8 @@
 // Copyright and license notices: ../README.md#credits-and-license.
 
 // Turns NRD's denoised diffuse signal back into the trace result's packing
-// for the application, at the diffuse lighting resolution. NRD filters only
+// for the application, on D3D12 at the diffuse lighting resolution. Its three
+// outputs are the images D3D11 reads. NRD filters only
 // the bounce light and visibility, so the GI's change with facing and the
 // blocked share's direction come from the temporal pass's averages, scaled to
 // NRD's results as that pass scales them when it clamps its history. Pixels
@@ -21,6 +22,12 @@ RWTexture2D<float4> result_output : register(u0);
 RWTexture2D<float4> direction_output : register(u1);
 RWTexture2D<float4> occlusion_direction_output : register(u2);
 
+cbuffer DenoiserConstants : register(b2) {
+  row_major float3x4 view_to_world;
+  // Bit 1: NRD did not run, so every pixel keeps the temporal pass's output.
+  uint denoiser_flags;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 thread_id: SV_DispatchThreadID) {
   const int2 lighting_pixel = int2(thread_id.xy);
@@ -33,7 +40,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   const float4 denoised = REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised_signal.Load(int3(lighting_pixel, 0)));
   // The temporal pass records a zero receiver depth where it had no usable
   // result, which are the pixels NRD skipped.
-  if (!(history_receiver.Load(int3(lighting_pixel, 0)).x > 0.0) || any(!isfinite(denoised))) {
+  if ((denoiser_flags & 2u) != 0u || !(history_receiver.Load(int3(lighting_pixel, 0)).x > 0.0) || any(!isfinite(denoised))) {
     result_output[lighting_pixel] = held;
     direction_output[lighting_pixel] = held_direction;
     occlusion_direction_output[lighting_pixel] = held_occlusion_direction;

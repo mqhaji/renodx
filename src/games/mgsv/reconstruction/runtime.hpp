@@ -26,6 +26,7 @@
 #include "../../../utils/swapchain.hpp"
 #include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
+#include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/inputs.hpp"
 #include "../rendering/producer_records.hpp"
 #include "../rendering/submission.hpp"
@@ -95,6 +96,11 @@ inline constexpr std::array TEMPORAL_MODE_OPTIONS = {
     TemporalModeOption{
         .mode = state::TemporalMode::ANALYTICAL_TAA,
         .label = "Analytical TAA",
+        .unavailable_reason = []() -> const char* {
+          return rendering::d3d12_bridge::shader_support.load(std::memory_order_acquire) == rendering::d3d12_bridge::ShaderSupport::UNSUPPORTED
+                     ? "Analytical TAA needs Direct3D 12 Shader Model 6.8, which this GPU or Windows version does not provide. Update Windows and the graphics driver, then restart the game."
+                     : nullptr;
+        },
     },
     TemporalModeOption{
         .mode = state::TemporalMode::AMD_FSR,

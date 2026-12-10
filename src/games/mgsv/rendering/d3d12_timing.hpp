@@ -25,7 +25,6 @@ namespace mgsv::rendering::d3d12_timing {
 // Each bridge consumer is one stream. The consumer names the spans of its
 // submission, in recording order.
 enum class Stream : uint8_t {
-  REFLECTIONS,
   RECONSTRUCTION,
   DIFFUSE,
   COUNT,
@@ -72,7 +71,7 @@ struct Range {
     SUBMITTED,
   };
   State state = State::FREE;
-  Stream stream = Stream::REFLECTIONS;
+  Stream stream = Stream::RECONSTRUCTION;
   uint32_t timestamps = 0u;
   // The bridge's D3D12 fence value that covers this range's command list.
   uint64_t completion = 0u;

@@ -57,7 +57,7 @@ The game keeps rendering on D3D11. Replacements of the game's shaders inside its
 **The rule:**
 
 1. A pass that needs a D3D12-only feature runs on D3D12.
-2. A pass at a place where a D3D12 block already runs joins the block and is written for D3D12, so it gets the speed features above at no extra switch.
+2. A pass at a place where a D3D12 block already runs joins the block and is written for D3D12, so it gets the speed features above at no extra switch. It stays on D3D11 only if a measurement shows it is cheaper there, for example when inputs that cannot be shared would have to be converted each frame, or when the shader itself runs faster on D3D11, as the diffuse trace does (below).
 3. A pass at a place with no block stays on D3D11, unless a measurement shows its D3D12 version saves more than the round trip it would add.
 4. Our passes that only exist to hand engine images to D3D12, by copying or converting them on D3D11, are removed once the engine creates those images shareable; D3D12 then reads the engine's images directly.
 
@@ -65,11 +65,13 @@ Applied to the D3D11 compute work the mod has today:
 
 | Pass (today on D3D11) | Plan |
 |---|---|
-| Reconstruction input preparation (`prepare_reconstruction`) | Into the reconstruction block on D3D12, reading the engine's shareable images |
-| Reflection input preparation (`prepare_reflections`) | Split (rule 3 below): what it takes from the G-buffer moves into the main block; what it takes from deferred composition (the replaceable environment light, the receivers' fog transmission, which pixels receive a reflection) stays at the reflection pass on D3D11 |
-| Diffuse AO/GI trace and application (`gtvbgi*`) | The trace moves to D3D12 only if the overlap test in section 4.2 shows a gain; the application stays on D3D11 |
+| Reconstruction input preparation (`prepare_reconstruction`) | Stays on D3D11 for now. It is a small part of the frame, depth would still be converted on D3D11, and moving it needs the engine's color and motion targets created shareable (rule 4) |
+| Reflection input preparation | Split as rule 3 below describes (built): the diffuse hand-off pass writes what the rays take from the G-buffer for the main block; what deferred composition decides (the replaceable environment light, the receivers' fog transmission, which pixels receive a reflection) is applied at the reflection pass on D3D11, where a pass also records the scene for the next frame's rays |
+| Diffuse AO/GI trace and application (`gtvbgi*`) | The trace stays on D3D11 (below). Its temporal average and the denoiser's input and output packing run in the main block; the application stays on D3D11 |
 | Output-size post-processing helpers (`post_*`) | Stay on D3D11. Most run inside the game's post-processing chain, where no block runs. Depth alignment, output-size depth and the stencil draws (the last two are pixel shaders) run at the reconstruction cut, before its hand-off; moving them after the hand-off to overlap the evaluation gained nothing, because the GPU ran the two APIs' work one after the other |
 | Contact shadows (`bend_*`) | Stay on D3D11 in the raster method: they feed the game's light draws, before the main block; replaced by ray-traced shadows in the traced methods |
+
+**The diffuse trace stays on D3D11.** Moved into the main block, the trace was run from one compiled shader on the same shared inputs through both APIs in the same session: on D3D12 it took nearly a fifth longer on an RTX 5080 (2026-12-09). Compiled by DXC for Shader Model 6.8 it took longer again on D3D12 than FXC's bytecode did. So the hand-off pass and the trace run on D3D11, and the trace's three result images are shared with the block. One shader on one GPU is not a rule for the others: a heavy pass that could run on either API is measured the same way before it moves. The reflection rays, which were written for D3D12, have not been measured on D3D11.
 
 **What a switch costs.** A switch is a round trip: D3D11 hands work to D3D12 and then waits for its result before it can continue. At the reconstruction hand-off the D3D11 timeline sat idle 0.16 to 0.36 ms longer than the D3D12 work took in clear scenes (the title, the sortie menu, the hillside, Mother Base by day), and 0.57 to 1.03 ms longer at Mother Base at night and in rain and in the sandstorm at night, which are CPU-bound. A switch also costs CPU time on the thread that submits the frame: the D3D11 signal that starts it makes the driver submit everything queued so far, 0.19 ms when an earlier hand-off in the frame had already done so and 1.03 ms when it was the first. Work on D3D12 that D3D11 never waits for is not a switch: it adds no idle time, though the work itself still takes GPU time.
 
@@ -77,9 +79,13 @@ Applied to the D3D11 compute work the mod has today:
 
 1. **One block per place, one round trip per block.** Everything D3D12 does at a place is recorded into one submission with one signal and one wait.
 2. **Work with no D3D11 input runs independently.** Updating the scene on D3D12 for ray tracing (skinning, acceleration structures) takes its inputs from the CPU (bone matrices captured when the game uploads them, the light list) or from D3D12's results. It is submitted as soon as its inputs exist, D3D11 never waits for it, and the block that needs it waits on D3D12's side, which costs nothing.
-3. **Last frame's image instead of a second block.** Reflections need lit surfaces to reflect, and they need what deferred composition decides about each receiver: its replaceable environment light, its fog transmission, and whether it receives a reflection at all. Composition runs after the main block. So reflections are split instead of getting a second block at the engine's reflection pass. The rays and their denoising run in the main block, for the pixels the G-buffer marks as possible receivers, and read last frame's lit scene: a copy the mod keeps of the image today's reflections read at the reflection pass (sky, forward models and camera fog, but no reflections, water or particles), together with last frame's depth. The engine's reflection pass then applies composition's receiver data to a finished texture, a D3D11 draw. Because the copy is taken before the reflection pass, reflections never reflect their previous result, as today. What it costs: one frame of delay in what moving objects reflect, two full-resolution copies per frame, and rays for some pixels that composition then rejects. Whether the G-buffer marks receivers and their roughness well enough is checked first; the roadmap gates the change on that and on the delay, and if either fails, reflections keep a separate block at the reflection pass and the frame makes three round trips.
+3. **Last frame's image instead of a second block.** Reflections need lit surfaces to reflect, and they need what deferred composition decides about each receiver: its replaceable environment light, its fog transmission, and whether it receives a reflection at all. Composition runs after the main block. So reflections are split instead of getting a second block at the engine's reflection pass. The rays and their denoising run in the main block, for the pixels the G-buffer marks as possible receivers, and read last frame's lit scene: a record the mod keeps of the image at the reflection pass (sky, forward models and camera fog, but no reflections, water or particles), together with last frame's depth. The engine's reflection pass then applies composition's receiver data to a finished texture, a D3D11 draw. Because the copy is taken before the reflection pass, reflections never reflect their previous result, as today. What it costs: one frame of delay in what moving objects reflect, the scene record written each frame, and rays for some pixels that composition then rejects. Built 2026-12-09, so the frame makes two round trips. With the camera turning in rain at night the reflections showed no trails and matched the separate block side by side. Moving characters and vehicles have not been compared yet; if their delay shows, reflections go back to a block of their own at the reflection pass and the frame makes three round trips.
 4. **Whole passes move, not pieces.** In the traced methods the engine's lighting draws are replaced by one D3D12 pass in the main block, instead of a switch for each light draw.
 5. **Overlap is measured, not assumed.** Independent D3D12 work may run on a compute queue beside the game's graphics work. A test at the reconstruction hand-off, on D3D12's direct queue, found the two APIs' work running one after the other on this GPU; a compute queue has not been tried. Overlap is kept only where a measurement shows a gain.
+
+**Shader model.** The mod's D3D12 shaders target Shader Model 6.8, the newest model that both RTX 20-series GPUs and the Steam Deck (vkd3d-proton) report. The mod uses the D3D12 runtime built into Windows, so the model is whatever that runtime and the driver provide. Bringing a newer runtime with the mod through the Agility SDK's device factory, which the DirectX specification says needs no Developer Mode, has not been tried. When the game creates its swap chain, the mod checks for Shader Model 6.8 and resource binding tier 3; where either is missing, Global Illumination and Analytical TAA are unavailable with a red note, and the SDK upscalers keep working. Shader Model 6.9 (NVIDIA only) and work graphs (not on the Deck) are not used.
+
+**Sharing between the APIs.** Every image shared between D3D11 and D3D12 is to be a `Texture2D` in a format that every shared-resource tier guarantees (RGBA8, BGRA8, RGB10A2 or RGBA16F): the Steam Deck reports tier 0, and under Proton only 2D textures can be shared. Images the main block both makes and reads stay on D3D12. Several images shared today by the diffuse denoising, the reflections and reconstruction use other formats; each is packed into an allowed format or stops being shared as the block grows. Whether the mod's D3D12 path works on the Deck has not been tested.
 
 **The main block** runs at the diffuse hand-off, before the first skin scatter. Everything it needs is complete there: the G-buffer, depth, motion, the sun's shadow maps and the engine's direct light. Its float inputs (scene color and both motion images) can be engine targets created shareable, read without copies; the 8-bit G-buffer can be shared after a change to a typed format, if the G-buffer pass does not slow down; depth and every shadow map can never be shared, because D3D11 does not share depth-stencil resources, so those are converted, and for the 8192×8192 sun atlas only the cascades the block reads. The engine draws its fog image once, at the start of the frame, so the main block can overwrite it before deferred composition reads it, provided no pass in between reads it; ten captures of the unmodified game showed none (deferred composition is its first reader).
 
@@ -88,13 +94,17 @@ Applied to the D3D11 compute work the mod has today:
 | Pass | API |
 |---|---|
 | G-buffer, the engine's ambient and light draws with our shadow filtering | D3D11 |
-| Main block: fog volume, reflection rays and their denoising | D3D12 |
+| Fog volume, at the main block's place | D3D11 (below) |
+| Diffuse hand-off and trace | D3D11 |
+| Main block: the diffuse light's temporal average and denoising, reflection rays and their denoising | D3D12 |
 | Skin scatter, composition (fog applied), sky, forward models | D3D11 |
 | Reflection composite at the engine's reflection pass, and the copies kept for the next frame | D3D11 |
 | Particles, water ports, thermography | D3D11 |
 | Reconstruction | D3D12 |
 | Post-processing, HUD | D3D11 |
 | Frame generation and presentation | D3D12, no return |
+
+The fog volume runs where the main block starts, so rule 2 puts it in the block unless it is cheaper on D3D11. Against D3D12: its visibility pass reads the sun's shadow maps, which cannot be shared and would be converted each frame, and its output is the engine's 3D volume, which Proton cannot share. It stays on D3D11 in the raster method. A D3D12 version was not built: the diffuse trace, which needs no conversion, ran slower on D3D12 (above), and the fog's passes would pay for the conversions as well. In the path-traced method it is in the block, which fogs the traced layers from it.
 
 **Ray traced:** the same, with ray-traced shadows and the engine's direct lighting computed in the main block. The engine's light draws and its local-light shadow maps are skipped. The sun's shadow maps stay as long as forward shaders (particles, rivers, lit forward models) read them.
 
@@ -112,7 +122,7 @@ Applied to the D3D11 compute work the mod has today:
 
 The engine's light, reflection and ambient draws are skipped, as are its forward draws of glass and water, which the path tracer already traced. The traced layers (glass and water in front of the G-buffer) are kept apart from the opaque result: the main block fogs each layer at the layer's depth from the fog volume and lights its rays that leave the scene with the sky, and the layers are composited after composition and the sky. Particles stay rasterized and are lit from a volume the path tracer fills.
 
-**Round trips per frame:** two for every method, the main block and reconstruction, the same as today's raster frame (today the diffuse pass runs on D3D11, and the reflections and reconstruction each make one). Frame generation adds a one-way hand-off at the end of the frame. Moving the diffuse pass to D3D12 without moving the reflection rays into the same block would make three.
+**Round trips per frame:** two for every method, the main block and reconstruction. Frame generation adds a one-way hand-off at the end of the frame.
 
 **Why not one block from the start of the frame to reconstruction.** As more passes are replaced, the main block grows; in the path-traced method it already covers everything from the end of the G-buffer to composition. Making it reach from the start of the frame would mean moving the rest onto D3D12 as well: the G-buffer (about 220 material shaders, terrain, foliage, decals, rain and wetness, skin, instanced clones, each draw's state and constants every frame), the shadow maps the forward shaders still read, and the transparent effects (about 130 particle shaders, liquids, heat haze, camouflage, footprints). That is a port of most of the engine's renderer, it would have to reproduce every effect the game draws, and it would give up the rule that primary surfaces keep the game's materials. What it would save is the remaining round trips, 0.2 to 1 ms each depending on the scene. So the block grows only where a pass is worth replacing anyway, never to remove a switch.
 
@@ -138,7 +148,7 @@ Today's visibility-bitmask pass (GT-VBGI), at a quarter of the pixels by default
 Planned, from the earlier gather plan (`build/analysis/mgsv/mgsv-gi-unified-20261118/PLAN.md`, step 3):
 
 - A pyramid that stores the nearest surface's depth together with its source light, so one read gives both, and fewer steps where the pyramid makes them redundant.
-- A test of whether a D3D12 gather started right after the G-buffer overlaps the game's shadow and light draws. The trace moves to D3D12 only if it measurably does; without overlap a D3D12 gather would only add a round trip.
+- A test of whether a D3D12 gather started right after the G-buffer overlaps the game's shadow and light draws. The trace moves to D3D12 only if the overlap gains more than the trace loses there (section 3.1); without overlap a D3D12 gather would only add a round trip.
 
 The gather keeps what today's diffuse chain has: NRD's REBLUR diffuse denoiser on the D3D12 bridge at lighting resolution, beside a history that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. The history also averages the direction fits, which are scaled to NRD's result. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, which Global Illumination requires.
 
@@ -346,7 +356,7 @@ Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 
 DLSS Ray Reconstruction is selectable under the Ray Traced method and forced under Path Traced.
 
-**Stated dependencies.** Global Illumination needs the RenoDX tone mapper, NRD.dll and temporal reconstruction (today's rule). Ray Traced and Path Traced need a ray-tracing GPU. Path Traced needs an RTX GPU for Ray Reconstruction. Frame generation needs the D3D12 presentation path; DLSS Frame Generation needs an RTX 40-series GPU or newer.
+**Stated dependencies.** Global Illumination needs the RenoDX tone mapper, NRD.dll, D3D12 Shader Model 6.8 and temporal reconstruction (today's rule); Analytical TAA needs Shader Model 6.8 too. Ray Traced and Path Traced need a ray-tracing GPU. Path Traced needs an RTX GPU for Ray Reconstruction. Frame generation needs the D3D12 presentation path; DLSS Frame Generation needs an RTX 40-series GPU or newer.
 
 **Debug views** live in the Advanced sections: the gather's and the reflections' stages as today, fog slices and sun visibility, the water surface record, and for the traced methods the acceleration structure against the G-buffer, screen-probe placement and rays, the radiance cache and emitter pairing.
 
