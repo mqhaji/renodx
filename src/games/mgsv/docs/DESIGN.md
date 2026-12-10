@@ -38,9 +38,9 @@ One setting, **Lighting Method**, selects how Enhanced lighting is computed. The
 |---|---|---|---|
 | Needs | Any supported GPU | A ray-tracing GPU and the scene on D3D12 | The same, plus DLSS Ray Reconstruction |
 | Direct light | The engine's lights; PCSS and contact shadows | The engine's lights; ray-traced shadows for every light | Sampled and shadowed by rays at every bounce |
-| Diffuse indirect | The screen-space bitmask gather with Multiple Bounces; directions it finds open keep the game's ambient light | Screen probes whose rays are real ray queries, over the bitmask gather | Paths, ended in a radiance cache |
+| Diffuse indirect | The screen-space bitmask gather with Multiple Bounces; directions it finds open keep the game's ambient light | Per-pixel rays as real ray queries, hits lit from a radiance cache, over the bitmask gather | Paths, ended in a radiance cache |
 | Reflections | Screen-space rays, then cube maps and sky | Rays below a roughness cutoff, probes above | Paths |
-| Forward surfaces | The game's lighting; water ports trace the screen | Lit from a volume the radiance cache fills; water and glass trace with ray queries | Traced as real surfaces |
+| Forward surfaces | The game's lighting; water ports trace the screen | Lit from a small world probe volume through the engine's ambient pair; water and glass trace with ray queries | Traced as real surfaces |
 | Denoising | A short history for diffuse; NRD for reflections | NRD; Ray Reconstruction optional | Ray Reconstruction |
 
 ### 3.1 What runs on D3D11 and what runs on D3D12
@@ -169,7 +169,7 @@ Enhanced shadows keep their method: soft filtering of the engine's shadow maps p
 
 The raster method leaves their lighting to the game: the ambient pair, the sun, nearby lights and authored cube maps. Water is ported in stage 3 (section 6), and the traced methods light the rest (sections 9 and 10).
 
-- **Fakes.** The blob shadow under a character's feet is removed where contact shadows already cover it.
+- **Flare-bomb discs.** The only fake shadow left is a dark disc under each character while a flare bomb burns (`TppHumanEffectObject2::UpdateFootShadow`); it stays until the flare's light gets a real shadow.
 - Unlit particles, screen-space effects and the HUD keep the game's shaders.
 
 ### 4.6 Quality tiers
@@ -199,13 +199,13 @@ Lighting the fog with the light record was built first and dropped. At the title
 
 **The game's painted shafts.** The light shafts the game shows under the African canopy are not fog: they are soft, additive sprite cards drawn with the transparent effects between the reflection pass and post-processing, fixed in place and blind to the shadow maps. In the captured frame they are 11 additive draws of `Prim_Poly_Softblend_DL_VF` with one 128×128 texture; the same shader draws other sprites with other textures. At the game's clear-weather density, real single-scattered shafts are far weaker than these cards (an estimate from that frame's fog constants), so the cards are kept and each card pixel is multiplied by the fog volume's sun visibility at its depth, as the lit particles are; they are dimmed only where the fog itself is dense. A texture identity that holds across runs is still to be found.
 
-**Sky environment map.** Built before the physical sky, from linear versions of the game's sky and cloud shaders evaluated for any direction (they need no depth or history; only the sun disc uses the view and projection matrices), with the fog's far value per direction, into a small environment map each frame. It serves reflections only: the reflection fallback, the oceans' hard-coded sky colors, and later every ray that misses. Diffuse sky light stays the game's baked sky light: that bake is 1.6 to 2 times brighter than the drawn sky at noon and 3.5 times in rain, and blue where the drawn sky is red at a low sun, so projecting the drawn sky would change every surface's ambient light.
+**The sun and moon discs.** The disc is a sprite inside the sky draw (`Sky_Draw_TppBaked`), clamped to 1 before the tone curve and replacing the sky behind it: at a low sun it is darker than the sky around it with a brighter ring, the sky's tint colors it, it covers about eleven times the real sun's area, it is flat, and with alpha 0 it never feeds the bright pass. It is replaced by an analytic disc of the sun's angular size with limb darkening, added to the sky in linear light with a brightness scale in place of Boost Sun Brightness, then the moon as a lit sphere with its phase from the engine's ephemeris. This needs no tables and can ship first.
 
-**Physical sky.** The four tables of Hillaire's 2020 method (transmittance, multiple scattering, sky view, aerial perspective), computed every frame for the sun and the moon. The fit has three authored things to reconcile: the drawn sky, which matches the layout of one layer of the engine's precomputed Bruneton tables (with a Mie term stronger or taller than the paper's defaults, not fitted) tinted per weather, and the sun color and sky light, which come from separate baked per-time tables in a clear and a cloudy set and do not match it. Whether that fit works is an experiment. The difference between the authored sky and the fitted sky is kept as an explicit, smooth correction with a strength control (**Authored Look**), so the game's colors survive by a stated choice and not by a hidden multiplier. Sun and moon color for surfaces, disks, clouds and fog then come from the transmittance table.
+**Physical sky.** Hillaire's 2020 tables (transmittance, multiple scattering, sky view; the engine's fog image stands in for the aerial perspective), computed every frame, with a second sky-view table for the moon. The medium is the engine's own: the Rayleigh and Mie coefficients for clear and cloudy weather and their blend sit in the sky draw's context, so they are read rather than fitted, and parity with the drawn sky is checked offline first. The drawn sky, the baked sky light and the fog differ by authored scalars of the same hue (the sky light is about 1.9 times the drawn sky at clear noon, 3.5 in rain; the fog's sky color is the sky light divided by about 2 at noon and by far more in rain and at night), and the drawn sky alone gets a tint. **Authored Look** is those numbers on top of the physical sky (level, tint, ozone), from the game's level and tint to a sky matched to the baked sky light with no tint. Surfaces keep the baked sun color and sky light; replacing them is a later, separate decision. The light surfaces use is held at 29 degrees of elevation or more (`dirLightSunLimitAngle`, one authored angle) while the sky follows the true sun; whether every method keeps that hold is decided with the sky.
 
 **Clouds.** Two draws after the sky: a ray march of 8 samples through two static noise textures on a dome that follows the camera, lit by the sun color with a fixed phase function and a flat ambient term, and camera-attached texture layers. Neither has a world position. Both are drawn in the main view by ports of the game's shaders that blend them in linear light ([guide](../atmosphere/clouds/README.md)); relighting them with the light record, the fog's phase function and multiple scattering is still to do. A cloud shadow map is marched from the same noise under a stated convention (the light at a place passes through the clouds the camera would see toward the sun from where that light crossed the camera's height, so the map is anchored to the world in the horizontal plane) and read by the sun light and the fog relative to its mean, which keeps the artists' light for the weather as the average. The texture layers cast no shadow; they could only dim the sun uniformly.
 
-**Order.** Fog first (it needs nothing else and improves every surface at once), then the clouds (their shadow map feeds the sun light and the fog), then the sky environment map (it needs the fog's far value and the cloud ports). The physical sky comes after the raster stages: nothing depends on it, and if the fit is poor for a weather type the game's tables stay.
+**Order.** Fog first (it needs nothing else and improves every surface at once), then the clouds (their shadow map feeds the sun light and the fog), then the discs, the physical sky and an environment map built from it with the cloud ports and the fog's far value: octahedral, full sphere, half floats, no disc, serving reflections only (the fallback, the oceans and rays that miss). The fog's medium and the clouds' light become physical last (stage 5).
 
 ## 6. Water
 
@@ -226,18 +226,15 @@ Wet surfaces are audited against a published wetness model before anything chang
 
 All three providers generate and pace frames on a D3D12 swap chain that their SDK creates or wraps; none documents a D3D11 path (community projects have reportedly driven DLSS Frame Generation from D3D11 through Streamline, an undocumented route). The game presents through D3D11. So the real swap chain moves to our D3D12 device: each finished D3D11 frame crosses through a shared texture and a fence, the provider's swap chain presents it, and the provider inserts the generated frames. One provider is active per run.
 
-There are two ways to get there, and the first experiment chooses between them:
+The route is a stand-in swap chain behind ReShade: the game is handed a stand-in whose back buffer is the shared texture, while ReShade and RenoDX keep working on the swap chain the game sees, and the provider's D3D12 swap chain presents. ReShade keeps the factory order this needs (read in its source). The stand-in answers the frame-latency calls itself (Streamline forbids forwarding them) and chooses the sync interval per provider. The first experiment confirms the route against the overlay, HDR10 output and pacing. Fallbacks in order: FSR and DLSS also document running the generator alone and leaving presentation to the application, so the generator can be dispatched into a D3D12 swap chain the mod owns; then an output window over the game's.
 
-- **Replace the game's swap chain.** The game is handed a stand-in swap chain whose back buffer is the shared texture. This is the published route for a D3D11 game, and it is known to work, but the project that ships it had to switch off ReShade's hooks and drive ReShade by hand. For an add-on that lives inside ReShade and uses RenoDX's HDR swap-chain handling, that is a large change.
-- **Leave the game's swap chain alone.** ReShade and RenoDX keep working on it unchanged; its finished image is copied across, its presents are withheld, and the provider's swap chain shows the frames in a window placed over the game's. Less to rebuild, but window handling, input focus and pacing have to be proven.
-
-Order of providers: FSR first, because it needs no latency SDK and a complete open example exists; then DLSS Frame Generation through Streamline on the D3D12 device, which requires Reflex markers and its sleep call in the engine's main loop; then XeSS Frame Generation, which requires Intel's latency library and cannot run beside Reflex.
+Order of providers: FSR first, because it needs no latency SDK and a complete open example exists; then DLSS Frame Generation through Streamline on the D3D12 device, which requires Reflex markers and its sleep call in the engine's main loop. XeSS Frame Generation is lowest priority: Intel's latency library is mandatory and cannot run beside Reflex, its headers are not under Intel's open license, and FSR already serves Intel GPUs. Frame generation is supported in the game's borderless mode; the windowed modes only need to work.
 
 Inputs, produced once for every provider:
 
 - **The image without the HUD**, taken before the engine's 2D list. The HUD and the camera filters are objects in that one list, sorted by priority, and the HUD clears the scene's depth part-way, so a separate HUD layer with alpha is not available cheaply. Whether each provider works from the HUD-free image and the finished frame alone is checked in its documentation first.
 - **Depth and dense motion vectors.** Forward-drawn surfaces have no motion today: water and the ocean get it from their surface record; particles and glass rely on the provider's optical flow.
-- **Camera data** latched once per frame at a known engine point: unjittered matrices, jitter, near and far planes, a reset flag on camera cuts, and a frame number that rises by exactly one. The decompile shows no setter of the engine's cut flag outside cutscene code, so cuts for aiming, binoculars, field-of-view changes and teleports come from the mod's camera records.
+- **Camera data** latched once per frame at a known engine point: unjittered matrices, jitter, near and far planes, a reset flag on camera cuts, and a frame number that rises by exactly one. The decompile shows no setter of the engine's cut flag outside cutscene code, so cuts for aiming, binoculars, field-of-view changes and teleports come from the mod's camera records. The engine's states mark the rest: every map change passes through a held fade (a black frame) with the loading flag set and no active camera for part of it, and the pause word, the title flag and the active camera pointer are readable each frame (all logged in game on 2026-12-10). The same states reset the reconstruction and denoiser histories.
 
 Conditions and limits: HDR output must be HDR10 (two providers refuse scRGB), which the add-on already uses; borderless only, which the add-on already forces; generation is off in menus, pause and loading; every history length in the lighting uses the real frame rate, not the presented one.
 
@@ -262,25 +259,25 @@ The first deliverable is a debug view that traces primary rays and compares dept
 
 The raster method with real rays wherever a ray helps. It runs on any ray-tracing GPU and denoises with NRD.
 
-- **Shadows.** The sun: one ray per pixel toward its disk, denoised. Local lights: every light can cast a shadow; one light is chosen per pixel by resampling over a world-space light grid and tested with one ray, with RTXDI's ReSTIR direct lighting as the higher setting. The engine's unshadowed lighting math is kept, so only visibility changes. At a low sun the engine's shadow-casting light is held at 26 to 27 degrees of elevation; rays can use the true sun instead, a choice made when the ray-traced method is built, and the cloud shadow map follows the same choice.
-- **Diffuse indirect.** Screen probes: one probe per 16×16 pixels placed on the depth buffer, with extra probes where depth changes sharply, each tracing an 8×8 octahedral set of directions as ray queries against the real scene, with hits lit from SHaRC, a world-space radiance cache. Directions are steered toward where last frame's probes found light and where the surface responds most. Probes are filtered against their neighbors in probe space, with hit distances limiting how far a value may spread, then accumulated over time with rejection by depth and normal instead of color clamping. Each probe is reduced to spherical harmonics and interpolated to pixels with plane weights. The bitmask gather stays as the near layer, because not every small detail is in the acceleration structure: blockers it finds light the directions they cover, the probes light the directions it finds open, and the game's ambient light is replaced there, so each direction is counted once.
-- **Reflections.** One GGX ray per pixel below a roughness cutoff; screen first, then a ray query; hits lit by the sun and the light grid with shadow rays plus the cache; screen probes above the cutoff.
-- **Forward surfaces.** Water and glass trace their reflection and refraction from the surface record. The engine gives every lit forward object an up color and a down color from one function; that function is overridden to return the traced light at the object's position, read back to the CPU every few frames from a world volume the radiance cache fills. Particles, smoke, splashes, forward models, glass, rivers and marsh then follow the scene's light, one color pair per object, with no shader replaced. This needs one more engine entry, and the read-back delay must be shown not to cause visible lag.
+- **Shadows and direct light.** The sun: one ray per pixel toward its disk, denoised, along the direction stage 2 decides (the engine holds the light surfaces use at 29 degrees of elevation or more, while the sky and the disc follow the true sun). Local lights: every light can cast a shadow; one light is chosen per pixel by sampling an explicit light table, guided by where earlier frames found light, and tested with one ray. RTXDI's ReSTIR direct lighting is an experiment only: reused samples go against Ray Reconstruction's assumption of independent samples, and after the light boxes few lights reach each place in this game. The engine's unshadowed lighting math is kept, so only visibility changes.
+- **Diffuse indirect.** Per-pixel rays as ray queries against the real scene at the gather's ray budget, hits lit from SHaRC, a world-space radiance cache built first, resolved through the spherical-harmonic output and NRD path the raster method already has, with NRD's history confidence computed in the cache's update pass. The bitmask gather stays as the near layer, because not every small detail is in the acceleration structure: blockers it finds light the directions they cover, the rays light the directions it finds open, and the game's ambient light is replaced there, so each direction is counted once. Screen probes (one per 16×16 pixels, an 8×8 octahedral set of directions each, filtered in probe space) are the alternative if per-pixel rays miss their noise gate.
+- **Reflections.** One GGX ray per pixel below a roughness cutoff found by a sweep against the reference; screen first, then a ray query; hits lit by the sun and the light table with shadow rays plus the cache; above the cutoff, the pixel's diffuse spherical harmonics.
+- **Forward surfaces, particles and fog.** Water and glass trace their reflection and refraction from the surface record. Every lit forward group except the oceans takes its up and down ambient colors from one engine job (`LightSearchJob::Do`); wrapping it and rewriting the pair at each request's destination makes particles, smoke, splashes, forward models, glass and rivers follow the scene's light with no shader replaced. The pair comes from a small world probe volume that is traced and scrolled with the camera and also lights the fog's ambient term; it is never used for G-buffer pixels, and outside it the engine's own pair stays. The cache cannot serve here: it is keyed by surfaces and holds nothing at a point in the air.
 - **Emissive forward models.** Lamps, signs and screens are drawn after lighting and are unlit. They write only the scene's depth-stencil, not the G-buffer depth the screen trace marches, so no screen ray finds them. Where an engine light sits at the same lamp, that light already lights the surroundings and the model adds nothing; counting both would double it. Elsewhere the model becomes a separate light, placed from its world bounds and colored from its material, in the light list. The pairing is decided once per model and shown in a debug view.
-- **Fog.** Sun and local-light visibility in the volume from rays: one ray per cell per frame, so every local light can cast shafts.
+- **Fog.** Sun and local-light visibility in the volume from rays: one ray per cell per frame, so every local light can cast shafts. Rays that hit surfaces take the fog from the fog model in closed form; nothing is marched inside ray shaders.
 
 ## 10. Path-traced method
 
 The highest-quality method. It requires DLSS Ray Reconstruction, which denoises and upscales in the slot reconstruction uses today, before depth of field.
 
 - **Primary surfaces.** Opaque pixels start from the game's G-buffer, which keeps the game's exact materials, decals, animation and motion vectors. Everything in front of it is traced: a camera-ray segment from the eye to the G-buffer depth against the forward set, with hits treated as real path vertices that reflect and transmit, in up to three layers per pixel. A debug mode traces true primary rays and compares them with the G-buffer. This is a choice for primary-surface fidelity; fully traced primary rays remain possible per material class.
-- **Direct light.** The sun and moon: one shadow ray toward the disk at every path vertex. Local lights: a world-space light grid feeding resampling, with ReSTIR direct lighting at the primary vertex. The sky: the physical sky's environment map, importance sampled with the sun kept out of it.
+- **Direct light.** The sun and moon: one shadow ray toward the disk at every path vertex. Local lights: the ray-traced method's guided light table at every vertex. The sky: the physical sky's environment map, importance sampled with the sun kept out of it.
 - **Emissive surfaces** are in the acceleration structure so rays find them, and models with no engine light become sampled emitters. A model paired with an engine light stays visible to the camera and in reflections but is not counted again as a light.
 - **Indirect light.** One path per pixel, the lobe chosen by chance, ended in SHaRC after a set number of diffuse or glossy bounces (the Bounces setting, two by default). The first hit is always lit fresh; the cache only ends a path, so no two histories are stacked. Turning the cache off must stay possible: that is the correctness reference.
-- **Resampling.** ReSTIR for indirect light is off by default until it is tested with Ray Reconstruction: reused samples are correlated, which many denoisers handle poorly, and the guides we have do not say how Ray Reconstruction treats them. ReSTIR GI is a middle option and ReSTIR PT an experimental top option.
+- **Resampling.** Off: NVIDIA's reference path tracer ships with reuse off under Ray Reconstruction, which prefers independent samples. Resampling is tried later only if it is shown to suit Ray Reconstruction.
 - **Transparency.** Glass and water are traced layers. Particles stay rasterized, lit from a volume the tracer fills, and reach Ray Reconstruction through its transparency inputs. Fog is applied by deferred composition to opaque surfaces, as today, and by the main block to each traced layer at the layer's depth, from the same fog volume.
-- **Caustics** come after the method is stable. Path tracing at one sample per pixel almost never finds sunlight through water (the sun is a small source seen through a mirror-like surface), so sun caustics are injected from a sun-view caustic map, upgraded to traced rays. The raster water's caustics are computed from the ripple normals in the water shader, a different and cheaper method. Glass caustics are a later, smaller item.
-- **Other vendors.** The tracer keeps its outputs split (direct and indirect, diffuse and specular, with hit distances), so NRD or another vendor's denoiser can be tried later without changing the tracer. Neither is a goal.
+- **Caustics** come from the ray-traced method's caustic map: the water surface rasterized from the sun, one refracted ray per texel, hits deposited as footprints into a cascaded map in light space, which every path vertex under water reads with the sun's path length for absorption. The raster water's caustics are computed from the ripple normals in the water shader, a different and cheaper method. Glass caustics are dropped: flat panes focus nothing.
+- **Other vendors.** Path tracing requires Ray Reconstruction; players on other GPUs get the ray-traced method's top tier and the reference mode. The tracer keeps its outputs split (direct and indirect, diffuse and specular, with hit distances). No SVGF is planned: NRD runs on any GPU and is already integrated.
 
 ## 11. Settings
 
@@ -304,9 +301,9 @@ Lighting Quality selects the raster tier (4.6), and the ray-traced tiers once st
 | Preset | `PathTracingPreset` | Performance, Balanced, Quality, Ultra, Custom | Balanced |
 | Bounces | `PathTracingBounces` | 1 to 4 diffuse or glossy bounces traced before the cache answers | 2 |
 | Mirror and Glass Depth | `PathTracingSpecularDepth` | 2 to 16 mirror or glass interactions per path | 8 |
-| Radiance Cache | `PathTracingRadianceCache` | Off, On, Directional | On |
-| Light Sampling | `PathTracingLightSampling` | Fast, Balanced, Unbiased | Balanced |
-| Indirect Resampling | `PathTracingIndirectResampling` | Off, ReSTIR GI, ReSTIR PT (experimental) | Off |
+| Radiance Cache | `PathTracingRadianceCache` | Off, On | On |
+| Light Sampling | `PathTracingLightSampling` | Guided (fixed until a second sampler exists) | Guided |
+| Indirect Resampling | `PathTracingIndirectResampling` | Off (fixed until resampling is shown to suit Ray Reconstruction) | Off |
 | Paths per Pixel | `PathTracingPathsPerPixel` | 0.75, 1, 2 | 1 |
 | Reference Accumulation | `PathTracingReference` | Off, or 64 to 4096 frames while the camera is still | Off |
 
@@ -343,7 +340,7 @@ The preset sets the rest; changing any of them selects Custom. Reference Accumul
 
 Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 
-**Materials**: Diffuse Model (`MaterialDiffuseModel`: Vanilla, EON).
+**Materials**: none until a lobe shape passes a side-by-side (the diffuse model has no roughness input in the G-buffer, so EON at its default is Lambert).
 
 **Reconstruction and frame generation**
 
@@ -351,15 +348,15 @@ Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 |---|---|---|---|
 | Temporal Reconstruction Mode | `FxTemporalReconstructionMode` (existing) | Off, Analytical TAA, FSR, DLSS, and DLSS Ray Reconstruction (new) | unchanged |
 | Upscaling Quality, DLSS Model | existing keys | unchanged | unchanged |
-| Frame Generation | `FrameGenerationMode` | Off, DLSS, FSR, XeSS | Off |
+| Frame Generation | `FrameGenerationMode` | Off, DLSS, FSR | Off |
 | Generated Frames | `FrameGenerationFrames` | 2x, 3x, 4x where the provider and GPU allow | 2x |
-| Low Latency | `FrameGenerationLowLatency` | Off, On, On + Boost (Reflex with DLSS, Intel's library with XeSS, a frame limiter with FSR) | On with frame generation |
+| Low Latency | `FrameGenerationLowLatency` | Off, On, On + Boost (Reflex with DLSS, a frame limiter with FSR) | On with frame generation |
 
 DLSS Ray Reconstruction is selectable under the Ray Traced method and forced under Path Traced.
 
 **Stated dependencies.** Global Illumination needs the RenoDX tone mapper, NRD.dll, D3D12 Shader Model 6.8 and temporal reconstruction (today's rule); Analytical TAA needs Shader Model 6.8 too. Ray Traced and Path Traced need a ray-tracing GPU. Path Traced needs an RTX GPU for Ray Reconstruction. Frame generation needs the D3D12 presentation path; DLSS Frame Generation needs an RTX 40-series GPU or newer.
 
-**Debug views** live in the Advanced sections: the gather's and the reflections' stages as today, fog slices and sun visibility, the water surface record, and for the traced methods the acceleration structure against the G-buffer, screen-probe placement and rays, the radiance cache and emitter pairing.
+**Debug views** live in the Advanced sections: the gather's and the reflections' stages as today, fog slices and sun visibility, the water surface record, and for the traced methods the acceleration structure against the G-buffer, the rays, the radiance cache and emitter pairing.
 
 ## 12. Validation
 
@@ -449,9 +446,9 @@ The stage 1 moves were one change with no behavior change: the moved shaders com
 ## 15. Open questions
 
 - How often the engine skips drawing the cascades while keeping their matrices.
-- A texture identity for the game's painted light-shaft cards that holds across runs.
+- The painted light-shaft cards' texture: path hash `0x156a2f9f5bd8f512` by size and count in one run; confirm at a second forest location.
 - Whether the G-buffer pass slows down when its targets are created shareable in a scene with a heavy G-buffer; at the ACC title it did not (below).
-- Whether the authored probes change with time of day and weather.
+- The authored probes are baked per time key, per weather and per switchable lamp (read in the executable), so replacing them replaces that response too.
 - The world bounds of forward-drawn emissive models, needed to pair them with engine lights, and how bright those models are next to the engine's lights. Their shaders output an authored color times the exposure, so their values may not be on the same scale as light intensities.
 - Whether local-light shadow maps also store the far side of their casters.
 - What selects which of two identical shader hashes the game runs; ports are registered under both.
