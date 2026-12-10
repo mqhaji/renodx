@@ -52,7 +52,7 @@ Preset Off selects Vanilla for Shadows and Global Illumination but leaves recons
 
 Build the `mgsv` target through CMake Tools with the approved configuration. Builds may run while MGSV is open. Stop the game before deploying `renodx-mgsv.addon64` beside `mgsvtpp.exe`, then restart. Camera hooks remain installed until the process exits; do not unload or replace the addon while playing. Replace the DLSS DLL only with the game stopped too.
 
-After shader or shared-layout changes, compare the compiled shaders under `build/mgsv.include/embed`, generated header payloads, and final addon embeds. A successful build alone can leave stale embeds. Tests, probes, captures, and analysis artifacts remain local-only and outside the standalone addon build.
+After shader or shared-layout changes, compare the compiled shaders under `build/mgsv.include/embed`, generated header payloads, and final addon embeds. A successful build alone can leave stale embeds. Tests, captures, and analysis artifacts remain local-only. The lighting probe (`src/games/mgsv_lighting_probe`) is a separate development addon outside the standalone addon build; it is tracked on the development branch and removed before an upstream pull request.
 
 ## Manual validation
 
