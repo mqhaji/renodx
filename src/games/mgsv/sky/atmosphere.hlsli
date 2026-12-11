@@ -158,4 +158,46 @@ float SkyLightViewCos(float3 direction, float3 light) {
   return lengths > 1e-8 ? clamp(dot(a, b) / lengths, -1.0, 1.0) : 1.0;
 }
 
+// The sky environment map's octahedral layout, y up: the upper hemisphere
+// fills the square's inner diamond.
+float3 SkyEnvironmentDirection(float2 uv) {
+  const float2 square = uv * 2.0 - 1.0;
+  float3 direction = float3(square.x, 1.0 - abs(square.x) - abs(square.y), square.y);
+  if (direction.y < 0.0) direction.xz = (1.0 - abs(direction.zx)) * ((direction.xz >= 0.0) * 2.0 - 1.0);
+  return normalize(direction);
+}
+
+float2 SkyEnvironmentUv(float3 direction) {
+  float2 square = direction.xz / dot(abs(direction), 1.0);
+  if (direction.y < 0.0) square = (1.0 - abs(square.yx)) * ((square >= 0.0) * 2.0 - 1.0);
+  return square * 0.5 + 0.5;
+}
+
+// The luminance of the game's flat floor of sky light per unit of its level.
+static const float SKY_FLOOR_LUMINANCE = 0.2126 * 0.003284 + 0.7152 * 0.00411 + 0.0722 * 0.00624;
+
+// The sky's light along a direction, y up, without the discs, from the sky
+// view tables (sun_mean is the values table's first texel). Below the horizon
+// the game repeats the horizon. The game adds a flat floor of sky light, its
+// sky material's 7.x, which carries the dusk and night levels it authored; it
+// is added here at the same mean luminance in the physical sky's shape.
+float3 SkyRadiance(Texture2D<float4> sky_view, Texture2D<float4> mie_view, SamplerState linear_clamp, float4 sun_mean, float background, float3 view) {
+  const float3 above = float3(view.x, max(0.0, view.y), view.z);
+  const float2 uv = SkySkyViewUv(SKY_CAMERA_RADIUS, above.y, SkyLightViewCos(view, sun_mean.xyz));
+  const float3 scattered = sky_view.SampleLevel(linear_clamp, uv, 0.0).rgb + mie_view.SampleLevel(linear_clamp, uv, 0.0).rgb * SkyMiePhase(dot(above, sun_mean.xyz));
+  return max(0.0, scattered) * (1.0 + background * SKY_FLOOR_LUMINANCE / max(sun_mean.w, 1e-20));
+}
+
+// The game's far fog over its sky, as the sky draw lays it: fog is the fog
+// volume's far slice there, scale the scene's fog scale (m_fogParam[1].y) and
+// materials the sky draw's. The fog keeps the game's horizon, lifted with the
+// camera's height; the game lifts its sky and sun with it too, which the
+// physical sky leaves out.
+float3 SkyFarFog(float3 color, float4 fog, float scale, float4 materials[8], float eye_height, float3 view) {
+  const float fog_up = max(0.0, normalize(view + float3(0.0, (eye_height * materials[2].w - materials[6].z) / materials[2].y, 0.0)).y);
+  const float height = saturate(materials[6].y * (fog_up - 1.0));
+  const float amount = materials[1].w + materials[5].w * height * (1.0 + materials[6].x) / (1.0 + materials[6].x * height);
+  return color * (1.0 - (1.0 - fog.a) * amount) + fog.rgb * scale * amount;
+}
+
 #endif  // SRC_GAMES_MGSV_SKY_ATMOSPHERE_HLSLI_

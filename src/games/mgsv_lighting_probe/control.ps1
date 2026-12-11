@@ -374,13 +374,13 @@ try {
         if (!$Key) { throw 'Setting requires -Key and -Value.' }
         $status = Send-Control @{ action = 'set-setting'; key = $Key; value = $Value }
     } elseif ($Action -eq 'LiveShaders') {
-        # Compiles the game addon's shaders and replaces the diffuse gather's and the fog volume's shaders in the running game.
+        # Compiles the game addon's shaders and replaces the diffuse gather's, the fog volume's, the cloud shadow's and the sky environment map's shaders in the running game.
         # Binding or resource changes still need a full build and a restart.
         if (!$Prebuilt) {
             $built = & cmake --build (Join-Path $repoRoot 'build') --config Release --target mgsv-shaders 2>&1
             if ($LASTEXITCODE -ne 0) { throw ('Shader build failed: ' + (($built | Select-String 'error' | Select-Object -First 5 | ForEach-Object Line) -join ' | ')) }
         }
-        $names = @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_history', 'fog_terrain_heights', 'fog_terrain_shadow', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow')
+        $names = @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_history', 'fog_terrain_heights', 'fog_terrain_shadow', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow', 'sky_environment')
         $status = Send-Control @{ action = 'live-shaders'; shaders = $names }
     } elseif ($Action -eq 'Lua') {
         # Runs -Code on the game's script state at its next Lua call and returns

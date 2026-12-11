@@ -74,6 +74,8 @@ Texture2D<float4> sky_view : register(t4);
 Texture2D<float4> sky_mie_view : register(t5);
 Texture2D<float4> sky_transmittance : register(t6);
 Texture2D<float4> sky_values : register(t7);
+// The sky environment map (sky_environment.cs_5_0.hlsl), for the Sky Debug View.
+Texture2D<float4> sky_environment : register(t9);
 
 // Angular radii at the mean distances, in radians.
 static const float SKY_SUN_RADIUS = 4.6513e-3;
@@ -88,8 +90,6 @@ static const float4 SKY_MOON_COLOR = float4(1.1124, 1.0051, 0.8968, 0.8037);
 static const float SKY_MOON_LEVEL = 0.5;
 // The share of the moon texture's width its disc covers.
 static const float SKY_MOON_TEXTURE_RADIUS = 0.454;
-// The luminance of the game's flat floor of sky light per unit of its level.
-static const float SKY_FLOOR_LUMINANCE = 0.2126 * 0.003284 + 0.7152 * 0.00411 + 0.0722 * 0.00624;
 
 // The sky with a disc of the angular radius around the body that casts the
 // lux, limb darkened as mu^limb, through the air along the view.
@@ -123,25 +123,12 @@ float4 PhysicalSky(float4 v0, float4 v1) {
   const float2 pixel = v0.xy - 0.5;
   const float2 clip = pixel / g_psSystem.m_renderInfo.xy * float2(2, -2) + float2(-1, 1);
 
-  // Below the horizon the game repeats the horizon.
   const float3 view = normalize(v1.xyz);
-  const float up = max(0, view.y);
-  // The game's far fog keeps its horizon, lifted with the camera's height. The
-  // game lifts its sky and sun with it too, which the physical sky leaves out.
-  const float fog_up = max(0, normalize(view + float3(0, (g_psScene.m_eyepos.y * materials[2].w - materials[6].z) / materials[2].y, 0)).y);
   const float4 sun_mean = sky_values.Load(int3(0, 0, 0));
   const float2 lux = sky_values.Load(int3(1, 0, 0)).xy;
   const float3 sun = sun_mean.xyz;
   const float3 moon = -sun;
-
-  const float2 uv = SkySkyViewUv(SKY_CAMERA_RADIUS, up, SkyLightViewCos(view, sun));
-  const float3 scattered = sky_view.SampleLevel(g_samplerLinear_Clamp_s, uv, 0).rgb
-                           + sky_mie_view.SampleLevel(g_samplerLinear_Clamp_s, uv, 0).rgb * SkyMiePhase(dot(float3(view.x, up, view.z), sun));
-  // The game adds a flat floor of sky light, which carries the dusk and night
-  // levels it authored; it is added here at the same mean luminance in the
-  // physical sky's shape.
-  const float floor_level = materials[7].x * SKY_FLOOR_LUMINANCE;
-  float3 color = max(0, scattered) * (1.0 + floor_level / max(sun_mean.w, 1e-20));
+  float3 color = SkyRadiance(sky_view, sky_mie_view, g_samplerLinear_Clamp_s, sun_mean, materials[7].x, view);
 
   // The moon's photo, normalized to its mean, on a disc facing the camera
   // with the sky's up at the top; read only near the disc.
@@ -167,11 +154,15 @@ float4 PhysicalSky(float4 v0, float4 v1) {
   color = SkyDisc(color, view, moon, SKY_MOON_RADIUS, moon_lux * albedo, 0.0, SKY_MOON_COLOR, peak);
   color = min(color * g_psScene.m_exposure.z, 65504.0);
 
-  // The far fog, as the game lays it over the sky.
   const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp_s, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
-  const float height = saturate(materials[6].y * (fog_up - 1));
-  const float fog_amount = materials[1].w + materials[5].w * height * (1 + materials[6].x) / (1 + materials[6].x * height);
-  color = color * (1 - (1 - fog.a) * fog_amount) + fog.rgb * g_psScene.m_fogParam[1].y * fog_amount;
+  color = SkyFarFog(color, fog, g_psScene.m_fogParam[1].y, materials, g_psScene.m_eyepos.y, view);
+
+  // The Sky Debug View: the environment map along the view, which should match
+  // the sky without its discs, and the whole map in the corner.
+  if (CUSTOM_SKY_DEBUG_VIEW == 1.0) {
+    const float2 corner = pixel / 512.0;
+    color = sky_environment.SampleLevel(g_samplerLinear_Clamp_s, all(corner < 1.0) ? corner : SkyEnvironmentUv(view), 0).rgb;
+  }
 
   // The game's 8x8 dither is kept only without temporal reconstruction, which
   // would take its fixed pattern for detail.

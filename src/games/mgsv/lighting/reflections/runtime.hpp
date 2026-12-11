@@ -27,6 +27,7 @@
 #include "../../rendering/nrd.hpp"
 #include "../../rendering/producer_records.hpp"
 #include "../../rendering/submission.hpp"
+#include "../../sky/runtime.hpp"
 #include "../environment_specular.hpp"
 #include "../indirect_lighting_mode.hpp"
 #include "probe_api.hpp"
@@ -67,13 +68,15 @@ static_assert(sizeof(Constants) == probe::CONSTANT_BYTES);
 
 // The images this frame's passes share with D3D11 besides their own inputs:
 // the result the resolve writes, the environment composition exported in the
-// previous frame, and the environment the light draws captured in this one.
+// previous frame, the environment the light draws captured in this one, and
+// the sky environment map with its level texel.
 struct SharedImages {
   std::shared_ptr<specular_result::Target> result;
   std::array<bridge_api::SharedImage, 2> outputs;
   bridge_api::SharedImage environment;
   std::shared_ptr<environment_specular::Target> capture;
   bridge_api::SharedImage captured;
+  sky::EnvironmentImages sky_environment;
 };
 
 // The D3D11 scene-record shader and every D3D12 stage, kept as one set. A probe
@@ -95,7 +98,7 @@ struct Pipelines {
     }
     Check(device11->CreateComputeShader(code[0].data(), code[0].size(), nullptr, &record_scene), "Create reflection scene record");
     mips.Create(device12, code[1], 2u, 2u, CONSTANT_BUFFERS);
-    trace.Create(device12, code[2], 10u, 4u, CONSTANT_BUFFERS);
+    trace.Create(device12, code[2], 12u, 4u, CONSTANT_BUFFERS);
     resolve.Create(device12, code[3], 6u, 2u, CONSTANT_BUFFERS);
     integrate.Create(device12, code[4], 0u, 1u, 0u);
   }
@@ -232,6 +235,9 @@ struct Runtime {
   compute::SharedInput scene;
   Pipelines pipelines;
   Microsoft::WRL::ComPtr<ID3D12Resource> brdf;
+  // Bound in place of the sky environment map and its level while they are
+  // unavailable; the trace does not read them then.
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> sky_placeholders;
   // Each depth mip cell's farthest surface; level 0 is never written or read.
   Microsoft::WRL::ComPtr<ID3D12Resource> farthest_depth;
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> raw;
@@ -397,6 +403,9 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
   if (!runtime.pipelines_ready) {
     runtime.pipelines.Create(bridge->device11.Get(), bridge->device12.Get());
     runtime.brdf = compute::CreateTexture(bridge->device12.Get(), 128u, 128u, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    for (auto& placeholder : runtime.sky_placeholders) {
+      placeholder = compute::CreateTexture(bridge->device12.Get(), 1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
     runtime.pipelines_ready = true;
   }
   if (reload_pending.exchange(false, std::memory_order_acquire)) {
@@ -471,6 +480,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
     if (!runtime.shared.captured.direct) throw std::runtime_error("Environment capture must be directly shared");
     runtime.shared.capture = scene.environment;
   }
+  runtime.shared.sky_environment = sky::ReadEnvironment();
   // Create NRD once; Enhanced indirect lighting runs only when its DLL loads. If
   // creation fails, log a warning once and use the raw, undenoised estimate
   // instead of retrying every frame.
@@ -555,7 +565,8 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
                     .sample = scene.sample,
                     .maximum_mip = mip_count - 1u,
                     .environment_occlusion_strength = work.occlusion_strength,
-                    .flags = (work.debug_view == 17 && work.use_denoiser ? 2u : 0u) | (previous_scene ? 4u : 0u)};
+                    .flags = (work.debug_view == 17 && work.use_denoiser ? 2u : 0u) | (previous_scene ? 4u : 0u)
+                             | (runtime.shared.sky_environment.map != nullptr ? 8u : 0u) | (work.debug_view == 19 ? 16u : 0u)};
   const nrd::ReblurSettings denoiser_settings = rendering::denoising::DefaultSettings();
   work.constants.hit_distance_parameters = {denoiser_settings.hitDistanceParameters.A, denoiser_settings.hitDistanceParameters.B, denoiser_settings.hitDistanceParameters.C};
   // The view rotation's transpose: camera.view is column-major, so its first
@@ -631,7 +642,8 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
     pass(runtime.pipelines.mips, srvs, uavs, std::max(runtime.size[0] >> mip, 1u), std::max(runtime.size[1] >> mip, 1u));
   }
   dispatch.Mark("reflection depth mips");
-  const std::array<ImageView, 10> trace_inputs = {{
+  const bool sky_environment = shared.sky_environment.map != nullptr;
+  const std::array<ImageView, 12> trace_inputs = {{
       {.resource = depth, .mip = 0u, .mips = mip_count},
       {.resource = runtime.scene.image.resource.Get()},
       {.resource = runtime.inputs[0].image.resource.Get()},
@@ -642,6 +654,8 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
       {.resource = runtime.farthest_depth.Get(), .mip = 0u, .mips = mip_count},
       {.resource = runtime.inputs[2].image.resource.Get()},
       {.resource = shared.captured.resource.Get()},
+      {.resource = sky_environment ? shared.sky_environment.map.Get() : runtime.sky_placeholders[0].Get(), .mip = 0u, .mips = sky_environment ? sky::ENVIRONMENT_MIPS : 1u},
+      {.resource = sky_environment ? shared.sky_environment.level.Get() : runtime.sky_placeholders[1].Get()},
   }};
   const std::array<ImageView, 4> trace_outputs = {{{.resource = runtime.raw[0].Get()}, {.resource = runtime.raw[1].Get()}, {.resource = runtime.guides[0].Get()}, {.resource = runtime.guides[1].Get()}}};
   pass(runtime.pipelines.trace, trace_inputs, trace_outputs, runtime.size[0], runtime.size[1]);

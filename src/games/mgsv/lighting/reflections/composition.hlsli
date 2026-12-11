@@ -50,7 +50,7 @@ ReflectionResult LoadReflectionResult(float2 uv) {
 
 // Both native compositors read and write extended sRGB in the FP16 targets.
 // Only the replacement happens in linear light. Scene alpha and the native
-// destination are left to the caller. Debug views 11 to 17 show the
+// destination are left to the caller. Debug views 11 to 17 and 19 show the
 // reflection inputs; magenta marks a pixel without valid reflection data.
 float3 ComposeReflections(float3 encoded_scene, ReflectionResult result) {
   const int debug_view = (int)CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW;
@@ -73,6 +73,8 @@ float3 ComposeReflections(float3 encoded_scene, ReflectionResult result) {
       scene = light.rgb;
     else if (debug_view == 17)
       scene = environment_weight.rgb;
+    else if (debug_view == 19)
+      scene = environment_weight.aaa;
     else {
       // Visibility and the environment fallback are already in the estimate.
       // Restore receiver fog transmission (environment alpha) once, then swap
@@ -81,7 +83,7 @@ float3 ComposeReflections(float3 encoded_scene, ReflectionResult result) {
       const float3 reflected = light.rgb * environment.a;
       scene += CUSTOM_MGSV_REFLECTION_STRENGTH * (reflected - environment.rgb);
     }
-  } else if (debug_view >= 11 && debug_view <= 17) {
+  } else if ((debug_view >= 11 && debug_view <= 17) || debug_view == 19) {
     scene = float3(1.0, 0.0, 1.0);
   }
   return renodx::color::srgb::Encode(max(scene, 0.0));

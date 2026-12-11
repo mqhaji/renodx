@@ -54,4 +54,23 @@ float2 CloudMarch(Texture2D<float4> low_energy_noise, Texture2D<float4> potentia
   return marched;
 }
 
+// The game's light on its clouds for a march along the ray (CloudMarch's x):
+// the sun or moon, local_light (the draw's cPSObject localParam[1]), through
+// its phase function and a flat ambient term. Then its far fog, strongest at
+// the horizon; fog is the fog volume's far slice at the pixel, already scaled
+// by the scene's fog scale.
+float3 CloudColor(float4 materials[8], float3 local_light, float exposure, float3 ray, float scattered, float4 fog) {
+  const float light_cosine = dot(ray, materials[0].xyz);
+  // The game's phase function, scaled by (1 - g^2) / (4 pi), forward and toward
+  // the folded cosine.
+  const float phase_scale = 0.0795774683 * (1.0 - materials[0].w * materials[0].w);
+  const float2 fall = 1.0 - materials[0].w * float2(light_cosine, 1.0 - (1.0 - light_cosine) * (1.0 - light_cosine));
+  const float phase = dot(phase_scale / (fall * fall), 1.0);
+  const float3 sun_light = local_light * materials[2].w * exposure;
+  const float3 clouds = scattered * (0.2 + 0.8 * phase) * sun_light + materials[2].xyz * exposure + sun_light * 0.00025;
+  const float low = saturate((ray.y - 1.0) * materials[4].w);
+  const float fog_share = materials[4].x + materials[4].y * (materials[4].z * low + low) / (1.0 + materials[4].z * low);
+  return max(0.0, clouds * (1.0 - (1.0 - fog.a) * fog_share) + fog.rgb * fog_share);
+}
+
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_MARCH_HLSLI_

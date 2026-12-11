@@ -21,6 +21,7 @@
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
+#include "../../sky/runtime.hpp"
 
 // The game draws its clouds with one forward draw after the sky
 // (tpp3dfw_generativeClouds): a dome around the camera whose pixel shader
@@ -42,11 +43,12 @@ namespace mgsv::atmosphere::clouds {
 inline std::atomic<bool> enhanced = false;
 
 // The pixel-stage constants kept from the cloud draw, by register: the scene
-// down to the eye position, the cloud material, and the object down to the
-// third row of the dome's world matrix.
-inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 3> DRAW_RANGES = {{{.slot = 2u, .bytes = 336u}, {.slot = 4u, .bytes = 128u}, {.slot = 5u, .bytes = 112u}}};
-// The cloud draw's pixel shader input slots with its two noise textures.
-inline constexpr std::array<UINT, 2> DRAW_NOISE_SLOTS = {0u, 2u};
+// down to its fog parameters, the cloud material, and the object down to its
+// light (localParam[1]).
+inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 3> DRAW_RANGES = {{{.slot = 2u, .bytes = 416u}, {.slot = 4u, .bytes = 128u}, {.slot = 5u, .bytes = 176u}}};
+// The cloud draw's pixel shader input slots with its two noise textures and
+// the fog volume.
+inline constexpr std::array<UINT, 3> DRAW_INPUT_SLOTS = {0u, 2u, 12u};
 // The pixel shader input slot the port reads the scene copy at.
 inline constexpr UINT SCENE_COPY_SLOT = 20u;
 
@@ -68,9 +70,10 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> scene_copy;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy_input;
   // Copies of the cloud draw's constants, made in the draw's command list
-  // ahead of the shadow pass, and the draw's noise textures.
+  // ahead of the shadow pass and the sky environment map, and the draw's
+  // inputs.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, DRAW_RANGES.size()> draw_constants;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DRAW_NOISE_SLOTS.size()> draw_noises;
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DRAW_INPUT_SLOTS.size()> draw_inputs;
   // Copies of the sun draw's constants, made in that draw's command list,
   // which runs ahead of the cloud draw's.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
@@ -100,7 +103,7 @@ inline void Destroy(bool keep_shadow_map = false) {
   state.scene_copy.Reset();
   state.scene_copy_input.Reset();
   state.draw_constants = {};
-  state.draw_noises = {};
+  state.draw_inputs = {};
   state.sun_constants = {};
   state.linear_wrap.Reset();
   if (!keep_shadow_map) {
@@ -247,8 +250,8 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     }
     if (state.shadow_output != nullptr && state.linear_wrap != nullptr && state.shadow_shader != nullptr
         && rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, DRAW_RANGES, state.draw_constants)) {
-      for (size_t index = 0u; index < DRAW_NOISE_SLOTS.size(); ++index) {
-        context->PSGetShaderResources(DRAW_NOISE_SLOTS[index], 1u, state.draw_noises[index].ReleaseAndGetAddressOf());
+      for (size_t index = 0u; index < DRAW_INPUT_SLOTS.size(); ++index) {
+        context->PSGetShaderResources(DRAW_INPUT_SLOTS[index], 1u, state.draw_inputs[index].ReleaseAndGetAddressOf());
       }
       shadow_ready = true;
     }
@@ -282,7 +285,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
         state.sun_constants[1].Get(),
     };
     context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
-    const std::array<ID3D11ShaderResourceView*, 2> noises = {state.draw_noises[0].Get(), state.draw_noises[1].Get()};
+    const std::array<ID3D11ShaderResourceView*, 2> noises = {state.draw_inputs[0].Get(), state.draw_inputs[1].Get()};
     context->CSSetShaderResources(0u, static_cast<UINT>(noises.size()), noises.data());
     context->CSSetSamplers(0u, 1u, state.linear_wrap.GetAddressOf());
     context->CSSetUnorderedAccessViews(0u, 1u, state.shadow_output.GetAddressOf(), nullptr);
@@ -292,6 +295,8 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
     context->GenerateMips(state.shadow_input.Get());
     state.last_fill = std::chrono::steady_clock::now();
+    sky::FillEnvironment(context, std::array{buffers[0], buffers[1], buffers[2]},
+                         std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get()}, state.linear_wrap.Get());
     rendering::d3d11_compute_state::Restore(immediate, saved);
     static std::atomic_flag reported = {};
     if (!reported.test_and_set()) {

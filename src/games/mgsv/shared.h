@@ -80,6 +80,7 @@ struct ShaderInjectData {
   float fog_terrain_shadows;  // 0 = Off, 1 = On.
   float fog_debug_view;       // 0 = Off, 1 = Shadows, 2 = Local Lights.
   float sky_mode;             // 0 = Vanilla, 1 = Enhanced.
+  float sky_debug_view;       // 0 = Off, 1 = Environment Map. Read by the sky draw.
 };
 
 #ifndef __cplusplus
@@ -113,6 +114,7 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_FILM_GRAIN_STRENGTH  shader_injection.film_grain_strength
 #define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.motion_blur_strength
 #define CUSTOM_RECONSTRUCTION_MODE  shader_injection.reconstruction_mode
+#define CUSTOM_SKY_DEBUG_VIEW       shader_injection.sky_debug_view
 
 #define CUSTOM_MGSV_ENHANCED_SHADOWS          (shader_injection.shadows_mode >= 0.5)
 #define CUSTOM_SHADOW_SOFTNESS                shader_injection.shadow_softness

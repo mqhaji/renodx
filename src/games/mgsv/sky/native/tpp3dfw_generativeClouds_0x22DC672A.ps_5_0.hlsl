@@ -67,12 +67,6 @@ Texture2D<float4> inLowEnergyTexture : register(t0);
 Texture2D<float4> inPotentialTexture : register(t2);
 Texture2D<float4> g_tex_fog : register(t12);
 
-// The game's phase function for a cosine, scaled by (1 - g^2) / (4 pi).
-float Phase(float cosine, float scale) {
-  const float fall = 1.0 - g_psMaterial.m_materials[0].w * cosine;
-  return scale / (fall * fall);
-}
-
 void main(
     float4 v0: COLOR0,
     float4 v1: TEXCOORD0,
@@ -82,22 +76,9 @@ void main(
   float3 ray = normalize(v2.xyz - g_psScene.m_eyepos.xyz);
   ray.y = max(0.0, ray.y);
   const float2 marched = CloudMarch(inLowEnergyTexture, inPotentialTexture, g_samplerLinear_Wrap_s, g_psMaterial.m_materials, v2.xyz, ray, v0.x);
-
-  // The game's light: the sun or moon through its phase function, and a flat
-  // ambient term.
-  const float light_cosine = dot(ray, g_psMaterial.m_materials[0].xyz);
-  const float phase_scale = 0.0795774683 * (1.0 - g_psMaterial.m_materials[0].w * g_psMaterial.m_materials[0].w);
-  const float3 sun_light = g_psObject.m_localParam[1].xyz * g_psMaterial.m_materials[2].w * g_psScene.m_exposure.z;
-  const float3 clouds = marched.x * (0.2 + 0.8 * (Phase(light_cosine, phase_scale) + Phase(1.0 - (1.0 - light_cosine) * (1.0 - light_cosine), phase_scale))) * sun_light
-                        + g_psMaterial.m_materials[2].xyz * g_psScene.m_exposure.z + sun_light * 0.00025;
   const float cover = v0.x * (1.0 - marched.y);
-
-  // The game's far fog, strongest at the horizon.
   const float2 clip = float2(2.0, -2.0) * ((v3.xy - 0.5) / g_psSystem.m_renderInfo.xy) + float2(-1.0, 1.0);
   float4 fog = g_tex_fog.Sample(g_samplerLinear_Clamp_s, float2(0.0146484375, 0.123046875) * clip + float2(0.984375, 0.875));
   fog.rgb *= g_psScene.m_fogParam[1].y;
-  const float low = saturate((ray.y - 1.0) * g_psMaterial.m_materials[4].w);
-  const float fog_share = g_psMaterial.m_materials[4].x
-                          + g_psMaterial.m_materials[4].y * (g_psMaterial.m_materials[4].z * low + low) / (1.0 + g_psMaterial.m_materials[4].z * low);
-  o0 = CloudBlendOutput(v3, max(0.0, clouds * (1.0 - (1.0 - fog.a) * fog_share) + fog.rgb * fog_share), cover);
+  o0 = CloudBlendOutput(v3, CloudColor(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz, g_psScene.m_exposure.z, ray, marched.x, fog), cover);
 }

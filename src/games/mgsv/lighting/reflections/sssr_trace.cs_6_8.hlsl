@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "common.hlsli"
+#include "../../sky/atmosphere.hlsli"
 
 // Enhanced reflection trace, run on D3D12 in the diffuse chain's submission,
 // before the game composes the frame. For each receiver, sample one GGX
 // reflection direction and march it through this frame's depth pyramids. A hit
 // gathers the previous frame's lit scene where the hit surface was then; the
 // rest falls back to the environment light the game gave the receiver in the
-// previous frame.
+// previous frame, with the sky environment map in place of the sky it holds.
 // reflected_light holds the demodulated light (material response divided out)
 // and normalized hit distance in NRD REBLUR packing. environment_weight holds
 // the importance weight left for the environment in RGB and, in alpha, whether
@@ -31,6 +32,11 @@ Texture2D<float4> motion : register(t8);
 // The environment light the game's light draws added in this frame, before
 // its occlusion and fog (alpha below 0.5: not captured).
 Texture2D<float4> captured_environment : register(t9);
+// The sky environment map with mips, and its level texel: per channel, the
+// game's sky light over the map's (sky/sky_environment.cs_5_0.hlsl).
+Texture2D<float4> sky_environment : register(t10);
+Texture2D<float4> sky_environment_level : register(t11);
+SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> reflected_light : register(u0);
 RWTexture2D<float4> environment_weight : register(u1);
 RWTexture2D<float4> normal_roughness_output : register(u2);
@@ -70,7 +76,8 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   const bool2 moving = abs(delta) >= 1e-8;
   const float2 inverse_delta = select(moving, rcp(delta), 0.0);
   float last = 1.0;
-  [unroll] for (uint axis = 0u; axis < 2u; ++axis) {
+  [unroll]
+  for (uint axis = 0u; axis < 2u; ++axis) {
     if (moving[axis]) last = min(last, max(-start[axis] * inverse_delta[axis], (size[axis] - start[axis]) * inverse_delta[axis]));
   }
   const float epsilon = 1e-3 / max(length(delta), 1.0);
@@ -84,7 +91,8 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   const float footprint = 1.0 + abs(projection_parameters.y) * (2.0 / size.y);
   float current = epsilon;
   int level = 0;
-  [loop] for (uint step = 0u; step < MAX_TRACE_STEPS && current < last; ++step) {
+  [loop]
+  for (uint step = 0u; step < MAX_TRACE_STEPS && current < last; ++step) {
     const float2 position = start + current * delta;
     if (any(position < 0.0) || any(position >= size)) return false;
     const int2 pixel = int2(position);
@@ -155,7 +163,8 @@ bool FindPreviousPixel(int2 pixel, out int2 previous) {
   return recorded > 0.0 && abs(recorded - moved.z) <= moved.w;
 }
 
-[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)]
+void main(uint3 id: SV_DispatchThreadID) {
   if (any(id.xy >= reflection_size)) return;
   const int2 pixel = id.xy;
   reflected_light[pixel] = 0.0;
@@ -214,6 +223,18 @@ bool FindPreviousPixel(int2 pixel, out int2 previous) {
   if (!(environment.a >= 0.0) || !all(isfinite(environment))) environment = float4(captured_environment.Load(int3(pixel, 0)).rgb, 1.0);
   const float3 energy = response.energy * material.a * environment.a;
   const float3 fallback = select(energy > 1e-20, environment.rgb / max(energy, 1e-20), 0.0);
+  // How open the sky is over the mirror lobe: the game's light there over the
+  // map's at the game's level. That share of the game's light becomes the
+  // map; what it has beyond the sky (lamps) stays.
+  float openness = 0.0;
+  float3 residual = fallback;
+  const float4 sky_level = sky_environment_level.Load(int3(0, 0, 0));
+  if ((reflection_flags & 8u) != 0u && sky_level.a > 0.5) {
+    const float3 mirror = normalize(mul(view_to_world, float4(reflect(-view, normal), 0.0)));
+    const float3 expected = sky_level.rgb * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(mirror), clamp(log2(alpha) + 6.0, 0.0, 8.0)).rgb;
+    openness = saturate(dot(fallback, 1.0) / max(dot(expected, 1.0), 1e-20));
+    residual = max(fallback - openness * expected, 0.0);
+  }
   const float bias = max(1e-4, abs(position.z) * 1e-5);
   const float3 local_half = SampleSpecularVisibleNormal(local_view, alpha, noise);
   const float3 sampled_half = tangent * local_half.x + bitangent * local_half.y + normal * local_half.z;
@@ -225,7 +246,8 @@ bool FindPreviousPixel(int2 pixel, out int2 previous) {
   // Zero is NRD's no-hit distance.
   float hit_distance_for_denoiser = 0.0;
   // A direction below the surface contributes zero radiance and no hit.
-  [branch] if (no_l > 0.0) {
+  [branch]
+  if (no_l > 0.0) {
     // Evaluate the full BRDF (single plus reciprocal multiple scattering) over
     // the visible-normal GGX sampling PDF.
     const float3 half_vector = normalize(view + direction);
@@ -283,9 +305,11 @@ bool FindPreviousPixel(int2 pixel, out int2 previous) {
     }
     // Confirmed geometry blocks the environment only where it faces away from
     // the ray. Accepted screen radiance already contains visibility.
-    light += fallback * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
+    float3 environment_light = residual;
+    if (openness > 0.0) environment_light += openness * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(normalize(mul(view_to_world, float4(direction, 0.0)))), 0.0).rgb;
+    light += environment_light * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
   }
   const float normalized_distance = REBLUR_FrontEnd_GetNormHitDist(hit_distance_for_denoiser, position.z, hit_distance_parameters, guide.a);
   reflected_light[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(light, normalized_distance, true);
-  environment_weight[pixel] = float4(remaining_weight, visibility);
+  environment_weight[pixel] = float4(remaining_weight, (reflection_flags & 16u) != 0u ? openness : visibility);
 }
