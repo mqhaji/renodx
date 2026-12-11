@@ -10,18 +10,11 @@
 // lie outside the screen. Slice s is at view depth 2^(s / 128 / k), with k in
 // m_fogParam[1].x, and holds the light gathered from the camera to that depth.
 
+#include "./fog_medium.hlsli"
+
 static const float2 FOG_TILES = float2(32.0, 4.0);
 static const float FOG_SLICES = 128.0;
 static const float2 FOG_CLIP_SCALE = float2(16.0 / 15.0, 64.0 / 63.0);
-
-static const uint FOG_FLAG_SHADOW_MAPS = 1u;   // The view's sun or moon draw has cascade shadow maps.
-static const uint FOG_FLAG_CLOUD_SHADOW = 2u;  // And a cloud shadow texture.
-static const uint FOG_FLAG_HISTORY = 4u;       // Last frame's visibility is usable.
-static const uint FOG_FLAG_WORLD_SHADOW_MASK = 8u;  // That draw fades its shadows to a world shadow mask.
-static const uint FOG_FLAG_TERRAIN = 16u;  // The view's map has terrain and its shadow image is filled.
-static const uint FOG_FLAG_LOCAL_LIGHTS = 32u;  // The view's local lights are gathered and sorted into bins.
-static const uint FOG_FLAG_TERRAIN_MAP = 64u;  // The view's map has terrain, and the terrain draw's constants describe it.
-static const uint FOG_FLAG_LOCAL_HISTORY = 128u;  // Last frame's local light is usable.
 
 // The terrain shadow image stores how far away the ground that casts each
 // shadow is, in sweep steps over this count.
@@ -102,19 +95,6 @@ cbuffer TerrainDrawMaterial : register(b1) {
 
 cbuffer TerrainDrawObject : register(b8) {
   FogObject terrain_object;
-}
-
-cbuffer FogPass : register(b10) {
-  uint fog_frame;  // Counts the pass's executions.
-  uint fog_flags;
-  float fog_shadow_strength;  // The Fog Shadow Strength setting, 0 to 1.
-  uint fog_debug_view;        // The Fog Debug View setting.
-  float fog_local_lights;     // The Local Lights in Fog setting, 0 to 1.
-  uint fog_cells_x;           // The volume's cells per slice.
-  uint fog_cells_y;
-  float fog_height_falloff;   // The Fog Height Falloff setting: the share of the fog lost per unit of height.
-  float fog_time;             // Seconds, wrapped to a few hours, for the drift of uneven fog.
-  float fog_unevenness;       // The Fog Unevenness setting, 0 to 1.
 }
 
 // The clip position (before the perspective divide by view depth) of a point

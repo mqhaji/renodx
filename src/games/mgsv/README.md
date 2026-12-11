@@ -1,6 +1,6 @@
 # MGSV RenoDX
 
-RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color grading, higher-precision textures, temporal reconstruction, improved shadows, and screen-space lighting.
+RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color grading, higher-precision textures, temporal reconstruction, improved shadows, screen-space lighting, and a new sky and fog.
 
 ## Guides
 
@@ -12,6 +12,9 @@ RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color gradin
 | [Indirect lighting](lighting/indirect/README.md) | Diffuse AO/GI, diagnostics, and limitations |
 | [Reflections](lighting/reflections/README.md) | DX12 stochastic SSR, environment replacement, and native-pass bypass |
 | [Direct lighting](lighting/shadows/README.md) | Shadow-map filtering, contact shadows, controls, and testing |
+| [Sky](sky/README.md) | The physical sky, the sun and moon, the sky environment map, and why each part of the game's sky was kept or replaced |
+| [Clouds](atmosphere/clouds/README.md) | The linear-light cloud blend and the cloud shadows |
+| [Fog](atmosphere/fog/README.md) | The enlarged fog volume, shadows and local lights in the fog, controls, and limits |
 | [Bloom](postprocess/bloom/README.md) | Vanilla and Enhanced bloom, color handling, and testing |
 | [Engine table](engine/README.md) | What the mod relies on in the game executable, and how to move it to a new game build |
 | [Rendering architecture](docs/ARCHITECTURE.md) | File ownership, frame order, shared layouts, and submission rules |
@@ -35,6 +38,12 @@ Screen reflections replace the saved native environment term in linear light whi
 ## Direct lighting
 
 **Shadows** selects Vanilla or Enhanced under Direct Lighting, with Enhanced selected by default. Enhanced combines contact-hardening shadow-map filtering with Bend screen-space contact shadows, and lets hills and mountains cast the sun's and moon's shadow beyond the reach of the game's shadows. It affects direct diffuse and specular lighting while preserving native environment reflections, masks, fades, and alpha. **Sun / Moon Movement**, shown with Enhanced and set to Continuous by default, moves the sun and moon smoothly instead of in the game's steps, so their shadows glide instead of hopping. **Shadow Softness** controls the shared source size. Softness, Contact Shadow Length, the Contact Shadow Spotlight Limit, and diagnostics are under Direct Lighting (Advanced). See the [shadow guide](lighting/shadows/README.md).
+
+## Atmosphere
+
+**Sky** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced draws a physically based sky for the time of day and weather in the game's sky colors, shows the sun and moon as bright discs that clouds and fog hide, blends the clouds with the sky in linear light, which keeps their bright edges, and lets the clouds cast moving shadows on the world and in the fog. Reflections show the sky and its clouds where the screen has nothing to reflect, and with Global Illumination on Enhanced, shade takes the color of the sky. It needs Direct3D 12 Shader Model 6.8; without it the game's sky stays. See the [sky guide](sky/README.md) and the [cloud guide](atmosphere/clouds/README.md).
+
+**Fog** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount. Restart the game after changing it. See the [fog guide](atmosphere/fog/README.md).
 
 ## Bloom
 

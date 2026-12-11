@@ -23,16 +23,21 @@ static const float CLOUD_SHADOW_REPEAT = 40000.0 / CLOUD_SHADOW_NOISE_SCALE;
 // The light at a place as a share of the light the game's weather sets. The
 // artists' light color is the light under that weather's clouds, so the
 // clouds move it between their shadows and their gaps and keep its mean. 1
-// without a map. The place and the direction toward the light are in view
-// space; view_to_world is the scene constants' m_view.
-float CloudShadow(Texture2D<float> shadow_map, SamplerState linear_wrap, float3 view_position, float4x4 view_to_world, float3 view_toward_light) {
+// without a map. In the world: eye is the camera's place, from_eye the place
+// from it, toward_light the direction toward the light.
+float CloudShadowWorld(Texture2D<float> shadow_map, SamplerState linear_wrap, float3 eye, float3 from_eye, float3 toward_light) {
   const float mean = shadow_map.Load(int3(0, 0, CLOUD_SHADOW_MEAN_MIP));
   if (mean <= 0.0) return 1.0;
-  const float3 from_eye = mul(float4(view_position, 0.0), view_to_world).xyz;
-  const float3 toward_light = normalize(mul(float4(view_toward_light, 0.0), view_to_world).xyz);
   // Where the light that reaches the place passed the camera's height.
-  const float2 passed = mul(float4(0.0, 0.0, 0.0, 1.0), view_to_world).xz + from_eye.xz - toward_light.xz * (from_eye.y / max(toward_light.y, 0.05));
+  const float2 passed = eye.xz + from_eye.xz - toward_light.xz * (from_eye.y / max(toward_light.y, 0.05));
   return shadow_map.SampleLevel(linear_wrap, passed / CLOUD_SHADOW_REPEAT, CLOUD_SHADOW_READ_MIP) / mean;
+}
+
+// The same with the place and the direction toward the light in view space;
+// view_to_world is the scene constants' m_view.
+float CloudShadow(Texture2D<float> shadow_map, SamplerState linear_wrap, float3 view_position, float4x4 view_to_world, float3 view_toward_light) {
+  return CloudShadowWorld(shadow_map, linear_wrap, mul(float4(0.0, 0.0, 0.0, 1.0), view_to_world).xyz, mul(float4(view_position, 0.0), view_to_world).xyz,
+                          normalize(mul(float4(view_toward_light, 0.0), view_to_world).xyz));
 }
 
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_SHADOW_HLSLI_

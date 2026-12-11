@@ -53,8 +53,8 @@ inline constexpr std::array<UINT, 3> DRAW_INPUT_SLOTS = {0u, 2u, 12u};
 inline constexpr UINT SCENE_COPY_SLOT = 20u;
 
 // The pixel-stage constants kept from a sun draw: the scene's first three
-// matrices, and the direction toward the light.
-inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 2> SUN_DRAW_RANGES = {{{.slot = 2u, .bytes = 192u}, {.slot = 3u, .bytes = 16u}}};
+// matrices, and the direction toward the light with the light's color.
+inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 2> SUN_DRAW_RANGES = {{{.slot = 2u, .bytes = 192u}, {.slot = 3u, .bytes = 32u}}};
 // CLOUD_SHADOW_TEXELS in cloud_shadow.hlsli.
 inline constexpr UINT SHADOW_TEXELS = 512u;
 // The pixel shader input slot the sun shaders read the shadow map at.
@@ -295,8 +295,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
     context->GenerateMips(state.shadow_input.Get());
     state.last_fill = std::chrono::steady_clock::now();
-    sky::FillEnvironment(context, std::array{buffers[0], buffers[1], buffers[2]},
-                         std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get()}, state.linear_wrap.Get());
+    sky::FillEnvironment(context, buffers, std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get(), state.shadow_input.Get()}, state.linear_wrap.Get());
     rendering::d3d11_compute_state::Restore(immediate, saved);
     static std::atomic_flag reported = {};
     if (!reported.test_and_set()) {

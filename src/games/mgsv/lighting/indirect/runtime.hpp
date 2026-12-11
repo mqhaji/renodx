@@ -1245,7 +1245,9 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   // with its exact sampler, phase weights, and native b5 constants (bound here
   // at s0 and b3), so AO darkens only the ambient part of total diffuse. A
   // missing capture skips diffuse AO but not GI. The sky's light shapes AO by
-  // direction (b4); without a record AO stays a single share.
+  // direction (b4); without a record AO stays a single share. The physical
+  // sky's light (t8), when the sky drew it, replaces the game's, and the pass
+  // measures the ground's color for it (t9, u3).
   Microsoft::WRL::ComPtr<ID3D11Buffer> sky_record;
   {
     auto& record = lighting::ambient_diffuse::sky_record;
@@ -1255,6 +1257,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     }
   }
   context->CSSetConstantBuffers(4u, 1u, sky_record.GetAddressOf());
+  const auto physical_sky = sky::ReadSkyLight();
   Microsoft::WRL::ComPtr<ID3D11Resource> diffuse_resource;
   reinterpret_cast<ID3D11UnorderedAccessView*>(frame.light.handle)->GetResource(&diffuse_resource);  // NOLINT(performance-no-int-to-ptr)
   auto ambient = lighting::ambient_diffuse::Read(device, diffuse_resource.Get());
@@ -1286,8 +1289,8 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
       result_view(il::Block::OCCLUSION_DIRECTION),
       ambient != nullptr && ambient->sky_weight_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->sky_weight_view.Get())} : fallback_input,
       ambient != nullptr && ambient->probe_direction_view != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->probe_direction_view.Get())} : fallback_input,
-      fallback_input,
-      fallback_input,
+      physical_sky.level != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(physical_sky.level.Get())} : fallback_input,
+      frame.albedo,
       ambient != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->view.Get())} : fallback_input,
       ambient != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(ambient->weight_view.Get())} : fallback_input,
   };
@@ -1297,7 +1300,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
                         frame.light,
                         multiple_bounces ? il::light_change.uav : fallback_outputs[0],
                         frame.scattering_copy.handle != 0u ? frame.scattering_copy : fallback_outputs[1],
-                        fallback_outputs[2],
+                        physical_sky.ground != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(physical_sky.ground.Get())} : fallback_outputs[2],
                     },
                     frame.width, frame.height);
   il::change_recorded = multiple_bounces;

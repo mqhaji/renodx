@@ -57,7 +57,10 @@
 // main view's cloud draw list, on each execution, where that draw's constants
 // and noise textures are at hand, with a copy of the sky draw's material. Its
 // mips, and a level texel comparing it with the game's sky light, are shared
-// with the reflections, which read them on D3D12 (ReadEnvironment).
+// with the reflections, which read them on D3D12 (ReadEnvironment). The map's
+// light in the game's sky light form follows the level texel; the ambient
+// light reads it on D3D11 and measures the ground's color for it
+// (ReadSkyLight).
 namespace mgsv::sky {
 
 namespace bridge_api = rendering::d3d12_bridge;
@@ -79,6 +82,9 @@ using DisplacedViews = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceVie
 // SKY_ENVIRONMENT_TEXELS in sky_environment.cs_5_0.hlsl.
 inline constexpr UINT ENVIRONMENT_TEXELS = 256u;
 inline constexpr UINT ENVIRONMENT_MIPS = 9u;
+// The level texel, the map's light, one 4x4 matrix per channel by rows, and
+// the ground's light.
+inline constexpr UINT ENVIRONMENT_LEVEL_TEXELS = 14u;
 // The sky draw's cPSMaterial, for the map's flat floor and far fog.
 inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 1> SKY_DRAW_RANGES = {{{.slot = 4u, .bytes = 128u}}};
 // The main block refreshes the tables in the main view. When it has not for
@@ -87,43 +93,22 @@ inline constexpr auto BLOCK_TABLES_LIFETIME = std::chrono::milliseconds(250);
 
 // The table passes' constants (sky_tables.hlsli). The air lives in the
 // shaders; the engine gives the sun, the bodies' lux, the weather, the level
-// scale and the location, which picks the aerosols.
+// scale and the camera's height.
 struct alignas(16) TableConstants {
   std::array<float, 3> sun = {};
   // 0 in sunny weather, 1 overcast.
   float cloudiness = 0.f;
-  // Per km at the ground at 630, 560, 490 and 430 nm.
-  std::array<float, 4> aerosol_scattering = {};
-  float aerosol_albedo = 1.f;
-  // In km.
-  float aerosol_height = 1.f;
   // pi x lux x the weather's sky color sun scale, as the engine levels its sky.
   float sun_level = 0.f;
   float moon_level = 0.f;
   float sun_lux = 0.f;
   float moon_lux = 0.f;
-  std::array<float, 2> padding = {};
+  // From the planet's center, in km.
+  float camera_radius = 0.f;
+  float padding = 0.f;
 
   bool operator==(const TableConstants&) const = default;
 };
-
-// Clear-air aerosols near the ground, from AERONET climatologies and
-// inversions for the game's season: optical depth at 550 nm, Angstrom
-// exponent, single-scattering albedo and scale height in km.
-struct Aerosols {
-  float optical_depth = 0.f;
-  float angstrom = 0.f;
-  float albedo = 1.f;
-  float height = 1.f;
-};
-// Dushanbe and Kabul in spring.
-inline constexpr Aerosols AFGHANISTAN_AEROSOLS = {.optical_depth = 0.2f, .angstrom = 0.8f, .albedo = 0.94f, .height = 2.f};
-// Mongu, Huambo and Lubango in the wet season.
-inline constexpr Aerosols AFRICA_AEROSOLS = {.optical_depth = 0.09f, .angstrom = 1.3f, .albedo = 0.94f, .height = 1.5f};
-// Remote Indian Ocean (Amsterdam Island, ship data).
-inline constexpr Aerosols OCEAN_AEROSOLS = {.optical_depth = 0.07f, .angstrom = 0.5f, .albedo = 0.98f, .height = 1.f};
-// Limassol and Nicosia in March.
-inline constexpr Aerosols CYPRUS_AEROSOLS = {.optical_depth = 0.165f, .angstrom = 1.f, .albedo = 0.955f, .height = 1.2f};
 
 // Used under the submission execution lock, which both paths hold.
 struct Runtime {
@@ -177,12 +162,26 @@ struct Environment {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
-  // The map with its mips and the level texel, for D3D12.
+  // The map with its mips and the level texels, for D3D12; the level texels
+  // also for D3D11.
   compute::SharedInput shared_map;
   compute::SharedInput level;
-  // Fills so far, and the count at each of the last two reads.
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> level_input;
+  // The scene's mean ground color, one texel, which the ambient light's pass
+  // measures (lighting/indirect/compose/gtvbgi_add.cs_5_0.hlsl) and the fill
+  // reads.
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ground_input;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ground_output;
+  // The fog's constants for the map's far fog (sky_environment.cs_5_0.hlsl, b7
+  // to b10): the fog draw's material and object, a terrain draw's object on a
+  // map with terrain, and the fog passes'. The fog sets them at each fill of
+  // its volume and empties them when Fog leaves Enhanced
+  // (atmosphere/fog/volume.hpp).
+  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 4> fog_constants;
+  // Fills so far, and per reader (the reflections, the ambient light) the
+  // count at each of its last two reads.
   uint64_t fills = 0u;
-  std::array<uint64_t, 2> read_fills = {};
+  std::array<std::array<uint64_t, 2>, 2> read_fills = {};
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   uint32_t shader_revision = 0u;
@@ -205,7 +204,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .default_value = 1.f,
           .label = "Sky",
           .section = "Atmosphere",
-          .tooltip = "Enhanced draws a physically based sky for the time of day and weather, with the sun and moon at their true size, blends the clouds with it in linear light, which keeps their bright edges, and lets the clouds cast moving shadows on the world and in the fog. Vanilla draws the game's sky and clouds.",
+          .tooltip = "Enhanced draws a physically based sky for the time of day and weather, with the sun and moon as lit discs, blends the clouds with it in linear light, which keeps their bright edges, and lets the clouds cast moving shadows on the world and in the fog. Vanilla draws the game's sky and clouds.",
           .labels = {"Vanilla", "Enhanced"},
       });
   // Last under Atmosphere (Advanced).
@@ -267,6 +266,10 @@ inline void Destroy(ID3D11DeviceContext* immediate) {
   environment.output.Reset();
   environment.shared_map = {};
   environment.level = {};
+  environment.level_input.Reset();
+  environment.ground_input.Reset();
+  environment.ground_output.Reset();
+  environment.fog_constants = {};
   environment.shader.Reset();
 }
 
@@ -307,7 +310,7 @@ inline bool Prepare(bridge_api::Bridge* bridge) {
       runtime.tables[Runtime::TRANSMITTANCE] = compute::CreateSharedInput(bridge, 256u, 64u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.tables[Runtime::SKY_VIEW] = compute::CreateSharedInput(bridge, 192u, 108u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.tables[Runtime::MIE_VIEW] = compute::CreateSharedInput(bridge, 192u, 108u, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      runtime.tables[Runtime::VALUES] = compute::CreateSharedInput(bridge, 2u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      runtime.tables[Runtime::VALUES] = compute::CreateSharedInput(bridge, 3u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       constexpr std::array<Runtime::Table, BOUND_TABLES> bound = {Runtime::SKY_VIEW, Runtime::MIE_VIEW, Runtime::TRANSMITTANCE, Runtime::VALUES};
       for (size_t index = 0u; index < bound.size(); ++index) {
         bridge_api::Check(bridge->device11->CreateShaderResourceView(runtime.tables[bound[index]].texture.Get(), nullptr, &runtime.views[index]),
@@ -324,42 +327,26 @@ inline bool Prepare(bridge_api::Bridge* bridge) {
 
 // The table constants for the engine's state.
 inline TableConstants BuildConstants(const engine::sky_state::State& state) {
-  // By TppDefine.LOCATION_ID, sandstorm variants included; the other
-  // locations (the title, the ACC) take Afghanistan's.
-  Aerosols aerosols = AFGHANISTAN_AEROSOLS;
-  switch (state.location) {
-    case 20u:
-    case 92u: aerosols = AFRICA_AEROSOLS; break;
-    case 30u: aerosols = CYPRUS_AEROSOLS; break;
-    case 45u:
-    case 50u:
-    case 55u:
-    case 95u: aerosols = OCEAN_AEROSOLS; break;
-    default:  break;
-  }
   const float level_scale = std::numbers::pi_v<float> * state.sky_color_sun_scale;
-  TableConstants constants = {
+  return {
       .sun = state.sun,
       .cloudiness = std::clamp(state.cloudiness, 0.f, 1.f),
-      .aerosol_albedo = aerosols.albedo,
-      .aerosol_height = aerosols.height,
       .sun_level = level_scale * state.sun_lux,
       .moon_level = level_scale * state.moon_lux,
       .sun_lux = state.sun_lux,
       .moon_lux = state.moon_lux,
+      // The world's y is height over the map's zero, taken as the ground
+      // (sea level at Mother Base); at least SKY_CAMERA_RADIUS's 10 m
+      // (atmosphere.hlsli, ground radius 6360 km).
+      .camera_radius = 6360.f + (std::max(state.camera_height, 9.77f) / 1000.f),
   };
-  constexpr std::array WAVELENGTHS = {0.63f, 0.56f, 0.49f, 0.43f};
-  for (size_t index = 0u; index < WAVELENGTHS.size(); ++index) {
-    constants.aerosol_scattering[index] = aerosols.albedo * aerosols.optical_depth * std::pow(WAVELENGTHS[index] / 0.55f, -aerosols.angstrom) / aerosols.height;
-  }
-  return constants;
 }
 
 // Records the table passes into a D3D12 list whose arena the caller reset,
 // unless the tables already hold the engine's state. The transmittance and
 // multiple scattering tables depend only on the air, so they are recomputed
-// only when the weather or the location changes it. Returns whether it
-// recorded; an error is logged and leaves the game's sky.
+// only when the weather changes it. Returns whether it recorded; an error is
+// logged and leaves the game's sky.
 inline bool Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispatch, compute::Frame* arena) {
   // Passes recorded into a list that was never submitted leave the tables unknown.
   if (runtime.pending.has_value()) {
@@ -369,8 +356,7 @@ inline bool Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   const auto constants = BuildConstants(engine::sky_state::Get());
   const auto& recorded = runtime.recorded;
   if (recorded == constants) return false;
-  const bool air_changed = !recorded.has_value() || recorded->cloudiness != constants.cloudiness || recorded->aerosol_scattering != constants.aerosol_scattering
-                           || recorded->aerosol_albedo != constants.aerosol_albedo || recorded->aerosol_height != constants.aerosol_height;
+  const bool air_changed = !recorded.has_value() || recorded->cloudiness != constants.cloudiness;
   try {
     const std::array buffers = {arena->Upload(&constants, sizeof(constants))};
     auto* device12 = bridge->device12.Get();
@@ -459,6 +445,7 @@ inline bool OnSkyDraw(reshade::api::command_list* cmd_list) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> map;
   if (physical_sky && engine::views::IsPresentedMainView(owner)) {
+    engine::sky_state::ReadCameraHeight(owner.viewport);
     const std::unique_lock lock(environment.mutex);
     rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SKY_DRAW_RANGES, environment.sky_constants);
     map = environment.input;
@@ -483,12 +470,13 @@ inline void OnSkyDrawn(reshade::api::command_list* cmd_list) {
 }
 
 // Fills the environment map in the cloud draw's command list, on each
-// execution, from that draw's constants (scene, material, object) and inputs
-// (two noise textures and the fog volume). The caller saves and restores the
-// compute state. Without the tables or the sky draw's material the map keeps
-// what it holds.
-inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer* const, 3> cloud_constants,
-                            std::span<ID3D11ShaderResourceView* const, 3> cloud_inputs, ID3D11SamplerState* linear_wrap) {
+// execution, from that draw's constants (scene, material, object), the sun
+// draw's (scene, light), the fog's and the cloud draw's inputs (two noise
+// textures, the fog volume and the clouds' shadow map). The caller saves and restores the compute
+// state. Without the tables or the sky draw's material the map keeps what it
+// holds.
+inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer* const, 5> draw_constants,
+                            std::span<ID3D11ShaderResourceView* const, 4> cloud_inputs, ID3D11SamplerState* linear_wrap) {
   BoundViews tables;
   {
     const std::shared_lock lock(published.mutex);
@@ -521,7 +509,25 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       bridge_api::Check(device->CreateShaderResourceView(environment.image.Get(), nullptr, environment.input.ReleaseAndGetAddressOf()), "Create the sky environment map's view");
       auto& bridge = bridge_api::Get(device.Get());
       environment.shared_map = compute::CreateSharedInput(&bridge, ENVIRONMENT_TEXELS, ENVIRONMENT_TEXELS, DXGI_FORMAT_R16G16B16A16_FLOAT, ENVIRONMENT_MIPS);
-      environment.level = compute::CreateSharedInput(&bridge, 1u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      environment.level = compute::CreateSharedInput(&bridge, ENVIRONMENT_LEVEL_TEXELS, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      bridge_api::Check(device->CreateShaderResourceView(environment.level.texture.Get(), nullptr, environment.level_input.ReleaseAndGetAddressOf()), "Create the sky light's view");
+      // Zero alpha until the first measurement.
+      const D3D11_TEXTURE2D_DESC ground = {
+          .Width = 1u,
+          .Height = 1u,
+          .MipLevels = 1u,
+          .ArraySize = 1u,
+          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+          .SampleDesc = {.Count = 1u},
+          .Usage = D3D11_USAGE_DEFAULT,
+          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+      };
+      const std::array<uint16_t, 4> unmeasured = {};
+      const D3D11_SUBRESOURCE_DATA ground_data = {.pSysMem = unmeasured.data(), .SysMemPitch = sizeof(unmeasured)};
+      Microsoft::WRL::ComPtr<ID3D11Texture2D> ground_image;
+      bridge_api::Check(device->CreateTexture2D(&ground, &ground_data, &ground_image), "Create the ground color");
+      bridge_api::Check(device->CreateShaderResourceView(ground_image.Get(), nullptr, environment.ground_input.ReleaseAndGetAddressOf()), "Create the ground color's view");
+      bridge_api::Check(device->CreateUnorderedAccessView(ground_image.Get(), nullptr, environment.ground_output.ReleaseAndGetAddressOf()), "Create the ground color's output");
       // Last, so its presence says the rest exists.
       bridge_api::Check(device->CreateUnorderedAccessView(environment.image.Get(), nullptr, environment.output.ReleaseAndGetAddressOf()), "Create the sky environment map's output");
     } catch (const std::exception& error) {
@@ -558,9 +564,21 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
     environment.shader_revision = revision;
   }
   if (environment.shader == nullptr) return;
-  const std::array buffers = {cloud_constants[0], cloud_constants[1], cloud_constants[2], environment.sky_constants[0].Get(), game_sky_light.Get()};
+  const std::array buffers = {
+      draw_constants[0],
+      draw_constants[1],
+      draw_constants[2],
+      environment.sky_constants[0].Get(),
+      game_sky_light.Get(),
+      draw_constants[3],
+      draw_constants[4],
+      environment.fog_constants[0].Get(),
+      environment.fog_constants[1].Get(),
+      environment.fog_constants[2].Get(),
+      environment.fog_constants[3].Get(),
+  };
   context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
-  const std::array inputs = {cloud_inputs[0], cloud_inputs[1], cloud_inputs[2], tables[0].Get(), tables[1].Get(), tables[3].Get()};
+  const std::array inputs = {cloud_inputs[0], cloud_inputs[1], cloud_inputs[2], tables[0].Get(), tables[1].Get(), tables[3].Get(), environment.ground_input.Get(), cloud_inputs[3]};
   context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
   const std::array samplers = {linear_wrap, environment.linear_clamp.Get()};
   context->CSSetSamplers(0u, static_cast<UINT>(samplers.size()), samplers.data());
@@ -580,19 +598,46 @@ struct EnvironmentImages {
   Microsoft::WRL::ComPtr<ID3D12Resource> level;
 };
 
-// The map and its level texel for the reflections, once per frame. Empty
-// unless the cloud draw filled them since the read before last, so a frame
-// that misses the fill keeps them and a view without the sky drops them.
+// Whether the cloud draw filled the map since this reader's read before last,
+// so a frame that misses the fill keeps it and a view without the sky drops
+// it. The caller holds the environment's mutex.
+inline bool ReadFresh(size_t reader) {
+  auto& reads = environment.read_fills[reader];
+  const bool fresh = environment.output != nullptr && environment.fills != reads[0];
+  reads = {reads[1], environment.fills};
+  return fresh;
+}
+
+// The map and its level texel for the reflections, once per frame; empty
+// unless fresh (ReadFresh).
 inline EnvironmentImages ReadEnvironment() {
   const std::unique_lock lock(environment.mutex);
-  const bool fresh = environment.output != nullptr && environment.fills != environment.read_fills[0];
-  environment.read_fills = {environment.read_fills[1], environment.fills};
+  const bool fresh = ReadFresh(0u);
   static std::atomic<bool> reported_fresh = false;
   if (reported_fresh.exchange(fresh) != fresh) {
     reshade::log::message(reshade::log::level::info, fresh ? "MgsvSky: the reflections read the sky environment map." : "MgsvSky: the sky is not drawn; the reflections keep the game's environment light.");
   }
   if (!fresh) return {};
   return {.map = environment.shared_map.image.resource, .level = environment.level.image.resource};
+}
+
+struct SkyLight {
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> level;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ground;
+};
+
+// For the ambient light, once per frame; empty unless fresh (ReadFresh). The
+// level texels, 1 to 12 of which hold the map's light in the game's sky light
+// form (sky_environment.cs_5_0.hlsl), and where it writes the ground's color.
+inline SkyLight ReadSkyLight() {
+  const std::unique_lock lock(environment.mutex);
+  const bool fresh = ReadFresh(1u);
+  static std::atomic<bool> reported_fresh = false;
+  if (reported_fresh.exchange(fresh) != fresh) {
+    reshade::log::message(reshade::log::level::info, fresh ? "MgsvSky: the ambient light follows the physical sky." : "MgsvSky: the sky is not drawn; the ambient light keeps the game's sky light.");
+  }
+  if (!fresh) return {};
+  return {.level = environment.level_input, .ground = environment.ground_output};
 }
 
 }  // namespace mgsv::sky

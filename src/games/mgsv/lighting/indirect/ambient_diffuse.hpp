@@ -189,11 +189,13 @@ inline void OnProbeVolumeDrawn(reshade::api::command_list* cmd_list) {
   context->OMSetRenderTargets(1u, output.GetAddressOf(), depth.Get());
 }
 
-// The sky's light as the game last drew it (every frame), for directional AO. Rows 0
-// to 11 are PsWork (b7) of SH_SphereMap_ps's tile 0, the sky: one 4x4 matrix
-// per channel of the sky's irradiance over pi. Rows 12 to 14 are rows 8 to 10
-// of that draw's cPSScene (b2), view space to world space.
-inline constexpr UINT SKY_RECORD_BYTES = 15u * 16u;
+// The sky's light as the game last drew it (every frame), for directional AO
+// and for the ambient light to follow the physical sky. Rows 0 to 11 are
+// PsWork (b7) of SH_SphereMap_ps's tile 0, the sky: one 4x4 matrix per channel
+// of the sky's unexposed irradiance over pi. Rows 12 to 14 are rows 8 to 10 of
+// that draw's cPSScene (b2), view space to world space, and row 15 is its
+// row 23, m_exposure.
+inline constexpr UINT SKY_RECORD_BYTES = 16u * 16u;
 
 struct SkyRecord {
   std::shared_mutex mutex;
@@ -232,7 +234,8 @@ inline void OnSkyTileDrawn(reshade::api::command_list* cmd_list) {
   scene->GetDesc(&scene_desc);
   const UINT work_begin = work_first * 16u;
   const UINT scene_begin = (scene_first + 8u) * 16u;
-  if (work_begin + (12u * 16u) > work_desc.ByteWidth || scene_begin + (3u * 16u) > scene_desc.ByteWidth) return;
+  const UINT exposure_begin = (scene_first + 23u) * 16u;
+  if (work_begin + (12u * 16u) > work_desc.ByteWidth || exposure_begin + 16u > scene_desc.ByteWidth) return;
   const std::unique_lock lock(sky_record.mutex);
   if (sky_record.device != selected.device || sky_record.buffer == nullptr) {
     auto* device = reinterpret_cast<ID3D11Device*>(selected.device->get_native());  // NOLINT(performance-no-int-to-ptr)
@@ -245,6 +248,8 @@ inline void OnSkyTileDrawn(reshade::api::command_list* cmd_list) {
   const D3D11_BOX scene_box = {.left = scene_begin, .top = 0u, .front = 0u, .right = scene_begin + (3u * 16u), .bottom = 1u, .back = 1u};
   context->CopySubresourceRegion(sky_record.buffer.Get(), 0u, 0u, 0u, 0u, work.Get(), 0u, &work_box);
   context->CopySubresourceRegion(sky_record.buffer.Get(), 0u, 12u * 16u, 0u, 0u, scene.Get(), 0u, &scene_box);
+  const D3D11_BOX exposure_box = {.left = exposure_begin, .top = 0u, .front = 0u, .right = exposure_begin + 16u, .bottom = 1u, .back = 1u};
+  context->CopySubresourceRegion(sky_record.buffer.Get(), 0u, 15u * 16u, 0u, 0u, scene.Get(), 0u, &exposure_box);
   sky_record.generation = selected.generation;
 }
 

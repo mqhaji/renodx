@@ -1,6 +1,6 @@
 # MGSV rendering architecture
 
-This guide covers ownership and rules shared by multiple features. The [addon guide](../README.md) is the user entry point; the [lighting](../lighting/indirect/README.md), [shadow](../lighting/shadows/README.md), [reconstruction](../reconstruction/README.md), and [bloom](../postprocess/bloom/README.md) guides own their algorithms, controls, and detailed tests.
+This guide covers ownership and rules shared by multiple features. The [addon guide](../README.md) is the user entry point; the [lighting](../lighting/indirect/README.md), [shadow](../lighting/shadows/README.md), [sky](../sky/README.md), [cloud](../atmosphere/clouds/README.md), [fog](../atmosphere/fog/README.md), [reconstruction](../reconstruction/README.md), and [bloom](../postprocess/bloom/README.md) guides own their algorithms, controls, and detailed tests.
 
 ## Ownership
 
@@ -39,7 +39,8 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `atmosphere/fog/` | The enlarged fog volume's fill viewport, and with Fog set to Enhanced the passes that fill the main view's volume with the sun's shadows: from the cascade maps nearby and from the terrain's heights across the map, and with the view's local lights from the contact-shadow batch's light list |
 | `atmosphere/clouds/` | With Sky set to Enhanced: the game's cloud march shared by the generative clouds' port (in `sky/native/`) and the shadow pass, the linear-light blend both cloud ports use, the pass that fills the cloud shadow map, and the hooks on the game's two cloud draws (scene copy for the blend) and on the sun draws (which read the shadow map) |
 | `effects/particles/` | Ports of the lit particle shaders the game draws without sun shadows; they take the fog volume's sun visibility |
-| `sky/native/`, `water/native/`, `effects/` | Existing sky/cloud, ocean, and wormhole/sand-wind ports, not new rendering models |
+| `sky/`, `engine/sky_state.hpp` | With Sky set to Enhanced: the engine's sun, moon, weather and sky level kept by two hooks, the physical sky's table passes on D3D12, the sky draw's bindings, and the sky environment map with its far fog, ground and light, filled on D3D11 in the cloud draw's list and read by the reflections and the ambient light; the [sky guide](../sky/README.md) gives the reason for each choice |
+| `sky/native/`, `water/native/`, `effects/` | Ports of the game's sky, cloud, ocean, and wormhole/sand-wind shaders. The two sky ports draw the physical sky from `sky/sky.hlsli` once its tables are bound, and the cloud ports blend through `atmosphere/clouds/cloud_blend.hlsli`; the rest are not new rendering models |
 | `copy/` | Native image-copy shader edits |
 | `reconstruction/` | Methods, native camera and motion precision, sizing, backend lifecycle, submission, and output-sized post-processing support |
 | `postprocess/`, `postprocess/bloom/` | Native DoF/motion-blur ports and bloom, including the gate that limits the shared bloom shader replacements to the bloom chain; `depth_of_field/depth_of_field.hpp` steadies the far blur's coverage while temporal reconstruction is on |

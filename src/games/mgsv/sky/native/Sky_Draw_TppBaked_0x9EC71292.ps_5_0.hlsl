@@ -21,7 +21,7 @@ void main(
 
   // Mod edit: the physical sky once sky/runtime.hpp binds its tables.
   if (PhysicalSkyBound()) {
-    o0 = PhysicalSky(v0, v1);
+    o0 = PhysicalSky(v0, v1, v3);
     return;
   }
 

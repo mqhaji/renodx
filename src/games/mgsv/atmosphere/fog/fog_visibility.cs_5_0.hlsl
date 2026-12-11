@@ -63,24 +63,14 @@ static const float2 UNEVEN_TEXEL = float2(6.0, 1.5);
 static const float3 UNEVEN_WIND = float3(0.94, 0.05, 0.34);
 static const float2 UNEVEN_SPEED = float2(1.5, 2.5);
 
-// The thickness of a column's slab between two view depths, ray being the
-// column's view ray at a view depth of 1. The game's optical depth is a
-// scattering coefficient times a power of the distance past the start
-// distance; this is that power's part, which the coefficients multiply.
+// The thickness of a column's slab between two view depths
+// (FogMediumThickness), ray being the column's view ray at a view depth of 1.
+// The height's reference is the map's lowest ground.
 float FogSlabThickness(float3 ray, float near_depth, float far_depth) {
   const float ray_length = length(ray);
-  const float game_thickness = pow(max(far_depth * ray_length - fog_materials[0].z, 0.0), fog_materials[1].w)
-                               - pow(max(near_depth * ray_length - fog_materials[0].z, 0.0), fog_materials[1].w);
-  // Its thickness falls off with height above a reference: the eye's height,
-  // plus the ray's climb per unit of view depth. Over a slab whose height
-  // changes from a to b the mean of exp(-f h) is (exp(-f a) - exp(-f b)) /
-  // (f (b - a)). Below the reference the density stays the game's, which makes
-  // the mean approximate for the one slab that crosses it.
-  const float eye_height = fog_object.m_localParam[0].y - ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u ? terrain_object.m_localParam[2].y : 0.0);
-  const float climb = mul(float4(ray, 0.0), fog_scene.m_view).y;
-  const float low = fog_height_falloff * max(eye_height + climb * near_depth, 0.0);
-  const float high = fog_height_falloff * max(eye_height + climb * far_depth, 0.0);
-  float thickness = game_thickness * (abs(high - low) > 1.0e-3 ? (exp(-low) - exp(-high)) / (high - low) : exp(-0.5 * (low + high)));
+  float thickness = FogMediumThickness(fog_materials, near_depth * ray_length, far_depth * ray_length,
+                                       fog_object.m_localParam[0].y - ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u ? terrain_object.m_localParam[2].y : 0.0),
+                                       mul(float4(ray, 0.0), fog_scene.m_view).y / ray_length, fog_height_falloff);
   // How uneven the fog is: none in clear weather, full in thick fog.
   const float uneven = fog_unevenness * saturate(log2(UNEVEN_FROM_RANGE / exp2(1.0 / fog_scene.m_fogParam[1].x)) / log2(UNEVEN_FROM_RANGE / UNEVEN_FULL_RANGE));
   if (uneven > 0.0) {
@@ -153,16 +143,9 @@ float SunVisibility(float3 view_position) {
   const float near_depth = slice == 0.0 ? 0.0 : FogSliceDepth(slice - 1.0);
   const float thickness = FogSlabThickness(FogViewPosition(FogClip((cell + 0.5) / cells), 1.0), near_depth, far_depth);
 
-  // 1. Whose shadows these are. Around dawn and dusk the shadow maps belong
-  // to one body (the moon, or a sun the engine holds well above the horizon)
-  // while the fog is lit from another direction (the rising or setting sun).
-  // The maps' shadows apply in full while the two directions are within 30
-  // degrees and not at all beyond 45. The terrain's shadows are always cast
-  // along the fog's light direction.
-  const float3 toward_light = fog_object.m_localParam[1].xyz;
-  const float from_maps = (fog_flags & FOG_FLAG_SHADOW_MAPS) != 0u
-                              ? fog_shadow_strength * smoothstep(0.7071, 0.8660, dot(toward_light, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz)))
-                              : 0.0;
+  // 1. Whose shadows these are (FogMapShadows). The terrain's shadows are
+  // always cast along the fog's light direction.
+  const float from_maps = FogMapShadows(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz));
   const float from_terrain = (fog_flags & FOG_FLAG_TERRAIN) != 0u ? fog_shadow_strength : 0.0;
   if (from_maps <= 0.0 && from_terrain <= 0.0) {
     estimate[id.xy] = float2(1.0, thickness);

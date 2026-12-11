@@ -41,7 +41,7 @@ inline constexpr std::array REQUIRED_ENTRIES = {
     Entry::SEND_LOCATION_AND_MISSION_CODE,
 };
 inline constexpr std::array REQUIRED_FIELDS = {Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, Field::SKY_DRAW_CONTEXT_CLOUDINESS, Field::SKY_DRAW_CONTEXT_INTENSITY,
-                                               Field::SCRIPT_VARS_LOCATION};
+                                               Field::SCRIPT_VARS_LOCATION, Field::VIEWPORT_VIEW};
 inline constexpr Requirement REQUIREMENT = {.feature = "Sky", .entries = REQUIRED_ENTRIES, .fields = REQUIRED_FIELDS};
 
 // The sunLux and moonLux of Mother Base's atmosphere, read from the running
@@ -63,8 +63,14 @@ struct State {
   // TppDefine.LOCATION_ID: 10 Afghanistan, 20 Africa, 30 Cyprus, 50 Mother
   // Base; 0 before the script variables exist.
   uint16_t location = 0u;
+  // The main view's camera height in meters, in CAMERA_HEIGHT_STEP steps.
+  float camera_height = 0.f;
   uint64_t updates = 0u;
 };
+
+// Small enough not to show, large enough that walking does not recompute the
+// sky's tables every frame.
+inline constexpr float CAMERA_HEIGHT_STEP = 25.f;
 
 namespace internal {
 
@@ -161,6 +167,22 @@ static uint32_t* __fastcall HookParameters(void* plugin, uint32_t* result, void*
 }
 
 }  // namespace internal
+
+// From the main view's sky draw: the height of its eye, from its viewport's
+// (a fox::gr::Viewport) view matrix.
+inline void ReadCameraHeight(uintptr_t viewport) {
+  if (viewport == 0u) return;
+  {
+    const std::shared_lock lock(internal::hooks.mutex);
+    if (!internal::hooks.installed) return;
+  }
+  std::array<float, 16> view;
+  std::memcpy(view.data(), reinterpret_cast<const uint8_t*>(viewport) + Value(Field::VIEWPORT_VIEW), sizeof(view));  // NOLINT(performance-no-int-to-ptr)
+  const float height = -((view[12] * view[4]) + (view[13] * view[5]) + (view[14] * view[6]));
+  if (!std::isfinite(height)) return;
+  const std::scoped_lock lock(internal::state_mutex);
+  internal::state.camera_height = std::round(height / CAMERA_HEIGHT_STEP) * CAMERA_HEIGHT_STEP;
+}
 
 // The last state the engine gave; updates is 0 until the first.
 inline State Get() {

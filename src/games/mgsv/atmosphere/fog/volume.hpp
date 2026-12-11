@@ -340,6 +340,10 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 
 inline void Destroy() {
   const std::unique_lock lock(state.mutex);
+  {
+    const std::unique_lock environment_lock(sky::environment.mutex);
+    sky::environment.fog_constants = {};
+  }
   state.fog_constants = {};
   state.sun_constants = {};
   state.engine_volume.Reset();
@@ -912,6 +916,11 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         .unevenness = state.controls.unevenness,
     };
     context->UpdateSubresource(state.pass_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
+    // The sky environment map takes its far fog from the same constants.
+    {
+      const std::unique_lock environment_lock(sky::environment.mutex);
+      sky::environment.fog_constants = {state.fog_constants[2], state.fog_constants[3], terrain_map ? terrain_inputs.constants[1] : nullptr, state.pass_constants};
+    }
 
     // 3. The passes. Registers follow fog_volume.hlsli and the shaders.
     const auto saved = rendering::d3d11_compute_state::Capture(immediate);

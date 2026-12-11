@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The sky around the camera (Hillaire 2020, section 5.3), lit by the sun and
-// by the moon opposite it at their levels, integrated at four wavelengths and
-// stored as linear BT.709. The sun's Mie single scattering is kept without its
+// by the moon opposite it at their levels, integrated per channel and stored
+// as linear BT.709. The sun's Mie single scattering is kept without its
 // phase function, so the sky shader applies the phase per pixel and the glow
 // around the sun stays sharp; the moon's is stored with its phase. One group
 // also writes the values the sky draw reads once per pixel (sky.hlsli).
@@ -15,16 +15,23 @@ RWTexture2D<float4> output_sky : register(u0);
 // The sun's Mie single scattering without its phase function.
 RWTexture2D<float4> output_mie : register(u1);
 // Texel 0: toward the sun, and the cosine-weighted mean luminance of the sky
-// above the horizon. Texel 1: the sun's and moon's lux under the cloud deck,
-// and 1, the flag that tells the sky draw the tables are written.
+// above the horizon. Texel 1: the sun's and moon's lux for their discs, the
+// Mie anisotropy, and 1, the flag that tells the sky draw the tables are
+// written. Texel 2's alpha: the camera's radius the views are for.
 RWTexture2D<float4> output_values : register(u2);
 
 static const uint STEPS = 40u;
-// The engine's sun color of cloudy sky: an overcast deck passes half the light.
+// The engine's sun color of cloudy sky: an overcast deck passes half the light,
+// spread out. The discs keep their lux; the game's clouds and far fog cover
+// them (sky.hlsli).
 static const float OVERCAST_LIGHT = 0.5;
 static const uint MEAN_DIRECTIONS = 64u;
 
 groupshared float mean_luminance[MEAN_DIRECTIONS];
+
+float MieAnisotropy() {
+  return lerp(SKY_MIE_ANISOTROPY, SKY_MIE_ANISOTROPY_OVERCAST, sky_cloudiness);
+}
 
 struct SkyLight {
   float3 sky;
@@ -33,12 +40,12 @@ struct SkyLight {
 
 // Toward a direction from the camera, with the sun at azimuth 0.
 SkyLight MarchSky(float3 direction, float3 sun, float overcast) {
-  const float radius = SKY_CAMERA_RADIUS;
+  const float radius = sky_camera_radius;
   const float mu = direction.y;
   const float nu = dot(direction, sun);
   const float ray_length = SkyHitsGround(radius, mu) ? SkyDistanceToGround(radius, mu) : SkyDistanceToTop(radius, mu);
   const float rayleigh_phase = SkyRayleighPhase(nu);
-  const float moon_mie_phase = SkyMiePhase(-nu);
+  const float moon_mie_phase = SkyMiePhase(-nu, MieAnisotropy());
   const float sun_level = sky_sun_level * overcast;
   const float moon_level = sky_moon_level * overcast;
   float4 sky = 0.0;
@@ -84,7 +91,7 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
     const float azimuth = 2.39996323 * index;
     const float3 direction = float3(ring * cos(azimuth), mu, ring * sin(azimuth));
     const SkyLight light = MarchSky(direction, sun, overcast);
-    mean_luminance[index] = dot(light.sky + light.mie * SkyMiePhase(dot(direction, sun)), float3(0.2126, 0.7152, 0.0722));
+    mean_luminance[index] = dot(light.sky + light.mie * SkyMiePhase(dot(direction, sun), MieAnisotropy()), float3(0.2126, 0.7152, 0.0722));
     GroupMemoryBarrierWithGroupSync();
     if (index == 0u) {
       float sum = 0.0;
@@ -92,14 +99,15 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
         sum += mean_luminance[i];
       }
       output_values[uint2(0u, 0u)] = float4(sky_sun, sum / MEAN_DIRECTIONS);
-      output_values[uint2(1u, 0u)] = float4(sky_sun_lux * overcast, sky_moon_lux * overcast, 0.0, 1.0);
+      output_values[uint2(1u, 0u)] = float4(sky_sun_lux, sky_moon_lux, MieAnisotropy(), 1.0);
+      output_values[uint2(2u, 0u)] = float4(0.0, 0.0, 0.0, sky_camera_radius);
     }
   }
   // The sky rows and the first row under the horizon (sky/runtime.hpp).
   if (id.x >= SKY_VIEW_SIZE.x || id.y > SKY_VIEW_SIZE.y / 2u) return;
   float mu;
   float light_view_cos;
-  SkySkyViewDirection((float2(id.xy) + 0.5) / float2(SKY_VIEW_SIZE), SKY_CAMERA_RADIUS, mu, light_view_cos);
+  SkySkyViewDirection((float2(id.xy) + 0.5) / float2(SKY_VIEW_SIZE), sky_camera_radius, mu, light_view_cos);
   const float ring = sqrt(saturate(1.0 - mu * mu));
   const SkyLight light = MarchSky(float3(ring * light_view_cos, mu, ring * sqrt(saturate(1.0 - light_view_cos * light_view_cos))), sun, overcast);
   output_sky[id.xy] = float4(light.sky, 0.0);

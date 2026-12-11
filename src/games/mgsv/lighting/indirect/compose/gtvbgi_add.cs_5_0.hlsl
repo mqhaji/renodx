@@ -12,11 +12,14 @@
 // the native diffuse light buffer and the skin-scattering copy in place, in
 // linear pre-exposed light. AO darkens only the native ambient part, its sky
 // share by the sky's light and its probe share by the probes' light from the
-// blocked directions; direct light is kept, and GI is added once.
+// blocked directions; direct light is kept, and GI is added once. With the
+// physical sky's light, the ambient follows it: its sky share takes that
+// light, and its probe share the change of the sky's level.
 // Fog, tone curves, and display encoding happen in later game passes.
 // It also records, for the next frame's source pass (gtvbgi_source), how much
 // it changed each pixel's light, with the pixel's view depth; 0 depth where
-// it records nothing.
+// it records nothing. And it measures the ground's color for the physical
+// sky's light.
 
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
@@ -48,7 +51,17 @@ cbuffer SkyLight : register(b4) {
   float4 sky_light[12];
   // View space to world space, one row per world axis.
   float4 sky_view_to_world[3];
+  // m_exposure of the sky's draw; z exposes the light.
+  float4 sky_exposure;
 }
+// Texels 1 to 12: the physical sky's light in the same form
+// (sky/sky_environment.cs_5_0.hlsl); unbound unless the sky drew it.
+Texture2D<float4> physical_sky_light : register(t8);
+// The scene's albedo, and the mean of it over the ground in view, which the
+// physical sky's light takes as the ground's color
+// (sky/sky_environment.cs_5_0.hlsl); alpha is 0 until it is measured.
+Texture2D<float4> albedo_buffer : register(t9);
+RWTexture2D<float4> ground_color : register(u3);
 RWTexture2D<float4> light_output : register(u0);
 RWTexture2D<float4> light_change : register(u1);
 RWTexture2D<float4> scattering_copy : register(u2);
@@ -57,8 +70,31 @@ RWTexture2D<float4> scattering_copy : register(u2);
 // trace per pixel, 4 matched 2 in error and flickered less.
 #define GI_DIRECTION_MAX_GAIN 4.0
 
+groupshared float4 ground_samples[64];
+
 [numthreads(8, 8, 1)]
-void main(uint3 thread_id: SV_DispatchThreadID) {
+void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
+  // The first group measures the ground's color: the mean albedo of the
+  // pixels, out of 1024 spread over the view, whose surface faces up, blended
+  // over about 32 frames. A view with little ground keeps the last color.
+  if (all(group == 0u)) {
+    float4 ground = 0.0;
+    [loop] for (uint index = 0u; index < 16u; ++index) {
+      const int3 at = int3((float2(lane % 8u, lane / 8u) + (float2(index % 4u, index / 4u) + 0.5) * 0.25) * 0.125 * float2(buffer_width, buffer_height), 0);
+      if (depth_buffer.Load(at).x > 0.0 && dot(sky_view_to_world[1].xyz, DecodeNormal(normal_buffer.Load(at).xyz)) > 0.7) {
+        ground += float4(albedo_buffer.Load(at).rgb, 1.0);
+      }
+    }
+    ground_samples[lane] = ground;
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0u) {
+      [loop] for (uint other = 1u; other < 64u; ++other) {
+        ground += ground_samples[other];
+      }
+      const float4 previous = ground_color.Load(uint2(0u, 0u));
+      if (ground.a >= 16.0) ground_color[uint2(0u, 0u)] = float4(lerp(previous.rgb, ground.rgb / ground.a, previous.a > 0.0 ? 1.0 / 32.0 : 1.0), 1.0);
+    }
+  }
   // 1. Interpolate AO and GI from the four nearest lighting pixels. The trace
   // placed lighting pixel q at full-resolution pixel floor((q + 0.5) * scale),
   // which is q * scale + floor(scale / 2) for the divisors 1, 2, 4 and 8. Depth
@@ -157,14 +193,21 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   float3 ambient_visibility = saturate(ao);
   const bool directional = visibility_weight > 1.0e-4 && all(isfinite(normal));
   const float3 view_open_moment = (2.0 / 3.0) * saturate(ao) * normal - blocked_lean / max(visibility_weight, 1.0e-4);
+  const float3x3 view_to_sky = float3x3(-sky_view_to_world[0].xyz, -sky_view_to_world[2].xyz, sky_view_to_world[1].xyz);
+  const float3 sky_normal = mul(view_to_sky, normal);
+  float4 physical_rows[12];
+  [unroll] for (uint row = 0u; row < 12u; ++row) {
+    physical_rows[row] = physical_sky_light.Load(int3(row + 1u, 0, 0));
+  }
+  const bool physical = physical_rows[3].w + physical_rows[7].w + physical_rows[11].w > 0.0;
   if (directional) {
-    const float3x3 view_to_sky = float3x3(-sky_view_to_world[0].xyz, -sky_view_to_world[2].xyz, sky_view_to_world[1].xyz);
-    const float3 sky_normal = mul(view_to_sky, normal);
     const float3 open_moment = mul(view_to_sky, view_open_moment);
     const float open_length = length(open_moment);
     const float3 open_mean = open_length > 1.0e-4 ? open_moment / open_length : sky_normal;
     [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
-      const float4x4 light = float4x4(sky_light[channel * 4u], sky_light[channel * 4u + 1u], sky_light[channel * 4u + 2u], sky_light[channel * 4u + 3u]);
+      const uint first = channel * 4u;
+      const float4x4 light = physical ? float4x4(physical_rows[first], physical_rows[first + 1u], physical_rows[first + 2u], physical_rows[first + 3u])
+                                      : float4x4(sky_light[first], sky_light[first + 1u], sky_light[first + 2u], sky_light[first + 3u]);
       const float whole = dot(float4(sky_normal, 1.0), mul(light, float4(sky_normal, 1.0)));
       // Irradiance's linear part is 2/3 of the radiance's.
       const float open = saturate(ao) * (dot(open_mean, mul((float3x3)light, open_mean)) + light._44) + 1.5 * dot(light._14_24_34 + light._41_42_43, open_moment);
@@ -172,6 +215,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
     }
   }
   float3 ambient = 0.0;
+  float3 probe_sum = 0.0;
   float sky_weight = 0.0;
   float probe_visibility = saturate(ao);
   bool ambient_valid = false;
@@ -211,9 +255,10 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
     // times its length within the constant), so a blocked direction never adds
     // light. The open directions keep ao of the constant and the linear part
     // of their moment, as for the sky above.
-    const float probe_light = renodx::color::y::from::BT709(float3(dot(weights, ambient_probe_sum.GatherRed(ambient_point_wrap, corner).wzxy),
-                                                                   dot(weights, ambient_probe_sum.GatherGreen(ambient_point_wrap, corner).wzxy),
-                                                                   dot(weights, ambient_probe_sum.GatherBlue(ambient_point_wrap, corner).wzxy)));
+    probe_sum = float3(dot(weights, ambient_probe_sum.GatherRed(ambient_point_wrap, corner).wzxy),
+                       dot(weights, ambient_probe_sum.GatherGreen(ambient_point_wrap, corner).wzxy),
+                       dot(weights, ambient_probe_sum.GatherBlue(ambient_point_wrap, corner).wzxy));
+    const float probe_light = renodx::color::y::from::BT709(probe_sum);
     float3 probe_direction = float3(dot(weights, ambient_probe_direction.GatherRed(ambient_point_wrap, corner).wzxy),
                                     dot(weights, ambient_probe_direction.GatherGreen(ambient_point_wrap, corner).wzxy),
                                     dot(weights, ambient_probe_direction.GatherBlue(ambient_point_wrap, corner).wzxy));
@@ -237,10 +282,30 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // so multiplying it by AO again would double-count the same obstruction.
   // Receiving albedo is applied once later by native deferred composition.
   const float3 direct = center_light.rgb - ambient;
+  // The game's ambient is the sky's light (its sphere map: exposure times
+  // v^T M v) and the probe sum, mixed by the sky's weight, times its own
+  // occlusion. Following the physical sky, the sky's share takes the physical
+  // light and the probes' is scaled by the change of the sky's light on an
+  // upward surface (v = (0, 0, 1, 1)); the occlusion is kept.
+  float3 relit = ambient;
+  if (physical && ambient_valid && all(isfinite(sky_normal))) {
+    const float4 v = float4(sky_normal, 1.0);
+    [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
+      const uint first = channel * 4u;
+      const float4x4 game = float4x4(sky_light[first], sky_light[first + 1u], sky_light[first + 2u], sky_light[first + 3u]);
+      const float4x4 sky = float4x4(physical_rows[first], physical_rows[first + 1u], physical_rows[first + 2u], physical_rows[first + 3u]);
+      const float game_up = game._33 + game._34 + game._43 + game._44;
+      const float probe_scale = game_up > 1.0e-20 ? max(sky._33 + sky._34 + sky._43 + sky._44, 0.0) / game_up : 1.0;
+      const float probes = (1.0 - saturate(sky_weight)) * probe_sum[channel];
+      const float before = saturate(sky_weight) * sky_exposure.z * max(dot(v, mul(game, v)), 0.0) + probes;
+      const float after = saturate(sky_weight) * sky_exposure.z * max(dot(v, mul(sky, v)), 0.0) + probes * probe_scale;
+      if (before > 1.0e-8) relit[channel] *= min(after / before, 16.0);
+    }
+  }
   // The sky's share of the ambient takes the sky's shape and the rest the
   // probes'.
   const float3 applied_visibility = lerp(probe_visibility.xxx, ambient_visibility, saturate(sky_weight));
-  const float3 shaded_diffuse = direct + ambient * applied_visibility;
+  const float3 shaded_diffuse = direct + relit * applied_visibility;
   if (!gi_receiver_valid) {
     light_output[pixel] = float4(shaded_diffuse, center_light.a);
     return;

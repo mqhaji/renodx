@@ -45,15 +45,8 @@ RWTexture2D<float4> volume : register(u0);
   const float3 ray = FogViewPosition(clip, 1.0);
   const float cosine = dot(fog_object.m_localParam[1].xyz, normalize(mul(float4(ray, 0.0), fog_scene.m_view).xyz));
 
-  // 2. The light a unit of optical distance scatters toward the camera: the
-  // sun's by the forward and blue terms, the sky's by the third.
-  const float sharpness = FogLobeSharpness(rain_occlusion, linear_clamp);
-  const float forward_lobe = 0.0795774683 * (1.0 - sharpness * sharpness) / ((1.0 - sharpness * cosine) * (1.0 - sharpness * cosine));
-  const float3 sunlit = (fog_materials[2].xyz * (fog_materials[0].y + (1.0 - fog_materials[0].y) * forward_lobe)
-                         + fog_materials[3].xyz * (0.0596831031 * (1.0 + cosine * cosine)))
-                        * fog_materials[0].w;
-  const float3 skylit = fog_materials[3].w * fog_materials[1].xyz;
-  const float3 scattering = fog_materials[3].xyz + fog_materials[2].xyz + fog_materials[3].w;
+  // 2. The light a unit of optical distance scatters toward the camera.
+  const FogSource source = FogMediumSource(fog_materials, cosine, FogLobeSharpness(rain_occlusion, linear_clamp));
 
   // 3. Front to back. With the source constant over a slab, the light it adds
   // is the source over the scattering coefficient times the drop in
@@ -73,9 +66,9 @@ RWTexture2D<float4> volume : register(u0);
         local_source = cell_local_light[texel].rgb;
       }
       optical_distance += estimate[texel].y;
-      const float3 passed = exp(-scattering * optical_distance);
-      light += (sunlit * lit + skylit) / max(scattering, 1.0e-6) * (reached - passed);
-      local_light += local_source * fog_local_lights / max(scattering, 1.0e-6) * (reached - passed);
+      const float3 passed = exp(-source.scattering * optical_distance);
+      light += (source.sunlit * lit + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
+      local_light += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * (reached - passed);
       reached = passed;
       const float transmittance = exp(-optical_distance * fog_materials[0].x);
       float4 result = float4(max(light + local_light + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / fog_scene.m_fogParam[1].y, saturate(transmittance));
