@@ -121,6 +121,16 @@ enum class Entry : uint8_t {
   SPHERICAL_HARMONICS_VOLUME_VERTEX_COUNTS,
   SKY_CALC_SHADER_PARAMETERS,
   SKY_PARAMETERS_RETURN,
+  // The sky's state (engine/sky_state.hpp): the context hook, the getter whose
+  // read of the context checks the cloudiness offset, and the scale setter hook.
+  SKY_DRAW_CONTEXT_PARAMETERS,
+  SKY_DRAW_CONTEXT_PARAMETERS_RETURN,
+  SKY_RAYLEIGH_HEIGHT,
+  SKY_COLOR_SUN_SCALE_SET,
+  // The loaded location, for the sky's aerosols: the script variables'
+  // getter, whose load leads to the variables.
+  SCRIPT_VARS_GET,
+  SCRIPT_VARS,
   TERRAIN_DECAL_DRAW_ON_JOB,
   TERRAIN_DECAL_SET_INPUT,
   TERRAIN_DECAL_SET_INPUT_RETURN,
@@ -132,6 +142,7 @@ enum class Entry : uint8_t {
   SHADER_RESOURCE_VIEW_CREATE,
   LIGHT_HAS_CLIPPING_BOUND,
   LIGHT_SET_CLIPPING_BOUND,
+  SEND_LOCATION_AND_MISSION_CODE,
 
   COUNT,
 };
@@ -251,6 +262,12 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::SPHERICAL_HARMONICS_VOLUME_VERTEX_COUNTS, .name = "spherical-harmonic light volume vertex counts", .rva = 0x21102B8u, .bytes = "08 00 00 00 06 00 00 00 12 00 00 00 08 00 00 00"},
     {.entry = Entry::SKY_CALC_SHADER_PARAMETERS, .name = "fox::gr::PluginSky::CalcShaderParameters", .rva = 0x1F50D0u, .bytes = "48 8B C4 53 55 56 57 41 56 48 81 EC 30 01 00 00"},
     {.entry = Entry::SKY_PARAMETERS_RETURN, .name = "fox::gr::PluginSky::MainExec: return from CalcShaderParameters", .rva = 0x1F5990u, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
+    {.entry = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .name = "fox::gr::PluginSky::CalcShaderParameters (from the sky draw context)", .rva = 0x1F4D90u, .bytes = "40 55 53 56 57 41 56 48 8B EC 48 81 EC 80 00 00 00"},
+    {.entry = Entry::SKY_DRAW_CONTEXT_PARAMETERS_RETURN, .name = "fox::gr::PluginSky::CalcShaderParameters: return from the sky draw context's CalcShaderParameters", .rva = 0x1F5666u, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
+    {.entry = Entry::SKY_RAYLEIGH_HEIGHT, .name = "fox::gr::SkyDrawContext::GetInterpolatedRayleighHeightScale", .rva = 0x1E6A30u, .bytes = "F3 0F 10 89 D0 01 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 5C C1 F3 0F 59 49 30 F3 0F 59 41 10 F3 0F 58 C1 C3"},
+    {.entry = Entry::SKY_COLOR_SUN_SCALE_SET, .name = "tpp::ef::atmosphere::TppAtmosphereJob::SetSkyColorSunScale", .rva = 0x6B4740u, .bytes = "48 8B C4 55 56 57 41 56 41 57 48 83 EC 50 48 C7 40 A8 FE FF FF FF"},
+    {.entry = Entry::SCRIPT_VARS_GET, .name = "tpp::gm::GetScriptVars", .rva = 0x9AA930u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
+    {.entry = Entry::SCRIPT_VARS, .name = "tpp::gm::impl::g_scriptVars", .rva = 0x2C16920u},
     {.entry = Entry::TERRAIN_DECAL_DRAW_ON_JOB, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob", .rva = 0x275280u, .bytes = "40 53 55 56 57 41 54 41 55 41 56 41 57 48 81 EC"},
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT, .name = "fox::gr::dg::BuildTerrainDecalJob::SetInputBuildParameters", .rva = 0x2D18D0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48"},
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob: return from SetInputBuildParameters", .rva = 0x2755CAu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
@@ -262,6 +279,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::SHADER_RESOURCE_VIEW_CREATE, .name = "gn::shaderresourceview::Create", .rva = 0x19F5400u, .bytes = "48 89 5C 24 18 57 48 83 EC 40 48 8B 79 10 48 8B CF 48 8B 07 FF 50 08"},
     {.entry = Entry::LIGHT_HAS_CLIPPING_BOUND, .name = "fox::gr::LightSource::HasClippingBound", .rva = 0x2619B0u, .bytes = "48 8B 41 40 8B 40 54 C1 E8 02 83 E0 01 C3"},
     {.entry = Entry::LIGHT_SET_CLIPPING_BOUND, .name = "fox::gr::LightSource::SetClippingBound", .rva = 0x261D90u, .bytes = "0F 28 02 48 8B 41 40 0F 29 00 0F 28 4A 10 0F 29 48 10 0F 28 42 20 0F 29 40 20 C3"},
+    {.entry = Entry::SEND_LOCATION_AND_MISSION_CODE, .name = "tpp::gm::GameSequenceSendLocationAndMissionCode", .rva = 0x993F60u, .bytes = "40 53 48 83 EC 20 48 8B 1D ?? ?? ?? ?? 48 85 DB 74 19 E8 ?? ?? ?? ?? 0F B7 48 12 0F B7 40 10"},
 }};
 
 // An instruction in one entry's code that refers to another entry: a call
@@ -300,6 +318,9 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::SPHERICAL_HARMONICS_LIGHT_VOLUME_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SPHERICAL_HARMONICS_CALCULATE_LIGHT_VOLUME},
     Reference{.source = Entry::SPHERICAL_HARMONICS_SET_OUTPUT_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SPHERICAL_HARMONICS_SET_OUTPUT},
     Reference{.source = Entry::SKY_PARAMETERS_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SKY_CALC_SHADER_PARAMETERS},
+    Reference{.source = Entry::SKY_DRAW_CONTEXT_PARAMETERS_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SKY_DRAW_CONTEXT_PARAMETERS},
+    Reference{.source = Entry::SCRIPT_VARS_GET, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::SCRIPT_VARS},
+    Reference{.source = Entry::SEND_LOCATION_AND_MISSION_CODE, .instruction = 0x12, .displacement = 1u, .length = 5u, .target = Entry::SCRIPT_VARS_GET},
     Reference{.source = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::TERRAIN_DECAL_SET_INPUT},
     Reference{.source = Entry::POINT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
     Reference{.source = Entry::SPOT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
@@ -429,6 +450,12 @@ enum class Field : uint8_t {
   DIRECTIONAL_LIGHT_FLAGS,
   DIRECTIONAL_LIGHT_FLAG_STEPS_SHIFT,
 
+  SKY_DRAW_CONTEXT_LIGHT_DIRECTION,
+  SKY_DRAW_CONTEXT_CLOUDINESS,
+  SKY_DRAW_CONTEXT_INTENSITY,
+
+  SCRIPT_VARS_LOCATION,
+
   COUNT,
 };
 inline constexpr size_t FIELD_COUNT = static_cast<size_t>(Field::COUNT);
@@ -538,6 +565,14 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
     // The controller that sets the sun's and moon's direction.
     {.field = Field::DIRECTIONAL_LIGHT_FLAGS, .name = "tpp::ef::atmosphere::impl::DirectionalLightController: flags", .value = 0xCCu, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x1EDu, .position = 2u, .size = 4u},
     {.field = Field::DIRECTIONAL_LIGHT_FLAG_STEPS_SHIFT, .name = "directional light controller flags: position of the bit that moves the light in steps", .value = 0x3u, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x1F6u, .position = 2u, .size = 1u},
+
+    // fox::gr::SkyDrawContext.
+    {.field = Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, .name = "sky draw context: direction the sun's light travels, or the moon's while the sun is down", .value = 0x100u, .source = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .instruction = 0x2Fu, .position = 4u, .size = 4u},
+    {.field = Field::SKY_DRAW_CONTEXT_CLOUDINESS, .name = "sky draw context: weight of the cloudy medium in its clear and cloudy blend", .value = 0x1D0u, .source = Entry::SKY_RAYLEIGH_HEIGHT, .instruction = 0x0u, .position = 4u, .size = 4u},
+    {.field = Field::SKY_DRAW_CONTEXT_INTENSITY, .name = "sky draw context: pi x the faded lux of the body that lights the sky x the sky color sun scale", .value = 0x1B4u, .source = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .instruction = 0xE2u, .position = 5u, .size = 4u},
+
+    // tpp::gm::ScriptVars.
+    {.field = Field::SCRIPT_VARS_LOCATION, .name = "tpp::gm::ScriptVars: 16-bit location code (TppDefine.LOCATION_ID)", .value = 0x10u, .source = Entry::SEND_LOCATION_AND_MISSION_CODE, .instruction = 0x1Bu, .position = 3u, .size = 1u},
 }};
 
 inline constexpr bool FIELDS_WELL_FORMED = [] {

@@ -318,7 +318,7 @@ The preset sets the rest; changing any of them selects Custom. Reference Accumul
 | Control | Key | Values | Default |
 |---|---|---|---|
 | Fog | `AtmosphereFogMode` | Vanilla, Enhanced | Enhanced |
-| Clouds | `AtmosphereCloudMode` | Vanilla, Enhanced | Enhanced |
+| Sky | `AtmosphereSkyMode` | Vanilla, Enhanced | Enhanced |
 | Fog Shadow Strength (Advanced) | `AtmosphereFogShadowStrength` | 0 to 100% | 100% |
 | Fog Height Falloff (Advanced) | `AtmosphereFogHeightFalloff` | 0 to 100% | 100% |
 | Fog Unevenness (Advanced) | `AtmosphereFogUnevenness` | 0 to 100% | 100% |

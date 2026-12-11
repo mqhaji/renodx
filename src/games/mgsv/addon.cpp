@@ -19,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <windows.h>
 
@@ -51,6 +52,7 @@
 #include "engine/motion_vectors.hpp"
 #include "engine/post_filter.hpp"
 #include "engine/render_targets.hpp"
+#include "engine/sky_state.hpp"
 #include "engine/sun_steps.hpp"
 #include "engine/views.hpp"
 #include "lighting/environment_specular.hpp"
@@ -88,6 +90,7 @@
 #include "settings.hpp"
 #include "shaders.hpp"
 #include "shared.h"
+#include "sky/runtime.hpp"
 
 namespace {
 
@@ -416,9 +419,10 @@ void OnPresent(
     const reshade::api::rect* dirty_rects) {
   bool lighting_enabled = false;
   bool fog_volumetric = false;
-  bool clouds_enhanced = false;
+  bool sky_enhanced = false;
   bool sun_continuous = false;
   bool terrain_shadows = false;
+  bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
   uint32_t shadow_noise_frame = 0u;
@@ -431,9 +435,10 @@ void OnPresent(
                        && shader_injection.nrd_available >= 0.5f && shader_injection.d3d12_shaders_available >= 0.5f
                        && shader_injection.reconstruction_mode != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
-    clouds_enhanced = shader_injection.cloud_mode >= 0.5f;
+    sky_enhanced = shader_injection.sky_mode >= 0.5f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     terrain_shadows = shader_injection.shadows_mode >= 0.5f;
+    d3d12_shaders = shader_injection.d3d12_shaders_available >= 0.5f;
     fog_controls = {
         .shadow_strength = shader_injection.fog_shadow_strength,
         .terrain_shadows = shader_injection.fog_terrain_shadows >= 0.5f,
@@ -475,7 +480,7 @@ void OnPresent(
         const std::unique_lock fog_lock(mgsv::atmosphere::fog::state.mutex);
         mgsv::atmosphere::fog::state.controls = fog_controls;
       }
-      if (mgsv::atmosphere::clouds::enhanced.exchange(clouds_enhanced, std::memory_order_acq_rel) && !clouds_enhanced) {
+      if (mgsv::atmosphere::clouds::enhanced.exchange(sky_enhanced, std::memory_order_acq_rel) && !sky_enhanced) {
         mgsv::atmosphere::clouds::Destroy(/*keep_shadow_map=*/true);
       }
       // Turning off what reads the terrain drops the mod's references to its
@@ -490,6 +495,17 @@ void OnPresent(
       }
       if (!mgsv::engine::sun_steps::continuous.exchange(sun_continuous, std::memory_order_relaxed) && sun_continuous) {
         mgsv::engine::sun_steps::Install();
+      }
+      // The physical sky reads the engine's sun, moon, weather and level scale
+      // every frame; the hooks go in the first time Sky is Enhanced.
+      static bool sky_state_tried = false;
+      static bool sky_state_hooked = false;
+      if (sky_enhanced && !std::exchange(sky_state_tried, true)) {
+        sky_state_hooked = mgsv::engine::sky_state::Install();
+      }
+      if (const bool physical_sky = sky_state_hooked && d3d12_shaders && sky_enhanced;
+          mgsv::sky::enhanced.exchange(physical_sky, std::memory_order_acq_rel) && !physical_sky) {
+        mgsv::sky::Destroy(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));  // NOLINT(performance-no-int-to-ptr)
       }
       mgsv::engine::motion_vectors::wanted.store(lighting_enabled || mgsv::reconstruction::state::IsEnabled(), std::memory_order_release);
       shadow_noise_frame = mgsv::lighting::noise_frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
@@ -526,6 +542,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   const mgsv::rendering::submission::ExecutionGuard execution_guard;
   mgsv::engine::views::Shutdown();
   mgsv::lighting::reflections::Destroy();
+  mgsv::sky::Destroy(nullptr);
   mgsv::atmosphere::fog::Destroy();
   mgsv::atmosphere::clouds::Destroy();
   mgsv::shadows::terrain::Destroy();
@@ -561,7 +578,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::reconstruction::settings::AppendSettings(&settings, &shader_injection, &reconstruction_settings);
       mgsv::lighting::AppendSettings(&settings, &shader_injection);
       mgsv::atmosphere::fog::AppendSettings(&settings, &shader_injection);
-      mgsv::atmosphere::clouds::AppendSettings(&settings, &shader_injection);
+      mgsv::sky::AppendSettings(&settings, &shader_injection);
 
       // Before the menu is first drawn, list the features whose engine entries
       // or structure fields did not verify in the running executable.
@@ -577,6 +594,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::local_lights::REQUIREMENT,
                  mgsv::engine::local_lights::BOX_REQUIREMENT,
                  mgsv::engine::sun_steps::REQUIREMENT,
+                 mgsv::engine::sky_state::REQUIREMENT,
              }) {
           if (mgsv::engine::Verified(requirement)) continue;
           unavailable.append(unavailable.empty() ? "" : ", ").append(requirement.feature);
@@ -646,6 +664,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       break;
     case DLL_PROCESS_DETACH:
+      mgsv::engine::sky_state::Detach();
       mgsv::engine::sun_steps::Detach();
       mgsv::engine::post_filter::Detach();
       mgsv::engine::motion_vectors::Detach();

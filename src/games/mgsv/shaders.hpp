@@ -37,6 +37,7 @@
 #include "rendering/producer_records.hpp"
 #include "rendering/terrain.hpp"
 #include "shared.h"
+#include "sky/runtime.hpp"
 
 // The game shaders the mod replaces or watches, each with the callbacks that run
 // around its draw. Hand-written entries come first; the generated entries then
@@ -194,7 +195,29 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           0x4FBDBB39,
           {.crc32 = 0x4FBDBB39, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyDrawn},
       },
-      // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: with Clouds on
+      // Sky_Draw_TppBaked and Sky_Draw_Tpp: the ports draw the physical sky
+      // when the callback binds its tables.
+      {
+          0x9EC71292,
+          {
+              .crc32 = 0x9EC71292,
+              .code = __0x9EC71292,
+              .on_inject = [](auto*) { return false; },
+              .on_draw = &mgsv::sky::OnSkyDraw,
+              .on_drawn = &mgsv::sky::OnSkyDrawn,
+          },
+      },
+      {
+          0x1BCEA8E0,
+          {
+              .crc32 = 0x1BCEA8E0,
+              .code = __0x1BCEA8E0,
+              .on_inject = [](auto*) { return false; },
+              .on_draw = &mgsv::sky::OnSkyDraw,
+              .on_drawn = &mgsv::sky::OnSkyDrawn,
+          },
+      },
+      // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: with Sky on
       // Enhanced the main view's draws blend the clouds in linear light, and
       // the second's list fills their shadow map.
       {

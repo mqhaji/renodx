@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Port of the game's cloud shader (tpp3dfw_generativeClouds), which replaces
-// it in the main view while Clouds is Enhanced (atmosphere/clouds).
+// it in the main view while Sky is Enhanced (atmosphere/clouds).
 //
 // The clouds are the game's: its march, its light and its far fog. The game
 // blends them over the sky in sRGB-encoded values, which thins bright cloud

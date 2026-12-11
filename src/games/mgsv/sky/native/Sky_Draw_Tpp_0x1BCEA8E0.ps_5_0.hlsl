@@ -1,77 +1,10 @@
 // Port of a native sky draw shader. The mod replaces its TppTonemap curve with
 // ApplyTppTonemap, which skips the curve when RenoDX tone mapping is on, and
-// then lifts the game's cap on the sun and moon disc.
-#include "../../tonemap/tonemap.hlsli"
-#include "../../atmosphere/fog/fog_read.hlsli"
+// then lifts the game's cap on the sun and moon disc. With Sky on Enhanced it
+// draws the physical sky instead (sky.hlsli).
+#include "../sky.hlsli"
 
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:22 2026
-
-cbuffer cPSScene : register(b2)
-{
-
-  struct
-  {
-    float4x4 m_projectionView;
-    float4x4 m_projection;
-    float4x4 m_view;
-    float4x4 m_shadowProjection;
-    float4x4 m_shadowProjection2;
-    float4 m_eyepos;
-    float4 m_projectionParam;
-    float4 m_viewportSize;
-    float4 m_exposure;
-    float4 m_fogParam[3];
-    float4 m_fogColor;
-    float4 m_cameraCenterOffset;
-    float4 m_shadowMapResolutions;
-  } g_psScene : packoffset(c0);
-
-}
-
-cbuffer cPSObject : register(b5)
-{
-
-  struct
-  {
-    float4x4 m_viewWorld;
-    float4x4 m_world;
-    float4 m_useWeightCount;
-    float4 m_localParam[4];
-  } g_psObject : packoffset(c0);
-
-}
-
-cbuffer cPSMaterial : register(b4)
-{
-
-  struct
-  {
-    float4 m_materials[8];
-  } g_psMaterial : packoffset(c0);
-
-}
-
-cbuffer cPSSystem : register(b0)
-{
-
-  struct
-  {
-    float4 m_param;
-    float4 m_renderInfo;
-    float4 m_renderBuffer;
-    float4 m_dominantLightDir;
-  } g_psSystem : packoffset(c0);
-
-}
-
-SamplerState inMoonSampler_s : register(s0);
-SamplerState g_samplerPoint_Wrap_s : register(s8);
-SamplerState g_samplerLinear_Clamp_s : register(s11);
-Texture2D<float4> inMoonTexture : register(t0);
-Texture2D<float4> inInscattering : register(t3);
-Texture2D<float4> inMesh : register(t8);
-Texture2D<float4> g_tex_fog : register(t12);
-
 
 // 3Dmigoto declarations
 #define cmp -
@@ -87,6 +20,12 @@ void main(
   float4 r0,r1,r2,r3,r4,r5,r6,r7,r8;
   uint4 bitmask, uiDest;
   float4 fDest;
+
+  // Mod edit: the physical sky once sky/runtime.hpp binds its tables.
+  if (PhysicalSkyBound()) {
+    o0 = PhysicalSky(v0, v1);
+    return;
+  }
 
   r0.xy = float2(-0.5,-0.5) + v0.xy;
   r0.xy = r0.xy;

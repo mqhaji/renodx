@@ -98,7 +98,7 @@ Under **Atmosphere (Advanced)**, shown while Fog is Enhanced:
 - Height falloff keeps the game's density at the map's lowest ground, so where the player stands higher the fog is thinner than the game's: about 0.7 of it at 600 units of height in Afghanistan at the default setting.
 - The sky's light is not blocked under roofs.
 - Switching Fog takes effect when the game next records its command lists, like Global Illumination. Switching back to Vanilla releases the passes' images and clears their history. The volume's size changes only at the next start: switched on during play, Enhanced works on the game's 16 × 64 cells, and switched off, Vanilla fills the larger volume.
-- The game's cloud shadow term is kept, but the game binds a 1 × 1 placeholder as its cloud texture in every scene inspected (Mother Base and Afghanistan, clear and overcast), so it changes nothing. The shadow of the clouds comes from the mod's map when Clouds is Enhanced ([clouds guide](../clouds/README.md)); it lifts the sun's visibility above 1 in the gaps, so the visibility is stored in half floats.
+- The game's cloud shadow term is kept, but the game binds a 1 × 1 placeholder as its cloud texture in every scene inspected (Mother Base and Afghanistan, clear and overcast), so it changes nothing. The shadow of the clouds comes from the mod's map when Sky is Enhanced ([clouds guide](../clouds/README.md)); it lifts the sun's visibility above 1 in the gaps, so the visibility is stored in half floats.
 
 ## Verification
 

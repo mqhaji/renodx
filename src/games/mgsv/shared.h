@@ -79,7 +79,7 @@ struct ShaderInjectData {
   float fog_local_lights;     // 0 to 1.
   float fog_terrain_shadows;  // 0 = Off, 1 = On.
   float fog_debug_view;       // 0 = Off, 1 = Shadows, 2 = Local Lights.
-  float cloud_mode;           // 0 = Vanilla, 1 = Enhanced.
+  float sky_mode;             // 0 = Vanilla, 1 = Enhanced.
 };
 
 #ifndef __cplusplus
@@ -107,12 +107,12 @@ cbuffer RenoDXSettings : register(b13) {
 #define RENODX_COLOR_GRADE_STRENGTH          shader_injection.scene_grade_strength
 #define RENODX_COLOR_GRADE_SCALING           shader_injection.scene_grade_scaling
 
-#define CUSTOM_BLOOM_TYPE                   shader_injection.bloom_type
-#define CUSTOM_BLOOM_STRENGTH               shader_injection.bloom_strength
-#define CUSTOM_FILM_GRAIN_RANDOM            shader_injection.film_grain_random
-#define CUSTOM_FILM_GRAIN_STRENGTH          shader_injection.film_grain_strength
-#define CUSTOM_MOTION_BLUR_STRENGTH         shader_injection.motion_blur_strength
-#define CUSTOM_RECONSTRUCTION_MODE          shader_injection.reconstruction_mode
+#define CUSTOM_BLOOM_TYPE           shader_injection.bloom_type
+#define CUSTOM_BLOOM_STRENGTH       shader_injection.bloom_strength
+#define CUSTOM_FILM_GRAIN_RANDOM    shader_injection.film_grain_random
+#define CUSTOM_FILM_GRAIN_STRENGTH  shader_injection.film_grain_strength
+#define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.motion_blur_strength
+#define CUSTOM_RECONSTRUCTION_MODE  shader_injection.reconstruction_mode
 
 #define CUSTOM_MGSV_ENHANCED_SHADOWS          (shader_injection.shadows_mode >= 0.5)
 #define CUSTOM_SHADOW_SOFTNESS                shader_injection.shadow_softness

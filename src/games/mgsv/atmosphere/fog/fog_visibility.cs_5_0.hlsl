@@ -30,7 +30,7 @@ cbuffer SunDrawObject : register(b7) {
 
 Texture2D<float> shadow_map : register(t0);
 Texture2D<float4> cloud_shadow : register(t1);
-// The clouds' shadow (cloud_shadow.hlsli), when Clouds is Enhanced.
+// The clouds' shadow (cloud_shadow.hlsli), when Sky is Enhanced.
 Texture2D<float> cloud_shadow_map : register(t2);
 Texture2D<float4> world_shadow_mask : register(t5);
 Texture2D<float2> terrain_shadow : register(t6);

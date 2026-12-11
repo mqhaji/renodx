@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Port of the game's painted cloud layers (tpp3dfw_constant_sky), which
-// replaces them in the main view while Clouds is Enhanced (atmosphere/clouds):
+// replaces them in the main view while Sky is Enhanced (atmosphere/clouds):
 // four texture layers on a dome that follows the camera, drawn just before
 // the generative clouds. As in the port of those, the only change is the
 // output: blended in linear light (cloud_blend.hlsli), without the game's

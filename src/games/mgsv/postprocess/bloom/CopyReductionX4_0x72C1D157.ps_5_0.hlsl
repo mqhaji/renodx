@@ -16,6 +16,10 @@ void main(
     float weight_sum = 0.f;
     [branch]  // Only the first reduction reads encoded scene color.
     if (scene_input) {
+      // The blur chain's wide kernel turns a source like the sun, tens of
+      // thousands of times diffuse white, into a wide saturated block, so each
+      // channel is clipped first.
+      const float ceiling = 100.f;
       const float2 begin = floor(v0.xy) * scale;
       const float2 end = (floor(v0.xy) + 1.f) * scale;
       [loop]  // Include partly covered source pixels at odd-resolution edges.
@@ -26,7 +30,7 @@ void main(
           const float column_weight = max(0.f, min(end.x, float(x + 1)) - max(begin.x, float(x)));
           const float weight = column_weight * row_weight;
           float4 color = inImage.Load(int3(x, y, 0));
-          color.rgb = renodx::color::srgb::DecodeSafe(color.rgb);
+          color.rgb = min(renodx::color::srgb::DecodeSafe(color.rgb), ceiling);
           sum += color * weight;
           weight_sum += weight;
         }

@@ -4,7 +4,7 @@ The game draws its clouds with one forward draw after the sky and the painted cl
 
 Just before it the game draws its painted cloud layers (`tpp3dfw_constant_sky`): four texture layers on a larger dome that follows the camera horizontally, most of what an overcast sky shows. They are blended the same way.
 
-With **Clouds** set to Enhanced, the main view's clouds, both draws, are blended in linear light, and the generative clouds shade the world. The clouds themselves are the game's: the same shapes, amount, drift and light. Vanilla, and every view other than the presented main view, keeps the game's shaders.
+With **Sky** set to Enhanced (the setting also selects the physical sky), the main view's clouds, both draws, are blended in linear light, and the generative clouds shade the world. The clouds themselves are the game's: the same shapes, amount, drift and light. Vanilla, and every view other than the presented main view, keeps the game's shaders.
 
 ## The ports
 

@@ -41,6 +41,7 @@
 #include "../../rendering/producer_records.hpp"
 #include "../../rendering/submission.hpp"
 #include "../../shared.h"
+#include "../../sky/runtime.hpp"
 #include "../environment_specular.hpp"
 #include "../indirect_lighting_mode.hpp"
 #include "../reflections/runtime.hpp"
@@ -1088,6 +1089,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
         reflections::Finish(false, true);
         LogLight(reshade::log::level::warning, "Reflection preparation failed; the composite keeps environment lighting: ", error.what());
       }
+      const bool sky_prepared = sky::Prepare(&bridge);
       const uint32_t next_slot = block.history_slot ^ 1u;
       const auto record = [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
         auto& arena = block.frames[dispatch.slot_index];
@@ -1141,6 +1143,9 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
              std::array{image(block.denoiser_images[4]), image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3])},
              std::array{result(il::Block::RESULT), result(il::Block::DIRECTION), result(il::Block::OCCLUSION_DIRECTION)});
         dispatch.Mark("result");
+        if (sky_prepared) {
+          sky::Record(&bridge, dispatch, &arena);
+        }
         if (reflections_prepared) {
           try {
             reflections::Record(&bridge, dispatch, &arena, buffers, block.inputs[il::Block::DEPTH].image.resource.Get(), block.noise.image.resource.Get());
@@ -1201,6 +1206,9 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
         }
         if (reflections_prepared) {
           reflections::Finish(true, false);
+        }
+        if (sky_prepared) {
+          sky::Finish(true);
         }
       } else {
         if (reflections_prepared) {

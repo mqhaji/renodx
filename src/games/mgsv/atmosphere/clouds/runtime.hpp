@@ -5,7 +5,6 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -18,19 +17,17 @@
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
-#include "../../../../utils/settings.hpp"
 #include "../../engine/views.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
-#include "../../shared.h"
 
 // The game draws its clouds with one forward draw after the sky
 // (tpp3dfw_generativeClouds): a dome around the camera whose pixel shader
 // takes eight samples of two noise textures along the view ray, and blends
 // the result over the sky in sRGB-encoded values.
 //
-// With Clouds set to Enhanced, the main view's draw runs a port of that shader
+// With Sky set to Enhanced, the main view's draw runs a port of that shader
 // that blends in linear light, with a copy of the scene target made just
 // before the draw. The painted cloud layers drawn before it
 // (tpp3dfw_constant_sky) get the same. Other views keep the game's shaders.
@@ -41,7 +38,7 @@
 // shaders and the fog's visibility pass read it (cloud_shadow.hlsli).
 namespace mgsv::atmosphere::clouds {
 
-// Present stores here whether Clouds is Enhanced.
+// Present stores here whether Sky is Enhanced.
 inline std::atomic<bool> enhanced = false;
 
 // The pixel-stage constants kept from the cloud draw, by register: the scene
@@ -95,24 +92,7 @@ inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceVie
 inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> displaced_shadow_input;
 inline thread_local bool shadow_bound = false;
 
-// Adds Clouds after Fog, ahead of the fog's advanced controls.
-inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection) {
-  if (std::ranges::any_of(*registry, [](const auto* setting) { return setting->key == "AtmosphereCloudMode"; })) return;
-  registry->insert(
-      std::ranges::find_if(*registry, [](const auto* setting) { return setting->section == "Atmosphere (Advanced)"; }),
-      new renodx::utils::settings::Setting{
-          .key = "AtmosphereCloudMode",
-          .binding = &shader_injection->cloud_mode,
-          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
-          .label = "Clouds",
-          .section = "Atmosphere",
-          .tooltip = "Enhanced blends the clouds with the sky in linear light, which keeps their bright edges, and lets them cast moving shadows on the world and in the fog. The clouds are the game's and follow its weather and time of day.",
-          .labels = {"Vanilla", "Enhanced"},
-      });
-}
-
-// keep_shadow_map: Clouds was turned off. Replayed sun draws can still read
+// keep_shadow_map: Sky was set to Vanilla. Replayed sun draws can still read
 // the shadow map, so it is kept until a replayed run of the shadow pass's job
 // fills it with 1.
 inline void Destroy(bool keep_shadow_map = false) {
@@ -132,7 +112,7 @@ inline void Destroy(bool keep_shadow_map = false) {
 }
 
 // Draw callbacks of the game's two cloud shaders, the painted layers and the
-// generative clouds. In the main view with Clouds on Enhanced, the draw gets a
+// generative clouds. In the main view with Sky on Enhanced, the draw gets a
 // copy of the scene target and the port that blends with it. Otherwise the
 // game's shader stays.
 inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
@@ -157,12 +137,12 @@ inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
     }
     return;
   }
-  // Kept past the lock: turning Clouds off releases the state's.
+  // Kept past the lock: setting Sky to Vanilla releases the state's.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> scene_copy;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy_input;
   {
     const std::unique_lock lock(state.mutex);
-    // Turning Clouds off since the check above has released the state.
+    // Setting Sky to Vanilla since the check above has released the state.
     if (!enhanced.load(std::memory_order_acquire)) return;
     D3D11_TEXTURE2D_DESC current = {};
     if (state.scene_copy != nullptr) {
@@ -211,7 +191,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
   bool shadow_ready = false;
   {
     const std::unique_lock lock(state.mutex);
-    // Turning Clouds off since the check above has released the state.
+    // Setting Sky to Vanilla since the check above has released the state.
     if (!enhanced.load(std::memory_order_acquire)) return;
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     context->GetDevice(&device);
@@ -282,7 +262,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     if (state.shadow_output == nullptr) return;
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(immediate->get_native());  // NOLINT(performance-no-int-to-ptr)
     if (!enhanced.load(std::memory_order_acquire)) {
-      // Clouds was turned off: no shadow for the replayed sun draws that
+      // Sky was set to Vanilla: no shadow for the replayed sun draws that
       // still read the map, which is then let go.
       const std::array<float, 4> lit = {1.f, 1.f, 1.f, 1.f};
       context->ClearUnorderedAccessViewFloat(state.shadow_output.Get(), lit.data());
@@ -363,7 +343,7 @@ inline void OnSunDraw(reshade::api::command_list* cmd_list) {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow;
   if (targets[2] == nullptr && targets[3] == nullptr && enhanced.load(std::memory_order_acquire) && engine::views::IsPresentedMainView(engine::views::GetScope().owner)) {
     std::unique_lock lock(state.mutex);
-    // Turning Clouds off since the check above has released the state.
+    // Setting Sky to Vanilla since the check above has released the state.
     const bool copied = enhanced.load(std::memory_order_acquire)
                         && rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants);
     lock.unlock();
