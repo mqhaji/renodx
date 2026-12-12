@@ -111,6 +111,8 @@ Order inside the stage: close shadows (step 5), then the material record (7a) an
 
 With the tables from stage 2, the fog's medium and light become physical: the game's three scattering terms read as one medium that scatters the sun's color and the sky's light by direction, with multiple scattering, which stage 2 left authored because the game's surface light, drawn sky and fog do not agree with each other (the fog's sky color is the sky light divided by about 2 at noon and by far more in rain and at night). The scattered share of the fog's sun light, which stage 2 leaves unshadowed, gets its own soft shadow from the sky's visibility per cell. The clouds are relit with the light record, the fog's phase function and multiple scattering before it. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
 
+**Settings.** Sky and Fog become one Atmosphere setting (Vanilla or Enhanced) with this stage, because the physical medium needs the sky's tables. The sky environment map's far-fog path for Fog on Vanilla goes. Enhanced fog with the game's sky stays as the fallback for when the sky's Direct3D 12 path or engine hooks are unavailable. The fog's tuning controls stay under Atmosphere (Advanced). The new key starts from its default: values saved under the two old keys are not carried over.
+
 **Exit:** fog, clouds and sky agree at the horizon in every weather; surfaces look right side by side with Vanilla.
 
 ## Stage 6: frame generation
