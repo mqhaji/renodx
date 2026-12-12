@@ -410,7 +410,7 @@ Most features already sit in a folder named for what they do. The audit found th
 - **Superseded documents.** Done: `docs/Fox_Engine_Render_Pipeline_Reference.md` and `docs/MGSV_PixelShader_NameMap.md` held conclusions from early analysis that later work corrected; they are archived outside the repository, and the engine reference and the render map replace them.
 - **Namespaces did not always match folders.** Done for every moved file.
 
-Kept as they are: `materials/`, `lighting/native/`, `lighting/compose/`, `lighting/shadows/`, `lighting/reflections/`, `lighting/indirect/`, `reconstruction/dlss/`, `fsr/`, `analytical/`, `tonemap/` (`customtest35.hlsli` keeps its upstream name), `copy/`, `antialiasing/`, `effects/`, `sky/native/` and `output/` (until the stages that move them), `water/native/`, `assets/` and `third_party/`.
+Kept as they are: `materials/`, `lighting/native/`, `lighting/compose/`, `lighting/shadows/`, `lighting/reflections/`, `lighting/indirect/`, `reconstruction/dlss/`, `fsr/`, `analytical/`, `tonemap/`, `copy/`, `antialiasing/`, `effects/`, `sky/native/` and `output/` (until the stages that move them), `water/native/`, `assets/` and `third_party/`.
 
 ### 14.2 Rules
 

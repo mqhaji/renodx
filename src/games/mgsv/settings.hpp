@@ -147,7 +147,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           new renodx::utils::settings::Setting{
               .key = "ColorGradeHighlightContrast",
               .binding = &shader_injection->tone_map_contrast_highlights,
-              .default_value = 55.f,
+              .default_value = 50.f,
               .label = "Highlight Contrast",
               .section = "Color Grading",
               .max = 100.f,
