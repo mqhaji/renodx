@@ -2551,7 +2551,7 @@
         </li>
         <li>
           <strong>Apply direct-light shadows inside the native light draws.</strong>
-          <p>PCSS filters native sun/moon, spot, and point shadow maps. Bend contacts read camera depth and the exact light and scene constants. Compatible unshadowed local-light groups share setup, clear, and trace dispatches in a packed atlas. Shadow-map jobs and unsupported groups use the per-light route. The spot contact budget defaults to 34.</p>
+          <p>PCSS filters native sun/moon, spot, and point shadow maps. Bend contacts read camera depth and the exact light and scene constants. Compatible unshadowed local-light groups share setup, clear, and trace dispatches in a packed atlas. Shadow-map jobs and unsupported groups use the per-light route. The spot contact budget defaults to 64.</p>
           <p>Contacts and soft map visibility affect direct diffuse and direct highlights. Native environment reflections, projected masks, fades, and alpha keep their separate roles. Local-light jitter is written once into the completed native packet before its workers inherit it.</p>
           <p><a href="../lighting/shadows/README.md">Shadow algorithm and coverage</a> · <a href="../lighting/shadows/batch.hpp">Bend batching</a> · <a href="../reconstruction/projection_jitter.hpp">Owned light-packet correction</a></p>
         </li>

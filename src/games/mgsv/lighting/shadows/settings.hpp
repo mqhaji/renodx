@@ -85,7 +85,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .key = "DirectLightingContactShadowSpotlightLimit",
               .binding = &shader_injection->contact_shadow_spotlight_limit,
               .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-              .default_value = 34.f,
+              .default_value = 64.f,
               .label = "Contact Shadow Spotlight Limit",
               .section = "Direct Lighting (Advanced)",
               .tooltip = "How many spotlights get contact shadows in each lighting pass. They go to the spotlights that put the most light on what is in view, so close-ups keep their key lights; the others keep only their shadow-map shadows, if they have one. Point lights and the sun do not count toward it. The value also sizes the memory for contact shadows: 0 removes the count but keeps room for 13 screens of them, fewer than the default.",
