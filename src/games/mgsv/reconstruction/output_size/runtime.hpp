@@ -1404,10 +1404,10 @@ inline constexpr auto DRAW_CALLBACK = [](auto& command) {
   if (pass.shader_hash == 0u && (draw == nullptr || !draw->draw_2d || draw->flare_sprite)) return renodx::utils::command_action::CallbackResult<Context>{};
   if (pass.shader_hash == 0u && resolution::active_dof.IsScaled()) return renodx::utils::command_action::CallbackResult<Context>{};
   if (pass.shader_hash == 0u && draw->ui_draw && !ui_visible.load(std::memory_order_relaxed)) {
-    // Hide the game's UI by skipping the draw before any binding changes. DoF
-    // and flare sprites were excluded above; the ReShade overlay does not use
-    // these game shaders.
-    return renodx::utils::command_action::CallbackResult<Context>{.bypass = true};
+    // Hide the game's UI before any binding changes; DoF and flare sprites were excluded above. The rain cover
+    // capture fills its image with the same 2D shaders in its own view, so only main-view or view-less draws are skipped.
+    const auto owner = engine::views::GetScope().owner;
+    if (owner.scene == 0u || owner.main_view) return renodx::utils::command_action::CallbackResult<Context>{.bypass = true};
   }
   if (pass.dof_pass && draw != nullptr) {
     Recording route;

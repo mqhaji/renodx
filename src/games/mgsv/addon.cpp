@@ -717,6 +717,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             mgsv::depth_of_field::steady_far_edges.store(value >= 0.5f, std::memory_order_relaxed);
             return true;
           }
+          // Not a saved setting: 0 hides the game's UI, as the UI Visibility control does.
+          if (key == "UIVisibility") {
+            reconstruction::output_size::ui_visible.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
           if (key != "FxTemporalReconstructionMode") return false;
           const auto mode = reconstruction::state::NormalizeTemporalMode(value);
           const auto* option = reconstruction::transitions::FindTemporalModeOption(mode);
