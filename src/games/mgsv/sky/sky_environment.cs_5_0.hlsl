@@ -12,6 +12,15 @@
 // volume's far slice covers the view only. The game's painted cloud layers are not in the map. Under the
 // horizon the map holds the ground of the level texels.
 //
+// The engine exposes the fog apart from the scene: an authored offset holds
+// the fog's exposure near one level per time of day while the view adapts
+// (by day at 2^-14 for any scene exposure from 2^-14 to 2^-2). The map draws
+// the fog that way, as the sky draw does. The light in texels 1 to 13 takes
+// the fog's light before that offset, at the fog's exposure, so the ambient
+// light does not change with the view's exposure, and that light is what
+// lights the ground under the map's horizon. The fog's direct share is
+// taken at the fog's exposure in both, as the fog volume takes it.
+//
 // The first group also writes the level texels. Texel 0: per channel, the
 // game's sky light over the map's, both as irradiance over pi on an upward
 // surface, so the reflections can compare the game's environment light with
@@ -97,6 +106,12 @@ cbuffer TerrainDrawObject : register(b9) {
   float4 terrain_object_rows[12];
 }
 
+cbuffer EnvironmentPass : register(b11) {
+  // The fog passes' fog_exposure (fog_medium.hlsli), which is unbound with
+  // Fog on Vanilla; 0 until it is known.
+  float environment_fog_exposure;
+}
+
 // The cloud draw's inLowEnergyTexture, inPotentialTexture and g_tex_fog.
 Texture2D<float4> low_energy_noise : register(t0);
 Texture2D<float4> potential_noise : register(t1);
@@ -124,6 +139,9 @@ static const float ENVIRONMENT_TEXELS = 256.0;
 static const uint LEVEL_DIRECTIONS = 128u;
 
 groupshared float3 level_samples[LEVEL_DIRECTIONS];
+// Per thread of the first group, its two directions' part of the drawn map's
+// upward level.
+groupshared float3 drawn_levels[LEVEL_DIRECTIONS / 2u];
 
 float3 LevelDirection(uint index) {
   const float up = (float(index) + 0.5) / float(LEVEL_DIRECTIONS);
@@ -144,17 +162,18 @@ void ShBasis(float3 d, out float basis[9]) {
   basis[8] = 0.546274 * (d.x * d.x - d.y * d.y);
 }
 
-// The fog's light (rgb, exposed as the scene) and transmittance (a) along a
+// The fog's light (rgb, at the engine's fog exposure) and transmittance (a) along a
 // direction as far as the fog volume reaches at the view's center, as the fog
 // volume gathers them (atmosphere/fog/fog_volume.cs_5_0.hlsl): under the
 // clouds' shadow on the sun's direct share, but without the shadow maps' and
 // the terrain's shadows, local lights, unevenness or a rain shelter over the
-// camera.
-float4 FarFog(float3 direction) {
+// camera. fog_light_exposure: the fog's exposure, or the scene's until the
+// engine's is known.
+float4 FarFog(float3 direction, float fog_light_exposure) {
   const FogSource source = FogMediumSource(fog_materials, dot(fog_object_rows[10].xyz, direction), fog_materials[2].w);
   const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
   const float lights_match = FogLightsMatch(fog_object_rows[10].xyz, toward_sun);
-  const float3 from_maps = fog_shadow_strength * lights_match * FogDirectShare(fog_materials, sun_light_color.xyz * m_exposure.z, lights_match);
+  const float3 from_maps = fog_shadow_strength * lights_match * FogDirectShare(fog_materials, sun_light_color.xyz * fog_light_exposure, lights_match);
   // Sixteen stretches, each eight of the volume's slices, lit as its middle.
   float3 light = 0.0;
   float3 reached = 1.0;
@@ -174,7 +193,9 @@ float4 FarFog(float3 direction) {
   return float4(light + fog_materials[7].xyz * (1.0 - transmittance), transmittance);
 }
 
-float3 EnvironmentRadiance(float3 direction) {
+// fog_light_exposure: as FarFog's. as_light: the fog's light before the
+// engine's offset, in place of the fog as the frame draws it.
+float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_light) {
   // Lifted and tinted as the sky draw, so reflections and the ambient light
   // take the sky's color.
   const float3 lifted = SkyLiftedView(direction, sky_materials, m_eyepos.y);
@@ -182,7 +203,7 @@ float3 EnvironmentRadiance(float3 direction) {
   float4 fog;
   [branch]
   if (any(fog_materials[2].xyz + fog_materials[3].xyz > 0.0)) {
-    fog = FarFog(direction);
+    fog = FarFog(direction, fog_light_exposure);
   } else {
     // Without the fog's constants, the fog volume's far slice where the
     // direction is on the screen, else on its nearest edge.
@@ -191,6 +212,7 @@ float3 EnvironmentRadiance(float3 direction) {
     fog = FogVolumeSample(fog_volume, linear_clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
     fog.rgb *= m_fogParam[1].y;
   }
+  if (as_light) fog.rgb *= m_exposure.z / max(fog_light_exposure, 1e-20);
   color = SkyTintAndFog(color, fog, 1.0, sky_materials, lifted);
 
   [branch]
@@ -211,19 +233,27 @@ float3 EnvironmentRadiance(float3 direction) {
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex) {
   const float3 texel_direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / ENVIRONMENT_TEXELS);
+  const float fog_light_exposure = environment_fog_exposure > 0.0 ? environment_fog_exposure : m_exposure.z;
   // The ground eases in over the first degrees under the horizon, where it
   // is far and under the haze.
-  environment[id.xy] = float4(lerp(EnvironmentRadiance(texel_direction), environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 1.0);
+  environment[id.xy] = float4(lerp(EnvironmentRadiance(texel_direction, fog_light_exposure, false), environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 1.0);
 
   if (any(group.xy != 0u)) return;
-  level_samples[index] = EnvironmentRadiance(LevelDirection(index));
-  level_samples[index + 64u] = EnvironmentRadiance(LevelDirection(index + 64u));
+  level_samples[index] = EnvironmentRadiance(LevelDirection(index), fog_light_exposure, true);
+  level_samples[index + 64u] = EnvironmentRadiance(LevelDirection(index + 64u), fog_light_exposure, true);
+  drawn_levels[index] = EnvironmentRadiance(LevelDirection(index), fog_light_exposure, false) * LevelDirection(index).y
+                        + EnvironmentRadiance(LevelDirection(index + 64u), fog_light_exposure, false) * LevelDirection(index + 64u).y;
   GroupMemoryBarrierWithGroupSync();
   if (index != 0u) return;
-  // Projected on L2 spherical harmonics, and the map's irradiance over pi on
-  // an upward surface.
+  // Projected on L2 spherical harmonics, and the irradiance over pi on an
+  // upward surface: the light's (map_level) and the drawn map's (drawn_level).
   float3 light[9] = (float3[9])0;
   float3 map_level = 0.0;
+  float3 drawn_level = 0.0;
+  for (uint lane = 0u; lane < LEVEL_DIRECTIONS / 2u; ++lane) {
+    drawn_level += drawn_levels[lane];
+  }
+  drawn_level *= 2.0 / float(LEVEL_DIRECTIONS);
   for (uint sample_index = 0u; sample_index < LEVEL_DIRECTIONS; ++sample_index) {
     const float3 direction = LevelDirection(sample_index);
     float basis[9];
@@ -256,7 +286,7 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
                                    dot(game_sky_light[6].zw + game_sky_light[7].zw, 1.0),
                                    dot(game_sky_light[10].zw + game_sky_light[11].zw, 1.0))
                             * m_exposure.z;
-  environment_level[uint2(0, 0)] = float4(game_level / max(map_level, 1e-20), any(game_level > 0.0) ? 1.0 : 0.0);
+  environment_level[uint2(0, 0)] = float4(game_level / max(drawn_level, 1e-20), any(game_level > 0.0) ? 1.0 : 0.0);
   // The irradiance's quadratic form (Ramamoorthi and Hanrahan 2001), over pi
   // and unexposed like the game's.
   const float scale = 1.0 / (SKY_PI * max(m_exposure.z, 1e-20));

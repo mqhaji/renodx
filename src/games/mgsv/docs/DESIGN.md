@@ -372,9 +372,9 @@ The game still receives small updates: the executable the mod supports was built
 
 | The mod relies on | Today | Breaks when |
 |---|---|---|
-| Code addresses: functions, call sites, return addresses | Most of the 78 entries in `engine/build.hpp`; the rest are the three addresses below, a few values read from the game's data (depth-of-field constants, the spherical-harmonic volume vertex counts), and four functions that are only read to check structure fields. Before the table, about 60 numbers sat in seven files, half of them unnamed | The executable is rebuilt at all: everything after a changed function shifts |
-| Structure fields: offsets, strides, shifts, masks and flag bits | 59, named in the same table, each checked at startup in one instruction of a verified entry that uses it. Before the table, about 70 numbers sat in five files, most of them unnamed | Not expected: the renderer's structures do not change |
-| Global and virtual-table addresses | Three, in the same table | The executable is rebuilt |
+| Code addresses: functions, call sites, return addresses | Most of the 97 entries in `engine/build.hpp`; the rest are the addresses below, a few values read from the game's data (depth-of-field constants, the spherical-harmonic volume vertex counts), and functions that are only read to check structure fields. Before the table, about 60 numbers sat in seven files, half of them unnamed | The executable is rebuilt at all: everything after a changed function shifts |
+| Structure fields: offsets, strides, shifts, masks and flag bits | 77, named in the same table, each checked at startup in one instruction of a verified entry that uses it. Before the table, about 70 numbers sat in five files, most of them unnamed | Not expected: the renderer's structures do not change |
+| Global and virtual-table addresses | In the same table | The executable is rebuilt |
 | Shader CRC32s | Every ported shader, in its file name, and the draws we recognize | Not expected: the shaders do not change, so a CRC32 is a permanent name |
 | Name hashes of render targets and plugins | Dozens | Never, short of a rename |
 

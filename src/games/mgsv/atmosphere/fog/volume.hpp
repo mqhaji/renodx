@@ -24,6 +24,7 @@
 
 #include "../../../../utils/settings.hpp"
 #include "../../engine/render_targets.hpp"
+#include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../lighting/shadows/batch.hpp"
 #include "../../rendering/d3d11_state.hpp"
@@ -113,7 +114,7 @@ inline constexpr UINT BIN_LIGHTS = 12u;
 inline constexpr UINT HISTORY_BLOCK_CELLS = 8u;
 inline constexpr UINT HISTORY_SLICES = 8u;
 
-// The passes' constants (FogPass in fog_volume.hlsli).
+// The passes' constants (FogPass in fog_medium.hlsli).
 struct PassConstants {
   uint32_t frame = 0u;
   uint32_t flags = 0u;
@@ -125,7 +126,8 @@ struct PassConstants {
   float height_falloff = 0.f;
   float time = 0.f;
   float unevenness = 1.f;
-  std::array<uint32_t, 2> padding = {};
+  float fog_exposure = 0.f;
+  uint32_t padding = 0u;
 };
 inline constexpr uint32_t FLAG_SHADOW_MAPS = 1u;
 inline constexpr uint32_t FLAG_CLOUD_SHADOW = 2u;
@@ -914,6 +916,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         // Wrapped where a float still counts hundredths of a second.
         .time = static_cast<float>(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 131072.)),
         .unevenness = state.controls.unevenness,
+        .fog_exposure = engine::sky_state::FogExposure(),
     };
     context->UpdateSubresource(state.pass_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
     // The sky environment map takes its far fog from the same constants.

@@ -122,11 +122,13 @@ enum class Entry : uint8_t {
   SKY_CALC_SHADER_PARAMETERS,
   SKY_PARAMETERS_RETURN,
   // The sky's state (engine/sky_state.hpp): the context hook, the getter whose
-  // read of the context checks the cloudiness offset, and the scale setter hook.
+  // read of the context checks the cloudiness offset, the scale setter hook
+  // and the hook that reads the fog's exposure.
   SKY_DRAW_CONTEXT_PARAMETERS,
   SKY_DRAW_CONTEXT_PARAMETERS_RETURN,
   SKY_RAYLEIGH_HEIGHT,
   SKY_COLOR_SUN_SCALE_SET,
+  FOG_EXTERNAL_PARAMETERS,
   // The loaded location, for the sky's aerosols: the script variables'
   // getter, whose load leads to the variables.
   SCRIPT_VARS_GET,
@@ -266,6 +268,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::SKY_DRAW_CONTEXT_PARAMETERS_RETURN, .name = "fox::gr::PluginSky::CalcShaderParameters: return from the sky draw context's CalcShaderParameters", .rva = 0x1F5666u, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
     {.entry = Entry::SKY_RAYLEIGH_HEIGHT, .name = "fox::gr::SkyDrawContext::GetInterpolatedRayleighHeightScale", .rva = 0x1E6A30u, .bytes = "F3 0F 10 89 D0 01 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 5C C1 F3 0F 59 49 30 F3 0F 59 41 10 F3 0F 58 C1 C3"},
     {.entry = Entry::SKY_COLOR_SUN_SCALE_SET, .name = "tpp::ef::atmosphere::TppAtmosphereJob::SetSkyColorSunScale", .rva = 0x6B4740u, .bytes = "48 8B C4 55 56 57 41 56 41 57 48 83 EC 50 48 C7 40 A8 FE FF FF FF"},
+    {.entry = Entry::FOG_EXTERNAL_PARAMETERS, .name = "tpp::ef::impl::GetExternalParameters", .rva = 0x6BA860u, .bytes = "48 8B C4 55 57 41 56 48 8D A8 98 FE FF FF 48 81 EC 50 02 00 00"},
     {.entry = Entry::SCRIPT_VARS_GET, .name = "tpp::gm::GetScriptVars", .rva = 0x9AA930u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
     {.entry = Entry::SCRIPT_VARS, .name = "tpp::gm::impl::g_scriptVars", .rva = 0x2C16920u},
     {.entry = Entry::TERRAIN_DECAL_DRAW_ON_JOB, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob", .rva = 0x275280u, .bytes = "40 53 55 56 57 41 54 41 55 41 56 41 57 48 81 EC"},
@@ -457,6 +460,8 @@ enum class Field : uint8_t {
   SKY_DRAW_CONTEXT_CLOUDINESS,
   SKY_DRAW_CONTEXT_INTENSITY,
 
+  FOG_EXTERNAL_PARAMETERS_EXPOSURE,
+
   SCRIPT_VARS_LOCATION,
 
   COUNT,
@@ -576,6 +581,9 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
     {.field = Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, .name = "sky draw context: direction the sun's light travels, or the moon's while the sun is down", .value = 0x100u, .source = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .instruction = 0x2Fu, .position = 4u, .size = 4u},
     {.field = Field::SKY_DRAW_CONTEXT_CLOUDINESS, .name = "sky draw context: weight of the cloudy medium in its clear and cloudy blend", .value = 0x1D0u, .source = Entry::SKY_RAYLEIGH_HEIGHT, .instruction = 0x0u, .position = 4u, .size = 4u},
     {.field = Field::SKY_DRAW_CONTEXT_INTENSITY, .name = "sky draw context: pi x the faded lux of the body that lights the sky x the sky color sun scale", .value = 0x1B4u, .source = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .instruction = 0xE2u, .position = 5u, .size = 4u},
+
+    // The values tpp::ef::impl::GetExternalParameters fills for the volumetric fog.
+    {.field = Field::FOG_EXTERNAL_PARAMETERS_EXPOSURE, .name = "volumetric fog external parameters: the exposure of the fog's light", .value = 0x50u, .source = Entry::FOG_EXTERNAL_PARAMETERS, .instruction = 0x137u, .position = 4u, .size = 1u},
 
     // tpp::gm::ScriptVars.
     {.field = Field::SCRIPT_VARS_LOCATION, .name = "tpp::gm::ScriptVars: 16-bit location code (TppDefine.LOCATION_ID)", .value = 0x10u, .source = Entry::SEND_LOCATION_AND_MISSION_CODE, .instruction = 0x1Bu, .position = 3u, .size = 1u},

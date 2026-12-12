@@ -178,6 +178,8 @@ struct Environment {
   // its volume and empties them when Fog leaves Enhanced
   // (atmosphere/fog/volume.hpp).
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 4> fog_constants;
+  // The fill's constants (EnvironmentPass in sky_environment.cs_5_0.hlsl).
+  Microsoft::WRL::ComPtr<ID3D11Buffer> pass_constants;
   // Fills so far, and per reader (the reflections, the ambient light) the
   // count at each of its last two reads.
   uint64_t fills = 0u;
@@ -270,6 +272,7 @@ inline void Destroy(ID3D11DeviceContext* immediate) {
   environment.ground_input.Reset();
   environment.ground_output.Reset();
   environment.fog_constants = {};
+  environment.pass_constants.Reset();
   environment.shader.Reset();
 }
 
@@ -528,6 +531,8 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       bridge_api::Check(device->CreateTexture2D(&ground, &ground_data, &ground_image), "Create the ground color");
       bridge_api::Check(device->CreateShaderResourceView(ground_image.Get(), nullptr, environment.ground_input.ReleaseAndGetAddressOf()), "Create the ground color's view");
       bridge_api::Check(device->CreateUnorderedAccessView(ground_image.Get(), nullptr, environment.ground_output.ReleaseAndGetAddressOf()), "Create the ground color's output");
+      const D3D11_BUFFER_DESC pass_buffer = {.ByteWidth = 16u, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      bridge_api::Check(device->CreateBuffer(&pass_buffer, nullptr, environment.pass_constants.ReleaseAndGetAddressOf()), "Create the sky environment fill's constants");
       // Last, so its presence says the rest exists.
       bridge_api::Check(device->CreateUnorderedAccessView(environment.image.Get(), nullptr, environment.output.ReleaseAndGetAddressOf()), "Create the sky environment map's output");
     } catch (const std::exception& error) {
@@ -564,6 +569,8 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
     environment.shader_revision = revision;
   }
   if (environment.shader == nullptr) return;
+  const std::array<float, 4> pass_constants = {engine::sky_state::FogExposure()};
+  context->UpdateSubresource(environment.pass_constants.Get(), 0u, nullptr, pass_constants.data(), 0u, 0u);
   const std::array buffers = {
       draw_constants[0],
       draw_constants[1],
@@ -576,6 +583,7 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       environment.fog_constants[1].Get(),
       environment.fog_constants[2].Get(),
       environment.fog_constants[3].Get(),
+      environment.pass_constants.Get(),
   };
   context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
   const std::array inputs = {cloud_inputs[0], cloud_inputs[1], cloud_inputs[2], tables[0].Get(), tables[1].Get(), tables[3].Get(), environment.ground_input.Get(), cloud_inputs[3]};

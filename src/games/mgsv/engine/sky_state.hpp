@@ -28,7 +28,8 @@
 // direction, the sun's and moon's lux, the weather's cloudiness and the loaded
 // location from the game's script variables. A second hook keeps the weather's
 // sky color sun scale, the factor the engine puts on the sky's level next to
-// pi and the body's lux.
+// pi and the body's lux. A third keeps the exposure the engine gives the fog,
+// for the fog's passes and the sky environment map.
 namespace mgsv::engine::sky_state {
 
 inline constexpr std::array REQUIRED_ENTRIES = {
@@ -36,12 +37,13 @@ inline constexpr std::array REQUIRED_ENTRIES = {
     Entry::SKY_DRAW_CONTEXT_PARAMETERS_RETURN,
     Entry::SKY_RAYLEIGH_HEIGHT,
     Entry::SKY_COLOR_SUN_SCALE_SET,
+    Entry::FOG_EXTERNAL_PARAMETERS,
     Entry::SCRIPT_VARS_GET,
     Entry::SCRIPT_VARS,
     Entry::SEND_LOCATION_AND_MISSION_CODE,
 };
 inline constexpr std::array REQUIRED_FIELDS = {Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, Field::SKY_DRAW_CONTEXT_CLOUDINESS, Field::SKY_DRAW_CONTEXT_INTENSITY,
-                                               Field::SCRIPT_VARS_LOCATION, Field::VIEWPORT_VIEW};
+                                               Field::FOG_EXTERNAL_PARAMETERS_EXPOSURE, Field::SCRIPT_VARS_LOCATION, Field::VIEWPORT_VIEW};
 inline constexpr Requirement REQUIREMENT = {.feature = "Sky", .entries = REQUIRED_ENTRIES, .fields = REQUIRED_FIELDS};
 
 // The sunLux and moonLux of Mother Base's atmosphere, read from the running
@@ -76,11 +78,13 @@ namespace internal {
 
 using Parameters = uint32_t*(__fastcall*)(void* plugin, uint32_t* result, void* context, void* parameters);
 using SetScale = void(__fastcall*)(void* job, float scale, void* name, void* extra);
+using FogParameters = void(__fastcall*)(void* viewport, void* fog, float light_scale, uint8_t* external);
 
 struct HookState {
   std::shared_mutex mutex;
   Parameters parameters = nullptr;
   SetScale set_scale = nullptr;
+  FogParameters fog_parameters = nullptr;
   // The call from the main sky draw. The atmosphere's sky drawer also calls
   // the hooked function, with a light it blends between the sun and the moon.
   const void* main_return = nullptr;
@@ -93,12 +97,23 @@ static std::atomic<uint32_t> calls_in_flight = 0u;
 static std::mutex state_mutex;
 static State state;
 static std::atomic<float> sky_color_sun_scale = 1.f;
+static std::atomic<float> fog_exposure = 0.f;
 
 // Called by the weather and by cutscenes.
 static void __fastcall HookSetScale(void* job, float scale, void* name, void* extra) {
   calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
   sky_color_sun_scale.store(scale, std::memory_order_relaxed);
   hooks.set_scale(job, scale, name, extra);
+  calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+}
+
+// Called once a frame for the main view while the map has a volumetric fog.
+static void __fastcall HookFogParameters(void* viewport, void* fog, float light_scale, uint8_t* external) {
+  calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+  hooks.fog_parameters(viewport, fog, light_scale, external);
+  float exposure;
+  std::memcpy(&exposure, external + Value(Field::FOG_EXTERNAL_PARAMETERS_EXPOSURE), sizeof(exposure));
+  fog_exposure.store(exposure, std::memory_order_relaxed);
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
@@ -190,6 +205,15 @@ inline State Get() {
   return internal::state;
 }
 
+// What the engine multiplies the fog's light by where it multiplies a
+// surface's by the scene's exposure: the scene's exposure times an authored
+// offset that holds the fog near one level while the view adapts. 0 until
+// the fog has updated, and the last value while the engine does not update
+// it.
+inline float FogExposure() {
+  return internal::fog_exposure.load(std::memory_order_relaxed);
+}
+
 inline bool Install() {
   const std::unique_lock lock(internal::hooks.mutex);
   if (internal::hooks.installed) return true;
@@ -199,19 +223,22 @@ inline bool Install() {
   }
   internal::hooks.parameters = reinterpret_cast<internal::Parameters>(Address(Entry::SKY_DRAW_CONTEXT_PARAMETERS));
   internal::hooks.set_scale = reinterpret_cast<internal::SetScale>(Address(Entry::SKY_COLOR_SUN_SCALE_SET));
+  internal::hooks.fog_parameters = reinterpret_cast<internal::FogParameters>(Address(Entry::FOG_EXTERNAL_PARAMETERS));
   internal::hooks.main_return = Address(Entry::SKY_DRAW_CONTEXT_PARAMETERS_RETURN);
   internal::hooks.script_vars = reinterpret_cast<const uint8_t* const*>(Address(Entry::SCRIPT_VARS));
   try {
     renodx::utils::detour::Install(std::array{renodx::utils::detour::Function(&internal::hooks.parameters, internal::HookParameters),
-                                              renodx::utils::detour::Function(&internal::hooks.set_scale, internal::HookSetScale)});
+                                              renodx::utils::detour::Function(&internal::hooks.set_scale, internal::HookSetScale),
+                                              renodx::utils::detour::Function(&internal::hooks.fog_parameters, internal::HookFogParameters)});
   } catch (const std::system_error&) {
     internal::hooks.parameters = nullptr;
     internal::hooks.set_scale = nullptr;
+    internal::hooks.fog_parameters = nullptr;
     reshade::log::message(reshade::log::level::warning, "MgsvSky: the sky draw context hook failed to install; the game's sky stays.");
     return false;
   }
   internal::hooks.installed = true;
-  reshade::log::message(reshade::log::level::info, "MgsvSky: installed the sky draw context and sky color sun scale hooks.");
+  reshade::log::message(reshade::log::level::info, "MgsvSky: installed the sky draw context, sky color sun scale and fog exposure hooks.");
   return true;
 }
 
@@ -220,7 +247,8 @@ inline bool Detach() {
   if (!internal::hooks.installed) return true;
   try {
     renodx::utils::detour::Uninstall(std::array{renodx::utils::detour::Function(&internal::hooks.parameters, internal::HookParameters),
-                                                renodx::utils::detour::Function(&internal::hooks.set_scale, internal::HookSetScale)});
+                                                renodx::utils::detour::Function(&internal::hooks.set_scale, internal::HookSetScale),
+                                                renodx::utils::detour::Function(&internal::hooks.fog_parameters, internal::HookFogParameters)});
   } catch (const std::system_error&) {
     reshade::log::message(reshade::log::level::warning, "MgsvSky: the sky draw context hook removal failed.");
     return false;
@@ -231,6 +259,7 @@ inline bool Detach() {
   internal::hooks.installed = false;
   internal::hooks.parameters = nullptr;
   internal::hooks.set_scale = nullptr;
+  internal::hooks.fog_parameters = nullptr;
   return true;
 }
 

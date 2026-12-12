@@ -499,10 +499,11 @@ void OnPresent(
         mgsv::engine::sun_steps::Install();
       }
       // The physical sky reads the engine's sun, moon, weather and level scale
-      // every frame; the hooks go in the first time Sky is Enhanced.
+      // every frame, and the fog its exposure; the hooks go in the first time
+      // Sky or Fog is Enhanced.
       static bool sky_state_tried = false;
       static bool sky_state_hooked = false;
-      if (sky_enhanced && !std::exchange(sky_state_tried, true)) {
+      if ((sky_enhanced || fog_volumetric) && !std::exchange(sky_state_tried, true)) {
         sky_state_hooked = mgsv::engine::sky_state::Install();
       }
       if (const bool physical_sky = sky_state_hooked && d3d12_shaders && sky_enhanced;

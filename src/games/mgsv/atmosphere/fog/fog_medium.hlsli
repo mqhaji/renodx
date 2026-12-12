@@ -26,6 +26,9 @@ cbuffer FogPass : register(b10) {
   float fog_height_falloff;  // The Fog Height Falloff setting: the share of the fog lost per unit of height.
   float fog_time;            // Seconds, wrapped to a few hours, for the drift of uneven fog.
   float fog_unevenness;      // The Fog Unevenness setting, 0 to 1.
+  // What the engine multiplies the fog's light by in place of the scene's
+  // exposure (engine/sky_state.hpp); 0 until it is known.
+  float fog_exposure;
 }
 
 // How far the sun draw's light is the fog's, which its shadow maps, the
@@ -39,8 +42,9 @@ float FogLightsMatch(float3 toward_fog_light, float3 toward_map_light) {
 }
 
 // The share of the fog's sun light that shadows take, per channel: the light
-// the game puts on surfaces (surface_light: the sun draw's exposed color, an
-// irradiance over pi) over the light the fog's material takes from the sun.
+// the game puts on surfaces (surface_light: the sun draw's color, an
+// irradiance over pi, at the fog's exposure) over the light the fog's
+// material takes from the sun, which the engine exposes apart from the scene.
 // The rest stands for light the weather scattered on the way, which reaches
 // into shadows. All of it where the sun draw's light is not the fog's.
 float3 FogDirectShare(float4 materials[8], float3 surface_light, float lights_match) {
