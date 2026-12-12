@@ -449,6 +449,9 @@ enum class Field : uint8_t {
   // The controller that sets the sun's and moon's direction.
   DIRECTIONAL_LIGHT_FLAGS,
   DIRECTIONAL_LIGHT_FLAG_STEPS_SHIFT,
+  DIRECTIONAL_LIGHT_HELD_DIRECTIONS,
+  DIRECTIONAL_LIGHT_SUN_HOLD_ANGLE,
+  DIRECTIONAL_LIGHT_MOON_HOLD_ANGLE,
 
   SKY_DRAW_CONTEXT_LIGHT_DIRECTION,
   SKY_DRAW_CONTEXT_CLOUDINESS,
@@ -565,6 +568,9 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
     // The controller that sets the sun's and moon's direction.
     {.field = Field::DIRECTIONAL_LIGHT_FLAGS, .name = "tpp::ef::atmosphere::impl::DirectionalLightController: flags", .value = 0xCCu, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x1EDu, .position = 2u, .size = 4u},
     {.field = Field::DIRECTIONAL_LIGHT_FLAG_STEPS_SHIFT, .name = "directional light controller flags: position of the bit that moves the light in steps", .value = 0x3u, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x1F6u, .position = 2u, .size = 1u},
+    {.field = Field::DIRECTIONAL_LIGHT_HELD_DIRECTIONS, .name = "tpp::ef::atmosphere::impl::DirectionalLightController: held directions (sun rise, sun set, moon rise, moon set)", .value = 0x10u, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x95u, .position = 3u, .size = 1u},
+    {.field = Field::DIRECTIONAL_LIGHT_SUN_HOLD_ANGLE, .name = "tpp::ef::atmosphere::impl::DirectionalLightController: sun hold angle in degrees", .value = 0x88u, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0x8Cu, .position = 5u, .size = 4u},
+    {.field = Field::DIRECTIONAL_LIGHT_MOON_HOLD_ANGLE, .name = "tpp::ef::atmosphere::impl::DirectionalLightController: moon hold angle in degrees", .value = 0x8Cu, .source = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .instruction = 0xADu, .position = 5u, .size = 4u},
 
     // fox::gr::SkyDrawContext.
     {.field = Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, .name = "sky draw context: direction the sun's light travels, or the moon's while the sun is down", .value = 0x100u, .source = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .instruction = 0x2Fu, .position = 4u, .size = 4u},

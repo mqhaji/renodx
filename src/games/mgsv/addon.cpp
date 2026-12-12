@@ -421,7 +421,7 @@ void OnPresent(
   bool fog_volumetric = false;
   bool sky_enhanced = false;
   bool sun_continuous = false;
-  bool terrain_shadows = false;
+  bool shadows_enhanced = false;
   bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
@@ -437,7 +437,7 @@ void OnPresent(
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
-    terrain_shadows = shader_injection.shadows_mode >= 0.5f;
+    shadows_enhanced = shader_injection.shadows_mode >= 0.5f;
     d3d12_shaders = shader_injection.d3d12_shaders_available >= 0.5f;
     fog_controls = {
         .shadow_strength = shader_injection.fog_shadow_strength,
@@ -486,14 +486,16 @@ void OnPresent(
       // Turning off what reads the terrain drops the mod's references to its
       // images and the game's terrain textures; recorded lists, and the views
       // each deferred context bound last, hold theirs until recorded again.
-      if (mgsv::shadows::terrain::enabled.exchange(terrain_shadows, std::memory_order_acq_rel) && !terrain_shadows) {
+      if (mgsv::shadows::terrain::enabled.exchange(shadows_enhanced, std::memory_order_acq_rel) && !shadows_enhanced) {
         mgsv::shadows::terrain::Destroy();
       }
-      if (const bool terrain_wanted = fog_volumetric || terrain_shadows;
+      if (const bool terrain_wanted = fog_volumetric || shadows_enhanced;
           mgsv::rendering::terrain::wanted.exchange(terrain_wanted, std::memory_order_acq_rel) && !terrain_wanted) {
         mgsv::rendering::terrain::Destroy();
       }
-      if (!mgsv::engine::sun_steps::continuous.exchange(sun_continuous, std::memory_order_relaxed) && sun_continuous) {
+      // Continuous needs Enhanced shadows, so installing with them covers both.
+      mgsv::engine::sun_steps::continuous.store(sun_continuous, std::memory_order_relaxed);
+      if (!mgsv::engine::sun_steps::true_elevation.exchange(shadows_enhanced, std::memory_order_relaxed) && shadows_enhanced) {
         mgsv::engine::sun_steps::Install();
       }
       // The physical sky reads the engine's sun, moon, weather and level scale

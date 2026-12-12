@@ -77,7 +77,7 @@ In clear weather the discs are far brighter than the display's peak. They are hi
 - **The clouds.** Their shapes, amount, drift and light are the game's; only the blend and the shadow are new. A cloud layer with depth in the world was built first and shelved for its look ([cloud guide](../atmosphere/clouds/README.md)).
 - **The dither.** The game's 8 × 8 pattern stays only without temporal reconstruction, which would take a fixed pattern for detail.
 - **The tone map and encoding.** The scene target holds sRGB-encoded values from deferred composition on, so the sky encodes as the game's does.
-- **The held light.** At a low sun the engine holds the light surfaces and shadows use at 26 to 29 degrees of elevation while the sky follows the true sun. Unchanged; whether to keep the hold is an open decision in the [roadmap](../ROADMAP.md).
+- **The held light.** At a low sun the engine holds the light surfaces and shadows use at 26 to 29 degrees of elevation while the sky follows the true sun. Enhanced shadows lower the hold to 2 degrees, so surfaces are lit from the sun the sky shows ([shadow guide](../lighting/shadows/README.md#sun-movement)); with Vanilla shadows the hold stays.
 
 ### Replaced
 
@@ -131,7 +131,7 @@ In clear weather the discs are far brighter than the display's peak. They are hi
 - The clouds' shadow moves the light in overcast weather too: in cloudy weather and rain the frame was measured between about a fifth darker and a third brighter than Vanilla's, depending on the clouds over the camera ([cloud guide](../atmosphere/clouds/README.md)).
 - The closed-form multiple scattering leaves the sky a little dim near the horizon, most at twilight.
 - To judge how open the sky is at a pixel, the reflections still scale the map to the game's baked sky light before comparing it with the game's environment light.
-- At a low sun the sky follows the true sun while surfaces are lit from the engine's held direction.
+- With Vanilla shadows, at a low sun the sky follows the true sun while surfaces are lit from the engine's held direction.
 - Stars are the game's forward models and are unchanged.
 
 ## Checked in game

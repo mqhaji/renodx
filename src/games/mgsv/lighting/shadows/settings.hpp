@@ -40,7 +40,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Shadows",
               .section = "Direct Lighting",
-              .tooltip = "Vanilla keeps the game's shadows. Enhanced softens shadow-map edges by how far each shadow falls from its caster and adds screen-space contact shadows, for the sun, the moon and spot and point lights. Hills and mountains also cast the sun's and moon's shadow beyond the reach of the game's shadows.",
+              .tooltip = "Vanilla keeps the game's shadows. Enhanced softens shadow-map edges by how far each shadow falls from its caster and adds screen-space contact shadows, for the sun, the moon and spot and point lights. Hills and mountains also cast the sun's and moon's shadow beyond the reach of the game's shadows. At dawn and dusk the light comes from the sun's true height, so shadows grow long and line up with the sun in the sky.",
               .labels = {"Vanilla", "Enhanced"},
               .on_change_value = [](float, float value) {
                 reshade::log::message(reshade::log::level::info, value >= 0.5f ? "Shadows = Enhanced" : "Shadows = Vanilla");
