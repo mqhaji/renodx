@@ -14,7 +14,8 @@
 // share by the sky's light and its probe share by the probes' light from the
 // blocked directions; direct light is kept, and GI is added once. With the
 // physical sky's light, the ambient follows it: its sky share takes that
-// light, and its probe share the change of the sky's level.
+// light, and its probe share the change of the sky's light from where the
+// probes' light comes.
 // Fog, tone curves, and display encoding happen in later game passes.
 // It also records, for the next frame's source pass (gtvbgi_source), how much
 // it changed each pixel's light, with the pixel's view depth; 0 depth where
@@ -218,6 +219,9 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   float3 probe_sum = 0.0;
   float sky_weight = 0.0;
   float probe_visibility = saturate(ao);
+  // Where the probes' light comes from, in the sky's frame, and how much of it
+  // comes from there (0: evenly from every side).
+  float4 probe_toward = float4(sky_normal, 0.0);
   bool ambient_valid = false;
   uint ambient_width, ambient_height;
   ambient_diffuse.GetDimensions(ambient_width, ambient_height);
@@ -265,6 +269,10 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
     probe_direction *= saturate(probe_light / max(1.5 * length(probe_direction) + dot(probe_direction, stored_normal), 1.0e-8));
     const float probe_constant = probe_light - dot(probe_direction, stored_normal);
     const float probe_whole = probe_constant + dot(probe_direction, normal);
+    const float probe_reach = length(probe_direction);
+    if (probe_reach > 1.0e-8 && probe_constant > 1.0e-8) {
+      probe_toward = float4(mul(view_to_sky, probe_direction / probe_reach), saturate(1.5 * probe_reach / probe_constant));
+    }
     if (directional && probe_whole > 1.0e-8) {
       probe_visibility = saturate((saturate(ao) * probe_constant + 1.5 * dot(probe_direction, view_open_moment)) / probe_whole);
     }
@@ -285,8 +293,10 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   // The game's ambient is the sky's light (its sphere map: exposure times
   // v^T M v) and the probe sum, mixed by the sky's weight, times its own
   // occlusion. Following the physical sky, the sky's share takes the physical
-  // light and the probes' is scaled by the change of the sky's light on an
-  // upward surface (v = (0, 0, 1, 1)); the occlusion is kept.
+  // light and the probes' is scaled by the change of the sky's light: on the
+  // surface's facing where the probes' light is even, and toward where it
+  // comes from as far as it is directional (a room's comes in through its
+  // openings). The occlusion is kept.
   float3 relit = ambient;
   if (physical && ambient_valid && all(isfinite(sky_normal))) {
     const float4 v = float4(sky_normal, 1.0);
@@ -294,11 +304,20 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
       const uint first = channel * 4u;
       const float4x4 game = float4x4(sky_light[first], sky_light[first + 1u], sky_light[first + 2u], sky_light[first + 3u]);
       const float4x4 sky = float4x4(physical_rows[first], physical_rows[first + 1u], physical_rows[first + 2u], physical_rows[first + 3u]);
+      const float game_facing = dot(v, mul(game, v));
+      const float sky_facing = max(dot(v, mul(sky, v)), 0.0);
+      const float4 toward = float4(probe_toward.xyz, 1.0);
+      const float game_toward = dot(toward, mul(game, toward));
+      // Each within a quarter and four times the change on an upward surface
+      // (v = (0, 0, 1, 1)), which bounds it where the game's light in a
+      // direction is near zero.
       const float game_up = game._33 + game._34 + game._43 + game._44;
-      const float probe_scale = game_up > 1.0e-20 ? max(sky._33 + sky._34 + sky._43 + sky._44, 0.0) / game_up : 1.0;
+      const float up_scale = game_up > 1.0e-20 ? max(sky._33 + sky._34 + sky._43 + sky._44, 0.0) / game_up : 1.0;
+      const float facing_scale = clamp(sky_facing / max(game_facing, 1.0e-20), 0.25 * up_scale, 4.0 * up_scale);
+      const float toward_scale = clamp(max(dot(toward, mul(sky, toward)), 0.0) / max(game_toward, 1.0e-20), 0.25 * up_scale, 4.0 * up_scale);
       const float probes = (1.0 - saturate(sky_weight)) * probe_sum[channel];
-      const float before = saturate(sky_weight) * sky_exposure.z * max(dot(v, mul(game, v)), 0.0) + probes;
-      const float after = saturate(sky_weight) * sky_exposure.z * max(dot(v, mul(sky, v)), 0.0) + probes * probe_scale;
+      const float before = saturate(sky_weight) * sky_exposure.z * max(game_facing, 0.0) + probes;
+      const float after = saturate(sky_weight) * sky_exposure.z * sky_facing + probes * lerp(facing_scale, toward_scale, probe_toward.w);
       if (before > 1.0e-8) relit[channel] *= min(after / before, 16.0);
     }
   }

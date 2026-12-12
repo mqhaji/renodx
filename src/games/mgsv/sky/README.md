@@ -57,7 +57,7 @@ In clear weather the discs are far brighter than the display's peak. They are hi
 ### What reads the map
 
 - **Reflections.** Rays that leave the screen take the sky from the map in place of the sky in the game's environment light, by an estimate of how open the sky is at the pixel ([reflection guide](../lighting/reflections/README.md)).
-- **Ambient light.** With Global Illumination on Enhanced, the sky's share of the game's ambient light becomes the map's light, and the light probes' share is scaled by the change of the sky's light on an upward surface ([lighting guide](../lighting/indirect/README.md)). Ambient occlusion and the bounce light follow.
+- **Ambient light.** With Global Illumination on Enhanced, the sky's share of the game's ambient light becomes the map's light, and the light probes' share is scaled by the change of the sky's light at the surface's facing and toward where the probes' light comes from ([lighting guide](../lighting/indirect/README.md)). Ambient occlusion and the bounce light follow.
 - **Sky Debug View.** The sky draw shows the map along the view and the whole map in the corner.
 
 ## Choices and trade-offs
