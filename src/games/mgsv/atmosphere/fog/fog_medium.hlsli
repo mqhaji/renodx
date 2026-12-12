@@ -28,13 +28,23 @@ cbuffer FogPass : register(b10) {
   float fog_unevenness;      // The Fog Unevenness setting, 0 to 1.
 }
 
-// How far the shadow maps' and the clouds' shadows apply to the fog's light.
-// Around dawn and dusk the shadow maps belong to one body (the moon, or a sun
-// the engine holds well above the horizon) while the fog is lit from another
-// direction (the rising or setting sun). The shadows apply in full while the
-// two directions are within 30 degrees and not at all beyond 45.
-float FogMapShadows(float3 toward_fog_light, float3 toward_map_light) {
-  return (fog_flags & FOG_FLAG_SHADOW_MAPS) != 0u ? fog_shadow_strength * smoothstep(0.7071, 0.8660, dot(toward_fog_light, toward_map_light)) : 0.0;
+// How far the sun draw's light is the fog's, which its shadow maps, the
+// clouds' shadow and its color apply to. Around dawn and dusk the sun draw
+// lights from one body (the moon, or a sun the engine holds well above the
+// horizon) while the fog is lit from another direction (the rising or setting
+// sun). 1 while the two directions are within 30 degrees, 0 beyond 45 and
+// without a sun draw.
+float FogLightsMatch(float3 toward_fog_light, float3 toward_map_light) {
+  return (fog_flags & FOG_FLAG_SHADOW_MAPS) != 0u ? smoothstep(0.7071, 0.8660, dot(toward_fog_light, toward_map_light)) : 0.0;
+}
+
+// The share of the fog's sun light that shadows take, per channel: the light
+// the game puts on surfaces (surface_light: the sun draw's exposed color, an
+// irradiance over pi) over the light the fog's material takes from the sun.
+// The rest stands for light the weather scattered on the way, which reaches
+// into shadows. All of it where the sun draw's light is not the fog's.
+float3 FogDirectShare(float4 materials[8], float3 surface_light, float lights_match) {
+  return lerp(1.0, saturate(3.14159265 * surface_light / max(materials[0].w, 1.0e-6)), lights_match);
 }
 
 // The light a unit of optical distance scatters toward the camera, and the

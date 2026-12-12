@@ -73,10 +73,11 @@ cbuffer FogDrawObject : register(b5) {
 }
 
 // From the shadowed sun or moon draw. Its light constants hold the direction
-// toward the light in view space ([0]), the sphere the shadows end at ([8].x
-// is its center's view depth, [8].y its radius, [6].x the fade's rate) and,
-// for SSLighting2_Sun_LargestCascade, the world shadow mask's scale ([3].zw).
-// Its scene constants hold the cascade matrices.
+// toward the light in view space ([0]), its color before exposure ([1].xyz;
+// surfaces get pi times it), the sphere the shadows end at ([8].x is its
+// center's view depth, [8].y its radius, [6].x the fade's rate) and, for
+// SSLighting2_Sun_LargestCascade, the world shadow mask's scale ([3].zw). Its
+// scene constants hold the cascade matrices and the exposure.
 cbuffer SunDrawLight : register(b3) {
   float4 sun_light_params[11];
 }

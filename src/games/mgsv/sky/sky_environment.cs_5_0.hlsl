@@ -147,12 +147,14 @@ void ShBasis(float3 d, out float basis[9]) {
 // The fog's light (rgb, exposed as the scene) and transmittance (a) along a
 // direction as far as the fog volume reaches at the view's center, as the fog
 // volume gathers them (atmosphere/fog/fog_volume.cs_5_0.hlsl): under the
-// clouds' shadow, but without the shadow maps' and the terrain's shadows,
-// local lights, unevenness or a rain shelter over the camera.
+// clouds' shadow on the sun's direct share, but without the shadow maps' and
+// the terrain's shadows, local lights, unevenness or a rain shelter over the
+// camera.
 float4 FarFog(float3 direction) {
   const FogSource source = FogMediumSource(fog_materials, dot(fog_object_rows[10].xyz, direction), fog_materials[2].w);
   const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
-  const float from_maps = FogMapShadows(fog_object_rows[10].xyz, toward_sun);
+  const float lights_match = FogLightsMatch(fog_object_rows[10].xyz, toward_sun);
+  const float3 from_maps = fog_shadow_strength * lights_match * FogDirectShare(fog_materials, sun_light_color.xyz * m_exposure.z, lights_match);
   // Sixteen stretches, each eight of the volume's slices, lit as its middle.
   float3 light = 0.0;
   float3 reached = 1.0;
@@ -163,7 +165,7 @@ float4 FarFog(float3 direction) {
     const float far = exp2(float(stretch) * (127.0 / 2048.0) / m_fogParam[1].x);
     thickness += FogMediumThickness(fog_materials, near, far, m_eyepos.y - terrain_object_rows[11].y, direction.y, fog_height_falloff);
     const float3 passed = exp(-source.scattering * thickness);
-    const float lit = lerp(1.0, CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun), from_maps);
+    const float3 lit = lerp(1.0, CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun), from_maps);
     light += (source.sunlit * lit + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
     reached = passed;
     near = far;

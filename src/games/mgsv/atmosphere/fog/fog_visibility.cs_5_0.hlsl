@@ -145,7 +145,7 @@ float SunVisibility(float3 view_position) {
 
   // 1. Whose shadows these are (FogMapShadows). The terrain's shadows are
   // always cast along the fog's light direction.
-  const float from_maps = FogMapShadows(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz));
+  const float from_maps = fog_shadow_strength * FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz));
   const float from_terrain = (fog_flags & FOG_FLAG_TERRAIN) != 0u ? fog_shadow_strength : 0.0;
   if (from_maps <= 0.0 && from_terrain <= 0.0) {
     estimate[id.xy] = float2(1.0, thickness);

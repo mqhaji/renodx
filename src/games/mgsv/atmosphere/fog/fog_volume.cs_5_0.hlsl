@@ -7,9 +7,11 @@
 // The fog is the game's (VolFog_TppVolFog, VS 0x13EEB68B and PS 0x99BEE81F):
 // daylight scattering along the view ray, with that draw's constants. The
 // game's shader gives every cell the light of an unshadowed path. This pass
-// adds the light slab by slab from the camera outward and scales the sun's
-// share of each slab by how much of the cell the sun reaches, so fog in
-// shadow stays dark and shafts form. With every cell lit, and the corrections
+// adds the light slab by slab from the camera outward. Where the sun does not
+// reach a cell, the slab loses the share of its sun light that comes straight
+// from the sun (FogDirectShare), so fog in shadow is darker and shafts form:
+// deep ones in clear weather, faint ones in fog and rain, where most of the
+// light arrives scattered. With every cell lit, and the corrections
 // described below switched off or out of reach, the two agree to half-float
 // rounding, except that the game clamps the stored light to 1 and this pass
 // does not: at a low sun the far haze toward it goes past 1 and the game's
@@ -47,6 +49,8 @@ RWTexture2D<float4> volume : register(u0);
 
   // 2. The light a unit of optical distance scatters toward the camera.
   const FogSource source = FogMediumSource(fog_materials, cosine, FogLobeSharpness(rain_occlusion, linear_clamp));
+  const float3 direct = FogDirectShare(fog_materials, sun_light_params[1].xyz * sun_scene.m_exposure.z,
+                                       FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz)));
 
   // 3. Front to back. With the source constant over a slab, the light it adds
   // is the source over the scattering coefficient times the drop in
@@ -67,7 +71,7 @@ RWTexture2D<float4> volume : register(u0);
       }
       optical_distance += estimate[texel].y;
       const float3 passed = exp(-source.scattering * optical_distance);
-      light += (source.sunlit * lit + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
+      light += (source.sunlit * lerp(1.0, lit, direct) + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
       local_light += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * (reached - passed);
       reached = passed;
       const float transmittance = exp(-optical_distance * fog_materials[0].x);

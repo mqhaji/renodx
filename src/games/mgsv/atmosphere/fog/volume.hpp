@@ -270,7 +270,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 100.f,
               .label = "Fog Shadow Strength",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "How dark shadows are in the fog. 0% is the game's fog, which has no shadows.",
+              .tooltip = "How dark shadows are in the fog. At 100% they follow the weather: deep where the sun shines directly, faint in thick fog and rain. 0% is the game's fog, which has no shadows.",
               .max = 100.f,
               .format = "%.0f%%",
               .parse = [](float value) { return value * 0.01f; },
