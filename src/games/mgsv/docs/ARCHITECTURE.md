@@ -96,7 +96,7 @@ DLSS, FSR, Analytical TAA, the diffuse light's temporal average and denoiser and
 | `rendering/shared_texture.hpp` | Own each exported texture handle and cache its D3D12 import |
 | `rendering/d3d12_bridge.hpp` | Check once for the shader model the mod's D3D12 shaders target (6.8), create the same-adapter device and queue, synchronize the APIs, and retire command slots |
 | `rendering/d3d12_compute.hpp` | Store per-slot descriptors and constants; create private textures, buffers, inputs shared from D3D11 and compute pipelines; record a pass with its views and constants |
-| `lighting/indirect/runtime.hpp` | Run the hand-off and the trace on D3D11, record the trace result's temporal average, REBLUR_DIFFUSE and the result packing in one D3D12 submission, and apply the result on D3D11 |
+| `lighting/indirect/runtime.hpp` | Run the hand-off and the trace on D3D11, record the trace result's temporal average, REBLUR_DIFFUSE_SH and the result packing in one D3D12 submission, and apply the result on D3D11 |
 | `lighting/reflections/runtime.hpp` | Record the reflection chain into the diffuse chain's submission, publish paired shared results, and record the late scene for the next frame's rays |
 | `rendering/nrd.hpp` | Load and check NRD.dll, set NRD's cameras, and record a REBLUR denoiser with its pools |
 | `reconstruction/d3d12.hpp` | Prepare shared inputs, record a method's evaluation and encoding, and retain resources |

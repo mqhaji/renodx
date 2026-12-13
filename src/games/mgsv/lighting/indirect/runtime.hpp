@@ -570,7 +570,8 @@ struct Block {
   };
   // The denoiser passes' constants (b2).
   struct Constants {
-    // Turns a view-space direction into world space; NRD takes world normals.
+    // Turns a view-space direction into world space; NRD takes world normals
+    // and directions.
     std::array<float, 12> view_to_world = {};
     // Bit 0: NRD's history continues. Bit 1: NRD does not run.
     uint32_t flags = 0u;
@@ -600,8 +601,9 @@ struct Block {
   // writes one slot from the other.
   std::array<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 4>, 2> history;
   uint32_t history_slot = 0u;
-  // NRD's motion, normal and roughness, view depth and signal, then its output.
-  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 5> denoiser_images;
+  // NRD's motion, normal and roughness, view depth, signal and the signal's
+  // linear part, then the denoised signal and linear part.
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 7> denoiser_images;
   std::unique_ptr<rendering::denoising::Runtime> denoiser;
   // The camera of the last denoised frame; invalid until one was denoised.
   reconstruction::camera_state::CameraFrame denoised_camera;
@@ -962,7 +964,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
             {"gtvbgi_nrd_inputs", __gtvbgi_nrd_inputs},
             {"gtvbgi_nrd_output", __gtvbgi_nrd_output},
         }};
-        constexpr std::array<std::array<UINT, 2>, il::Block::PASS_COUNT> views = {{{9u, 4u}, {4u, 4u}, {5u, 3u}}};
+        constexpr std::array<std::array<UINT, 2>, il::Block::PASS_COUNT> views = {{{9u, 4u}, {5u, 5u}, {7u, 3u}}};
         for (size_t index = 0u; index < shaders.size(); ++index) {
           // The settings bind at b13 (shared.h), so each root signature spans b0 to b13.
           block.pipelines[index] = {};
@@ -984,7 +986,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
           auto denoiser = std::make_unique<rendering::denoising::Runtime>();
           // REBLUR's defaults, with the stabilization pass the reflections drop:
           // the diffuse light was judged in game with it on.
-          denoiser->Create(bridge.device12.Get(), nrd::Denoiser::REBLUR_DIFFUSE, nrd::ReblurSettings{});
+          denoiser->Create(bridge.device12.Get(), nrd::Denoiser::REBLUR_DIFFUSE_SH, nrd::ReblurSettings{});
           block.denoiser = std::move(denoiser);
           block.denoiser_usable = true;
         } catch (const std::exception& error) {
@@ -1021,6 +1023,7 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
           }
         }
         constexpr std::array formats = {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R32_FLOAT,
+                                        DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                         DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
         for (size_t index = 0u; index < formats.size(); ++index) {
           block.denoiser_images[index] = compute::CreateTexture(device12, width, height, formats[index]);
@@ -1132,19 +1135,23 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
         dispatch.Mark("temporal");
         if (denoise) {
           pass(il::Block::DENOISER_INPUTS,
-               std::array{shared(il::Block::DEPTH), shared(il::Block::RECEIVER_NORMAL), traced(0u), shared(il::Block::RECEIVER_MOTION)},
-               std::array{image(block.denoiser_images[0]), image(block.denoiser_images[1]), image(block.denoiser_images[2]), image(block.denoiser_images[3])});
+               std::array{shared(il::Block::DEPTH), shared(il::Block::RECEIVER_NORMAL), traced(0u), shared(il::Block::RECEIVER_MOTION), traced(1u)},
+               std::array{image(block.denoiser_images[0]), image(block.denoiser_images[1]), image(block.denoiser_images[2]), image(block.denoiser_images[3]),
+                          image(block.denoiser_images[4])});
           dispatch.Mark("NRD inputs");
           std::array<ID3D12Resource*, rendering::denoising::Runtime::RESOURCE_COUNT> resources = {};
           resources[static_cast<size_t>(nrd::ResourceType::IN_MV)] = block.denoiser_images[0].Get();
           resources[static_cast<size_t>(nrd::ResourceType::IN_NORMAL_ROUGHNESS)] = block.denoiser_images[1].Get();
           resources[static_cast<size_t>(nrd::ResourceType::IN_VIEWZ)] = block.denoiser_images[2].Get();
-          resources[static_cast<size_t>(nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST)] = block.denoiser_images[3].Get();
-          resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST)] = block.denoiser_images[4].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::IN_DIFF_SH0)] = block.denoiser_images[3].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::IN_DIFF_SH1)] = block.denoiser_images[4].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_SH0)] = block.denoiser_images[5].Get();
+          resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_SH1)] = block.denoiser_images[6].Get();
           block.denoiser->Record(bridge.device12.Get(), dispatch.commands, &arena, settings, resources, {}, dispatch.timing);
         }
         pass(il::Block::DENOISER_OUTPUT,
-             std::array{image(block.denoiser_images[4]), image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3])},
+             std::array{image(block.denoiser_images[5]), image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3]),
+                        shared(il::Block::RECEIVER_NORMAL), image(block.denoiser_images[6])},
              std::array{result(il::Block::RESULT), result(il::Block::DIRECTION), result(il::Block::OCCLUSION_DIRECTION)});
         dispatch.Mark("result");
         if (sky_prepared) {

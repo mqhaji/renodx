@@ -9,8 +9,9 @@
 // trace result there.
 //
 // The signal is the bounce light with ambient visibility as REBLUR's
-// normalized hit distance, which NRD treats as occlusion: one diffuse
-// denoiser filters both.
+// normalized hit distance, which NRD treats as occlusion, and the GI's change
+// with facing (indirect_diffuse.hlsli) as REBLUR's spherical harmonics: one
+// diffuse denoiser filters all three.
 
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
@@ -23,13 +24,16 @@ Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> receiver_normal : register(t1);
 Texture2D<float4> trace_result : register(t2);
 Texture2D<float4> receiver_motion : register(t3);
+Texture2D<float4> trace_direction : register(t4);
 RWTexture2D<float2> motion_output : register(u0);
 RWTexture2D<float4> normal_roughness_output : register(u1);
 RWTexture2D<float> view_depth_output : register(u2);
 RWTexture2D<float4> signal_output : register(u3);
+RWTexture2D<float4> direction_output : register(u4);
 
 cbuffer DenoiserConstants : register(b2) {
-  // Turns a view-space direction into world space; NRD takes world normals.
+  // Turns a view-space direction into world space; NRD takes world normals
+  // and directions.
   row_major float3x4 view_to_world;
   // Bit 0: NRD's history continues, so it needs motion (b1 is bound).
   uint denoiser_flags;
@@ -57,7 +61,13 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   if (!usable || any(!isfinite(world_normal))) world_normal = float3(0.0, 0.0, 1.0);
   normal_roughness_output[lighting_pixel] = NRD_FrontEnd_PackNormalAndRoughness(world_normal, 1.0, 0.0);
   view_depth_output[lighting_pixel] = usable ? z : 1.0e6;
-  signal_output[lighting_pixel] = usable ? REBLUR_FrontEnd_PackRadianceAndNormHitDist(current.rgb, current.a, true) : 0.0;
+  const float4 signal = usable ? REBLUR_FrontEnd_PackRadianceAndNormHitDist(current.rgb, current.a, true) : 0.0;
+  signal_output[lighting_pixel] = signal;
+  // NRD keeps the linear part in step with its luma, which is not BT.709's, so
+  // it gets the change relative to the GI's luminance in its luma's units.
+  const float luminance = renodx::color::y::from::BT709(current.rgb);
+  const float3 gradient = trace_direction.Load(int3(lighting_pixel, 0)).xyz * (signal.x / luminance);
+  direction_output[lighting_pixel] = float4(usable && luminance > 1.0e-8 ? mul(view_to_world, float4(gradient, 0.0)) : 0.0, 0.0);
 
   // NRD takes previous-minus-current UV motion; velocity is current minus
   // previous. Pixels in the object mask move with the object image's motion,

@@ -41,7 +41,7 @@ One setting, **Lighting Method**, selects how Enhanced lighting is computed. The
 | Diffuse indirect | The screen-space bitmask gather with Multiple Bounces; directions it finds open keep the game's ambient light | Per-pixel rays as real ray queries, hits lit from a radiance cache, over the bitmask gather | Paths, ended in a radiance cache |
 | Reflections | Screen-space rays, then cube maps and sky | Rays below a roughness cutoff, probes above | Paths |
 | Forward surfaces | The game's lighting; water ports trace the screen | Lit from a small world probe volume through the engine's ambient pair; water and glass trace with ray queries | Traced as real surfaces |
-| Denoising | A short history for diffuse; NRD for reflections | NRD; Ray Reconstruction optional | Ray Reconstruction |
+| Denoising | NRD for diffuse and reflections, beside a short history for diffuse | NRD; Ray Reconstruction optional | Ray Reconstruction |
 
 ### 3.1 What runs on D3D11 and what runs on D3D12
 
@@ -150,7 +150,7 @@ Planned, from the earlier gather plan (`build/analysis/mgsv/mgsv-gi-unified-2026
 - A pyramid that stores the nearest surface's depth together with its source light, so one read gives both, and fewer steps where the pyramid makes them redundant.
 - A test of whether a D3D12 gather started right after the G-buffer overlaps the game's shadow and light draws. The trace moves to D3D12 only if the overlap gains more than the trace loses there (section 3.1); without overlap a D3D12 gather would only add a round trip.
 
-The gather keeps what today's diffuse chain has: NRD's REBLUR diffuse denoiser on the D3D12 bridge at lighting resolution, beside a history that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. The history also averages the direction fits, which are scaled to NRD's result. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, which Global Illumination requires.
+The gather keeps what today's diffuse chain has: NRD's REBLUR diffuse denoiser on the D3D12 bridge at lighting resolution, beside a history that averages the trace result over up to 32 frames, held within the range of the current results around each pixel. NRD filters the GI's change with facing with the light, in REBLUR's spherical-harmonic mode; the history averages the blocked share's direction, which is scaled to NRD's visibility, and the facing fit for pixels NRD skips. The history and the light Multiple Bounces carries forward both read reconstruction's camera records, which Global Illumination requires.
 
 ### 4.3 Reflections
 
