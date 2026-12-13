@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+#ifndef SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
+#define SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
+
+#include "../sky/atmosphere.hlsli"
+#include "./river_constants.hlsli"
+
+// The panorama (water.hpp): what the screen has shown around the
+// camera, kept by direction in the sky environment map's layout and carried
+// along as the camera moves (panorama.cs_5_0.hlsl). A texel holds the scene's
+// light there over the light on an upward surface when it showed
+// (PanoramaLight), and in alpha its distance from the camera: PANORAMA_SKY
+// where the sky showed, 0 where nothing has shown yet.
+static const float PANORAMA_SKY = 60000.0;
+
+// What a ray through the panorama finds (MarchPanorama).
+#define PANORAMA_UNKNOWN 0
+#define PANORAMA_SURFACE 1
+#define PANORAMA_OPEN    2
+
+// The light on an upward surface, as the river draws' constants hold it: the
+// ambient pair's and the sun's or moon's. The panorama's light is kept over
+// it, so a texel follows the exposure and the time of day after it has left
+// the screen.
+float3 PanoramaLight() {
+  return max((g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz + g_psObject.m_localParam[1].xyz * saturate(g_psObject.m_localParam[0].y)) * g_psScene.m_exposure.z, 1e-3);
+}
+
+// Whether a ray's point is behind the surface the panorama holds in the
+// point's direction. The ray runs from origin, relative to the panorama's
+// center, along direction; the point is the one that shows in the direction
+// the fraction along the chord from the origin's direction to the ray's, at 1
+// infinitely far. texel, stored: the panorama's texel there and its distance.
+bool BehindPanorama(Texture2D<float4> panorama, int size, float3 origin, float3 direction, float fraction, out int2 texel, out float stored) {
+  const float origin_distance = length(origin);
+  const float3 chord = lerp(origin / origin_distance, direction, fraction);
+  texel = min(int2(SkyEnvironmentUv(chord) * float(size)), size - 1);
+  stored = panorama.Load(int3(texel, 0)).a;
+  // The point's distance is origin_distance x |chord| / (1 - fraction).
+  return stored > 0.0 && stored < 0.5 * PANORAMA_SKY && origin_distance * length(chord) > stored * (1.0 - fraction);
+}
+
+// Marches a ray through the panorama's distances, from first along it, in
+// equal steps along the chord of the directions it shows in (BehindPanorama).
+// The panorama holds one surface per direction, so the ray meets a surface
+// where it gets behind it between two directions that hold the same surface;
+// where their distances differ it went behind something nearer and is out of
+// sight until it shows again.
+// PANORAMA_OPEN: it shows to its end and ends in the sky, through directions
+// that have all been seen. met: the texel of the surface met; travel: how far
+// along the ray that is, at least first. origin must not be the center.
+int MarchPanorama(Texture2D<float4> panorama, float3 origin, float3 direction, float first, uint steps, out int2 met, out float travel) {
+  met = 0;
+  travel = 0.0;
+  uint width, height;
+  panorama.GetDimensions(width, height);
+  if (width == 0u) return PANORAMA_UNKNOWN;
+  const int size = int(width);
+  const float first_fraction = first / (first + length(origin));
+  int2 texel;
+  float stored;
+  bool hidden = BehindPanorama(panorama, size, origin, direction, first_fraction, texel, stored);
+  bool unseen = !(stored > 0.0);
+  float front = first_fraction;
+  float front_stored = stored;
+  [loop]
+  for (uint step = 1u; step <= steps; ++step) {
+    float behind = lerp(first_fraction, 1.0, float(step) / float(steps));
+    if (!BehindPanorama(panorama, size, origin, direction, behind, texel, stored)) {
+      hidden = false;
+      unseen = unseen || !(stored > 0.0);
+      front = behind;
+      front_stored = stored;
+    } else if (!hidden) {
+      met = texel;
+      float behind_stored = stored;
+      [unroll]
+      for (uint halving = 0u; halving < 6u; ++halving) {
+        const float middle = 0.5 * (front + behind);
+        if (BehindPanorama(panorama, size, origin, direction, middle, texel, stored)) {
+          behind = middle;
+          behind_stored = stored;
+          met = texel;
+        } else {
+          front = middle;
+          front_stored = stored;
+        }
+      }
+      if (abs(front_stored - behind_stored) <= 0.1 * behind_stored + 0.25) {
+        // Where the ray reaches the surface's distance from the center.
+        const float along = dot(origin, direction);
+        travel = max(sqrt(max(along * along - dot(origin, origin) + behind_stored * behind_stored, 0.0)) - along, first);
+        return PANORAMA_SURFACE;
+      }
+      hidden = true;
+    }
+  }
+  return (hidden || unseen || stored < 0.5 * PANORAMA_SKY) ? PANORAMA_UNKNOWN : PANORAMA_OPEN;
+}
+
+#endif  // SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_

@@ -82,7 +82,7 @@ struct ShaderInjectData {
   float sky_mode;             // 0 = Vanilla, 1 = Enhanced.
   float sky_debug_view;       // 0 = Off, 1 = Environment Map. Read by the sky draw.
   float water_mode;           // 0 = Vanilla, 1 = Enhanced.
-  float water_debug_view;     // 0 = Off, 1 = Reflections.
+  float water_debug_view;     // 0 = Off, 1 = Reflections, 2 = Panorama.
   float sun_beam_share;       // The share of the sun's or moon's light surfaces get (engine/sky_state.hpp), set once per Present.
 };
 

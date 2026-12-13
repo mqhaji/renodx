@@ -68,9 +68,10 @@ inline bool UsesRiverPort(reshade::api::command_list* /*cmd_list*/) {
 inline std::atomic<bool> enhanced = false;
 
 // The pixel shader input slots of the river draws (river.hlsli): the game's
-// cube and scene depth, and from DEPTH_PYRAMID_SLOT on the inputs the mod adds
-// on Enhanced, in AddedInput's order.
+// cube, scene copy and scene depth, and from DEPTH_PYRAMID_SLOT on the inputs
+// the mod adds on Enhanced, in AddedInput's order.
 inline constexpr UINT CUBE_SLOT = 2u;
+inline constexpr UINT SCENE_COPY_SLOT = 3u;
 inline constexpr UINT SCENE_DEPTH_SLOT = 13u;
 inline constexpr UINT DEPTH_PYRAMID_SLOT = 16u;
 enum AddedInput : uint8_t {
@@ -80,6 +81,7 @@ enum AddedInput : uint8_t {
   CLOUD_SHADOW,
   CUBE_SKY,
   FLOW_STEPS,
+  PANORAMA,
   ADDED_INPUTS,
 };
 // The surface record's place among a river draw's outputs: after the two the
@@ -91,12 +93,27 @@ inline constexpr UINT DEPTH_PYRAMID_LEVELS = 7u;
 // Texels along a side of a cube's sky (river_cube_sky.cs_5_0.hlsl); its seven
 // levels end at one texel (CUBE_SKY_LAST_LEVEL in river.hlsli).
 inline constexpr UINT CUBE_SKY_TEXELS = 64u;
+// Texels along a side of the panorama (panorama.hlsli): about 290 per radian.
+inline constexpr UINT PANORAMA_TEXELS = 1024u;
+// The river draws' pixel shader constant buffers that the panorama's update
+// reads too (river_constants.hlsli): b0 to b5.
+inline constexpr UINT PANORAMA_CONSTANT_BUFFERS = 6u;
 // A cube's sky is kept with the cube's texture, so it lives as long.
 inline constexpr GUID CUBE_SKY_GUID = {.Data1 = 0x7c2e9b14, .Data2 = 0x5a3d, .Data3 = 0x4e61, .Data4 = {0x8f, 0x07, 0xb2, 0x4c, 0x91, 0xd6, 0x3a, 0x58}};
 
 using AddedInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, ADDED_INPUTS>;
 using DepthPyramidInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DEPTH_PYRAMID_LEVELS>;
 using DepthPyramidOutputs = std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, DEPTH_PYRAMID_LEVELS>;
+
+// An image of the panorama: what is kept, which its update and the rivers
+// read, and the update's output, copied over it in the same list. A list the
+// game executes again so carries on from what the last execution kept.
+struct PanoramaImage {
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> kept;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> updated;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
+};
 
 struct State {
   std::shared_mutex mutex;
@@ -120,6 +137,13 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11Buffer> flow_steps;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flow_steps_input;
   bool flow_steps_failed = false;
+  // The panorama (panorama.hlsli), and one texel that holds the camera's
+  // position at its last update.
+  PanoramaImage panorama;
+  PanoramaImage panorama_center;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> panorama_shader;
+  uint32_t panorama_shader_revision = 0u;
+  bool panorama_failed = false;
 };
 inline State state;
 
@@ -133,11 +157,12 @@ struct FlowSteps {
 
 // The pyramid a command list built, and for which view build. Each list builds
 // its own, so a list the game executes again rebuilds it from that frame's depth.
-// With it, while temporal reconstruction runs, the surface record and the
-// scroll steps the list uploaded.
+// With it, the panorama the list updated and, while temporal reconstruction
+// runs, the surface record and the scroll steps the list uploaded.
 struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   uint64_t scene = 0u;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> panorama_input;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flow_steps_input;
 };
@@ -148,8 +173,8 @@ inline thread_local std::optional<AddedInputs> displaced_inputs;
 // Whether that draw bound the surface record.
 inline thread_local bool record_bound = false;
 
-// Recorded lists and each context's ListState hold the pyramid and the surface
-// record until recorded again.
+// Recorded lists and each context's ListState hold the pyramid, the panorama
+// and the surface record until recorded again.
 inline void Destroy() {
   {
     const std::unique_lock lock(surface_record::state.mutex);
@@ -172,6 +197,10 @@ inline void Destroy() {
   state.flow_steps.Reset();
   state.flow_steps_input.Reset();
   state.flow_steps_failed = false;
+  state.panorama = {};
+  state.panorama_center = {};
+  state.panorama_shader.Reset();
+  state.panorama_failed = false;
 }
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -215,7 +244,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Water",
               .section = "Water",
-              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. Sunlight on water follows the clouds and weather. Fog over water is as smooth as over land.",
+              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds and weather. Fog over water is as smooth as over land.",
               .labels = {"Vanilla", "Enhanced"},
               .is_enabled = is_enabled,
           },
@@ -226,8 +255,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 0.f,
               .label = "Water Debug View",
               .section = "Water (Advanced)",
-              .tooltip = "Reflections shows what rivers, ponds and puddles reflect: the scene where a ray met it, tinted green where a ray left the screen and the screen's edge stands in, red where a ray ended behind something it did not meet, blue where a ray missed and the sky stands in, and dark blue where the game's reflection stands in.",
-              .labels = {"Off", "Reflections"},
+              .tooltip = "Reflections shows what rivers, ponds and puddles reflect: the scene where a ray met it, tinted yellow where the screen no longer shows it and what it showed earlier is used, green where a ray left the screen or ran behind something and what shows beside it stands in, red where a ray ended behind something and the sky or the game's reflection stands in, blue where a ray missed and the sky stands in, and dark blue where the game's reflection stands in. Panorama shows only what the screen showed earlier, for every ray: red where nothing is known, blue for the sky.",
+              .labels = {"Off", "Reflections", "Panorama"},
               .is_enabled = is_enabled,
               .is_visible = [shader_injection] { return shader_injection->water_mode >= 0.5f; },
           },
@@ -239,7 +268,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 // the presented main view, binds the inputs the mod adds. A cube the draws
 // read without its sky waits for MarkCubeSkies. A list's first tracing draw
 // for a view build records the pyramid's build from the scene depth the draw
-// reads; without a pyramid the trace steps from pixel to pixel. While temporal
+// reads; without a pyramid the trace steps from pixel to pixel. It also
+// records the panorama's update (panorama.cs_5_0.hlsl). While temporal
 // reconstruction runs, that draw also uploads the engine's scroll steps, and
 // every tracing draw writes the surface record.
 inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, size_t hash_index) {
@@ -297,13 +327,16 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   const uint64_t scene = engine::views::GetScope().owner.scene;
   const bool first_draw = list_state->scene != scene;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy;
   D3D11_TEXTURE2D_DESC depth_description = {};
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   if (first_draw) {
     context->PSGetShaderResources(SCENE_DEPTH_SLOT, 1u, &scene_depth);
     if (scene_depth == nullptr) return;
+    context->PSGetShaderResources(SCENE_COPY_SLOT, 1u, &scene_copy);
     list_state->scene = scene;
     list_state->pyramid_input.Reset();
+    list_state->panorama_input.Reset();
     list_state->record_output.Reset();
     list_state->flow_steps_input.Reset();
     Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
@@ -412,6 +445,9 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
     DepthPyramidInputs level_inputs;
     DepthPyramidOutputs level_outputs;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> pyramid_shader;
+    PanoramaImage panorama;
+    PanoramaImage panorama_center;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> panorama_shader;
     {
       const std::unique_lock lock(state.mutex);
       // Setting Water to Vanilla since the check above has released the state.
@@ -467,25 +503,99 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
       level_inputs = state.level_inputs;
       level_outputs = state.level_outputs;
       pyramid_shader = state.shader;
+      if (state.panorama.input == nullptr && !state.panorama_failed) {
+        // Zeros: nothing seen yet, and no position.
+        const std::vector<uint8_t> zeros(static_cast<size_t>(PANORAMA_TEXELS) * PANORAMA_TEXELS * 16u);
+        const D3D11_SUBRESOURCE_DATA nothing_seen = {.pSysMem = zeros.data(), .SysMemPitch = PANORAMA_TEXELS * 16u};
+        for (auto* image : {&state.panorama, &state.panorama_center}) {
+          const UINT texels = image == &state.panorama ? PANORAMA_TEXELS : 1u;
+          // Full floats: half floats hold neither a position in the game's
+          // world nor a far distance finely enough to follow a slow camera.
+          const D3D11_TEXTURE2D_DESC description = {
+              .Width = texels,
+              .Height = texels,
+              .MipLevels = 1u,
+              .ArraySize = 1u,
+              .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+              .SampleDesc = {.Count = 1u},
+              .Usage = D3D11_USAGE_DEFAULT,
+              .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+          };
+          state.panorama_failed = state.panorama_failed
+                                  || FAILED(device->CreateTexture2D(&description, &nothing_seen, &image->kept))
+                                  || FAILED(device->CreateShaderResourceView(image->kept.Get(), nullptr, &image->input))
+                                  || FAILED(device->CreateTexture2D(&description, &nothing_seen, &image->updated))
+                                  || FAILED(device->CreateUnorderedAccessView(image->updated.Get(), nullptr, &image->output));
+        }
+        if (state.panorama_failed) {
+          state.panorama = {};
+          state.panorama_center = {};
+          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama; water reflects only what is on screen.");
+        }
+      }
+      if (const uint32_t revision = rendering::live_shaders::Revision(); state.panorama_shader == nullptr || state.panorama_shader_revision != revision) {
+        const auto code = rendering::live_shaders::Bytes("panorama", __panorama);
+        Microsoft::WRL::ComPtr<ID3D11ComputeShader> created;
+        // A replacement that fails keeps the shader it would have replaced.
+        if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &created))) {
+          state.panorama_shader = std::move(created);
+        } else {
+          static std::atomic_flag reported = {};
+          if (!reported.test_and_set()) {
+            reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama shader.");
+          }
+        }
+        state.panorama_shader_revision = revision;
+      }
+      if (scene_copy != nullptr && state.panorama.input != nullptr && state.panorama_shader != nullptr) {
+        panorama = state.panorama;
+        panorama_center = state.panorama_center;
+        panorama_shader = state.panorama_shader;
+      }
     }
-    if (pyramid_input == nullptr || pyramid_shader == nullptr) return;
     const auto compute_state = rendering::d3d11_compute_state::Capture(cmd_list);
-    ID3D11UnorderedAccessView* const no_output = nullptr;
-    context->CSSetShader(pyramid_shader.Get(), nullptr, 0u);
-    for (UINT level = 0u; level < level_outputs.size() && level_outputs[level] != nullptr; ++level) {
-      // The first level reads the scene depth, the others the level below.
-      const std::array<ID3D11ShaderResourceView*, 2> level_sources = {(level == 0u ? scene_depth.Get() : nullptr), (level == 0u ? nullptr : level_inputs[level - 1u].Get())};
-      context->CSSetShaderResources(0u, static_cast<UINT>(level_sources.size()), level_sources.data());
-      context->CSSetUnorderedAccessViews(0u, 1u, level_outputs[level].GetAddressOf(), nullptr);
-      const UINT width = std::max(depth_description.Width >> (level + 1u), 1u);
-      const UINT height = std::max(depth_description.Height >> (level + 1u), 1u);
-      context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
-      context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
+    if (pyramid_input != nullptr && pyramid_shader != nullptr) {
+      ID3D11UnorderedAccessView* const no_output = nullptr;
+      context->CSSetShader(pyramid_shader.Get(), nullptr, 0u);
+      for (UINT level = 0u; level < level_outputs.size() && level_outputs[level] != nullptr; ++level) {
+        // The first level reads the scene depth, the others the level below.
+        const std::array<ID3D11ShaderResourceView*, 2> level_sources = {(level == 0u ? scene_depth.Get() : nullptr), (level == 0u ? nullptr : level_inputs[level - 1u].Get())};
+        context->CSSetShaderResources(0u, static_cast<UINT>(level_sources.size()), level_sources.data());
+        context->CSSetUnorderedAccessViews(0u, 1u, level_outputs[level].GetAddressOf(), nullptr);
+        const UINT width = std::max(depth_description.Width >> (level + 1u), 1u);
+        const UINT height = std::max(depth_description.Height >> (level + 1u), 1u);
+        context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+        context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
+      }
+      list_state->pyramid_input = std::move(pyramid_input);
+    }
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ranged;
+    if (panorama_shader != nullptr && SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&ranged)))) {
+      const std::array<ID3D11UnorderedAccessView*, 2> outputs = {panorama.output.Get(), panorama_center.output.Get()};
+      // The draw's constants, each from where its bound range starts.
+      std::array<ID3D11Buffer*, PANORAMA_CONSTANT_BUFFERS> constants = {};
+      std::array<UINT, PANORAMA_CONSTANT_BUFFERS> first_constants = {};
+      std::array<UINT, PANORAMA_CONSTANT_BUFFERS> constant_counts = {};
+      ranged->PSGetConstantBuffers1(0u, PANORAMA_CONSTANT_BUFFERS, constants.data(), first_constants.data(), constant_counts.data());
+      ranged->CSSetConstantBuffers1(0u, PANORAMA_CONSTANT_BUFFERS, constants.data(), first_constants.data(), constant_counts.data());
+      for (auto* buffer : constants) {
+        if (buffer != nullptr) {
+          buffer->Release();
+        }
+      }
+      const std::array<ID3D11ShaderResourceView*, 4> sources = {scene_copy.Get(), scene_depth.Get(), panorama.input.Get(), panorama_center.input.Get()};
+      context->CSSetShader(panorama_shader.Get(), nullptr, 0u);
+      context->CSSetShaderResources(0u, static_cast<UINT>(sources.size()), sources.data());
+      context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+      context->Dispatch(PANORAMA_TEXELS / 8u, PANORAMA_TEXELS / 8u, 1u);
+      context->CopyResource(panorama.kept.Get(), panorama.updated.Get());
+      context->CopyResource(panorama_center.kept.Get(), panorama_center.updated.Get());
+      list_state->panorama_input = std::move(panorama.input);
     }
     rendering::d3d11_compute_state::Restore(cmd_list, compute_state);
-    list_state->pyramid_input = std::move(pyramid_input);
   }
   context->PSSetShaderResources(DEPTH_PYRAMID_SLOT, 1u, list_state->pyramid_input.GetAddressOf());
+  context->PSSetShaderResources(DEPTH_PYRAMID_SLOT + PANORAMA, 1u, list_state->panorama_input.GetAddressOf());
 }
 
 inline void OnRiverDrawn(reshade::api::command_list* cmd_list) {

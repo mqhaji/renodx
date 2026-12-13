@@ -47,7 +47,7 @@ Screen reflections replace the saved native environment term in linear light whi
 
 ## Water
 
-**Water** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. The surface reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it, and with Sky on Enhanced it reflects the sky beyond the screen too. Sunlight on water follows the clouds and weather, and fog over water is as smooth as over land. It needs the RenoDX tone mapper. The ocean and the marsh are unchanged.
+**Water** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. The surface reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it, and with Sky on Enhanced it reflects the sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds and weather, and fog over water is as smooth as over land. It needs the RenoDX tone mapper. The ocean and the marsh are unchanged.
 
 ## Bloom
 

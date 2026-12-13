@@ -17,9 +17,11 @@
 // surfaces get them. The rivers also refract the scene by Snell's law, fade the
 // bed with depth as water does, and reflect the scene with Fresnel's equations
 // for water: they trace mirror rays through the frame's depth pyramid. A ray
-// that leaves the screen takes the screen's edge for a short way past it, and
-// a ray that meets nothing takes the sky environment map where the game's cube
-// shows sky and the cube relit elsewhere. The overlay and the downwash keep
+// the screen cannot answer asks the panorama, which keeps what the screen
+// showed earlier (panorama.hlsli). Failing that, a ray that leaves the screen
+// takes the screen's edge for a short way past it, and a ray that meets
+// nothing takes the sky environment map where the game's cube shows sky and
+// the cube relit elsewhere. The overlay and the downwash keep
 // the game's body and reflection.
 
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
@@ -27,6 +29,8 @@
 #include "../rendering/motion.hlsli"
 #include "../shared.h"
 #include "../sky/atmosphere.hlsli"
+#include "./panorama.hlsli"
+#include "./river_constants.hlsli"
 
 #define RIVER_MODEL     0
 #define RIVER_TWO_LAYER 1
@@ -36,61 +40,6 @@
 #ifndef RIVER_RIPPLE
 #define RIVER_RIPPLE 0
 #endif
-
-// clang-format off
-cbuffer cPSSystem : register(b0) {
-  struct
-  {
-    float4 m_param;
-    float4 m_renderInfo;
-    float4 m_renderBuffer;
-    float4 m_dominantLightDir;
-  } g_psSystem: packoffset(c0);
-}
-
-cbuffer cPSScene : register(b2) {
-  struct
-  {
-    float4x4 m_projectionView;
-    float4x4 m_projection;
-    float4x4 m_view;
-    float4x4 m_shadowProjection;
-    float4x4 m_shadowProjection2;
-    float4 m_eyepos;
-    float4 m_projectionParam;
-    float4 m_viewportSize;
-    float4 m_exposure;
-    float4 m_fogParam[3];
-    float4 m_fogColor;
-    float4 m_cameraCenterOffset;
-    float4 m_shadowMapResolutions;
-  } g_psScene: packoffset(c0);
-}
-
-cbuffer cPSLight : register(b3) {
-  struct
-  {
-    float4 m_lightParams[11];
-  } g_psLight: packoffset(c0);
-}
-
-cbuffer cPSMaterial : register(b4) {
-  struct
-  {
-    float4 m_materials[8];
-  } g_psMaterial: packoffset(c0);
-}
-
-cbuffer cPSObject : register(b5) {
-  struct
-  {
-    float4x4 m_viewWorld;
-    float4x4 m_world;
-    float4 m_useWeightCount;
-    float4 m_localParam[4];
-  } g_psObject: packoffset(c0);
-}
-// clang-format on
 
 SamplerState g_samplerPoint_Clamp : register(s9);
 SamplerState g_samplerLinear_Wrap : register(s10);
@@ -343,9 +292,50 @@ float2 DepthTraceCell(int2 cell, int level) {
 static const uint WATER_TRACE_STEPS = 96u;
 static const float WATER_SURFACE_THICKNESS = 0.05;
 // How far past the screen's edge, in screen heights, a surface that leaves the
-// screen is taken to go on, and the steps a ray takes over that reach.
+// screen is taken to go on, and the steps a ray takes over that reach, or over
+// the screen when it looks for what it met out of sight.
 static const float WATER_STRETCH_REACH = 0.5;
 static const uint WATER_STRETCH_STEPS = 16u;
+
+// The pixel nearest to one whose surface covers a ray's far end that shows
+// the scene behind that cover: a surface at least a tenth and half a meter
+// farther, or the sky. Up the pyramid until a cell holds one, then down to
+// the nearest such pixel in it. inverse_cover: the cover's reciprocal depth.
+bool SceneBehindCover(int2 pixel, float inverse_cover, DepthTraceRay ray, out int2 found) {
+  found = pixel;
+  const float limit = ray.depth_offset + ray.depth_scale * inverse_cover / (1.1 + 0.5 * inverse_cover);
+  int level = 0;
+  int2 cell = pixel;
+  bool open = false;
+  [loop]
+  while (!open && level < ray.maximum_level) {
+    ++level;
+    cell = min(pixel >> level, max(ray.grid >> level, 1) - 1);
+    open = DepthTraceCell(cell, level).y < limit;
+  }
+  if (!open) return false;
+  [loop]
+  while (level > 0) {
+    --level;
+    // A cell's children, with the trailing one of an odd size.
+    const int2 size = max(ray.grid >> level, 1);
+    const int2 parent_size = max(ray.grid >> (level + 1), 1);
+    int2 best = cell << 1;
+    float best_distance = 1e30;
+    [unroll]
+    for (int index = 0; index < 9; ++index) {
+      const int2 child = (cell << 1) + int2(index % 3, index / 3);
+      const float2 offset = (float2(child) + 0.5) * float(1 << level) - (float2(pixel) + 0.5);
+      if (all(child < size) && all(min(child >> 1, parent_size - 1) == cell) && DepthTraceCell(child, level).y < limit && dot(offset, offset) < best_distance) {
+        best = child;
+        best_distance = dot(offset, offset);
+      }
+    }
+    cell = best;
+  }
+  found = cell;
+  return true;
+}
 
 // Where the cube shows sky (river_cube_sky.cs_5_0.hlsl): the share in alpha,
 // the cube's color there times that share. Its last level holds each face's
@@ -374,6 +364,11 @@ float4 ScrollChange(float4 offsets) {
   }
   return change;
 }
+// The panorama (panorama.hlsli), and the steps a ray takes through it, from
+// this far off the surface.
+Texture2D<float4> panorama : register(t22);
+static const uint PANORAMA_STEPS = 24u;
+static const float PANORAMA_FIRST = 0.25;
 static const float3 CUBE_FACES[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 
 static const float WATER_INDEX = 1.333;
@@ -405,12 +400,91 @@ float WaterFresnel(float cosine) {
   return 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
 }
 
+// At a fraction of a ray's segment, over the screen's nearest pixel: how far
+// the ray is in front of that pixel's surface, in reciprocal depth, and
+// whether it has entered the surface. A ray behind a surface entered it if
+// the surface is no nearer than the ray was when last in front of one (seen);
+// a nearer one only hides the ray. The sky is no surface. Neither, past the
+// screen's edge, is the bed, which the depth holds in place of the water: a
+// ray over the water cannot meet it, but can seem to over an edge pixel.
+bool EntersSurface(DepthTraceRay ray, float2 surface_slope, float fraction, float seen, out float gap) {
+  const float2 position = lerp(ray.start, ray.end, fraction);
+  const float2 pixel = clamp(position, 0.5, ray.size - 0.5);
+  const float raw_depth = depth_texture.Load(int3(int2(pixel), 0)).x;
+  const float surface_inverse_z = (raw_depth - ray.depth_offset) / ray.depth_scale;
+  gap = lerp(ray.inverse_start, ray.inverse_end, fraction) - surface_inverse_z;
+  return !(gap > 0.0) && raw_depth > 0.0 && surface_inverse_z <= seen
+         && (all(pixel == position) || surface_inverse_z >= ray.inverse_start + dot(surface_slope, pixel - ray.start));
+}
+
+// Marches a ray in equal steps from one fraction of its segment to another
+// and returns whether it enters a surface, and at which fraction. A step that
+// finds the ray out of sight is halved back to where the ray went out of
+// sight, so that seen is its depth there and not a step earlier, where what
+// now hides it would pass for a surface it entered. A surface entered out of
+// sight is halved back to where it first shows. seen and in_sight carry on
+// from one march to the next.
+bool MarchToSurface(DepthTraceRay ray, float2 surface_slope, float from, float to, uint steps, inout float seen, inout bool in_sight, out float entry) {
+  entry = from;
+  const float step_length = (to - from) / float(steps);
+  [loop]
+  for (uint step = 0u; step <= steps; ++step) {
+    entry = from + float(step) * step_length;
+    float gap;
+    bool entered = EntersSurface(ray, surface_slope, entry, seen, gap);
+    const bool in_sight_here = gap > 0.0;
+    if (!in_sight_here && step > 0u) {
+      float low = entry - step_length;
+      float high = entry;
+      if (in_sight) {
+        [unroll]
+        for (uint halving = 0u; halving < 4u; ++halving) {
+          const float middle = 0.5 * (low + high);
+          EntersSurface(ray, surface_slope, middle, seen, gap);
+          if (gap > 0.0) {
+            low = middle;
+          } else {
+            high = middle;
+          }
+        }
+        seen = lerp(ray.inverse_start, ray.inverse_end, low);
+        if (EntersSurface(ray, surface_slope, high, seen, gap)) {
+          entry = high;
+          return true;
+        }
+        low = high;
+        high = entry;
+        entered = EntersSurface(ray, surface_slope, entry, seen, gap);
+      }
+      if (entered) {
+        [unroll]
+        for (uint halving = 0u; halving < 4u; ++halving) {
+          const float middle = 0.5 * (low + high);
+          if (EntersSurface(ray, surface_slope, middle, seen, gap)) {
+            high = middle;
+          } else {
+            low = middle;
+          }
+        }
+        entry = high;
+        return true;
+      }
+    } else if (entered) {
+      return true;
+    }
+    if (in_sight_here) seen = lerp(ray.inverse_start, ray.inverse_end, entry);
+    in_sight = in_sight_here;
+  }
+  return false;
+}
+
 // Where a mirror ray from the surface, in view space, meets the scene on
 // screen, from this frame's depth, and the share of the reflection the screen
 // supplies there. surface_slope: the change per pixel of the reciprocal view
 // depth of the water's plane, which is linear across the screen. blocked: the
-// ray ends behind a surface it did not meet. stretched: the ray left the
-// screen and hit is on the screen's edge.
+// ray ends behind a surface it did not meet. stretched: hit is a stand-in,
+// for a surface the ray entered out of sight or past the screen's edge, or
+// for the scene behind what covers the ray's far end.
 float TraceMirror(float3 origin, float3 direction, int2 receiver, float2 surface_slope, out float2 hit, out bool blocked, out bool stretched) {
   hit = 0.0;
   blocked = false;
@@ -448,54 +522,60 @@ float TraceMirror(float3 origin, float3 direction, int2 receiver, float2 surface
     return 1.0;
   }
   blocked = result.behind;
-  // A ray that stays on screen to its end, far past the scene, sees the drawn
-  // sky; one that ran out of steps does not.
-  if (result.current >= 1.0 && result.last >= 1.0 && direction_clip.w > 0.0
-      && !(depth_texture.Load(int3(min(int2(ray.end), int2(ray.size) - 1), 0)).x > 0.0)) {
-    hit = ray.end;
+  // A ray that comes toward the camera cannot enter a surface from in front.
+  if (!(result.last > 0.0) || ray.inverse_end >= ray.inverse_start) return 0.0;
+  const float2 delta = ray.end - ray.start;
+  float seen = lerp(ray.inverse_start, ray.inverse_end, result.last);
+  bool in_sight = false;
+  float entry;
+  // A ray that ended behind a surface, or whose march ran out of steps, which
+  // happens along the outline of something it runs behind: the screen does
+  // not show what such a ray meets. It marches again in coarse steps, and a
+  // surface it got behind while out of sight stands in where it first shows.
+  if (blocked || (result.last - result.current) * length(delta) >= 1.0) {
+    seen = ray.inverse_start;
+    if (MarchToSurface(ray, surface_slope, 0.0, result.last, WATER_STRETCH_STEPS, seen, in_sight, entry)) {
+      hit = clamp(lerp(ray.start, ray.end, entry), 0.5, ray.size - 0.5);
+      blocked = false;
+      stretched = true;
+      return 1.0;
+    }
+    blocked = !in_sight;
+  }
+  if (result.last >= 1.0) {
+    // A ray that stays on screen to its end, far past the scene, sees the
+    // drawn sky.
+    const int2 end_pixel = min(int2(ray.end), int2(ray.size) - 1);
+    const float end_depth = depth_texture.Load(int3(end_pixel, 0)).x;
+    if (!(end_depth > 0.0)) {
+      hit = ray.end;
+      blocked = false;
+      return 1.0;
+    }
+    // Something nearer covers the far end. So far out the ray runs along the
+    // camera's line through that pixel, so it sees what the cover hides
+    // there: the scene around the cover is taken to go on behind it, trusted
+    // less the farther away its nearest pixel is.
+    int2 behind_cover;
+    if (!SceneBehindCover(end_pixel, (end_depth - ray.depth_offset) / ray.depth_scale, ray, behind_cover)) return 0.0;
+    hit = float2(behind_cover) + 0.5;
     blocked = false;
-    return 1.0;
+    stretched = true;
+    return 1.0 - smoothstep(0.0, WATER_STRETCH_REACH * ray.size.y, length(hit - ray.end));
   }
   // A ray that leaves the screen: the screen holds nothing past its edges, so
   // the scene is taken to go on as it is at the edge, and the ray marches on
   // over the nearest edge pixels until it enters their surface. The farther
-  // past the edge that is, the less of the reflection it supplies. Not for a
-  // march that stopped short of the edge, or a ray that comes toward the
-  // camera, which cannot enter a surface from in front.
-  const float2 delta = ray.end - ray.start;
-  if (blocked || !(result.last > 0.0) || result.last >= 1.0 || ray.inverse_end >= ray.inverse_start
-      || (result.last - result.current) * length(delta) >= 1.0) return 0.0;
+  // past the edge that is, the less of the reflection it supplies.
   const float reach = WATER_STRETCH_REACH * ray.size.y;
   const float2 bound = float2(delta.x > 0.0 ? ray.size.x + reach : -reach, delta.y > 0.0 ? ray.size.y + reach : -reach);
   const float2 crossing = float2(abs(delta.x) >= 1e-8 ? (bound.x - ray.start.x) / delta.x : 1e30, abs(delta.y) >= 1e-8 ? (bound.y - ray.start.y) / delta.y : 1e30);
-  const float step_length = (min(min(crossing.x, crossing.y), 1.0) - result.last) / float(WATER_STRETCH_STEPS);
-  float previous_inverse_z = lerp(ray.inverse_start, ray.inverse_end, result.last);
-  float previous_gap = 0.0;
-  [loop]
-  for (uint step = 0u; step <= WATER_STRETCH_STEPS; ++step) {
-    const float current = result.last + float(step) * step_length;
-    const float2 position = ray.start + current * delta;
-    const float2 edge = clamp(position, 0.5, ray.size - 0.5);
-    const float raw_depth = depth_texture.Load(int3(int2(edge), 0)).x;
-    const float surface_inverse_z = (raw_depth - ray.depth_offset) / ray.depth_scale;
-    const float inverse_z = lerp(ray.inverse_start, ray.inverse_end, current);
-    // How far the ray is in front of the surface, in reciprocal depth. The
-    // ray enters a surface that is no nearer than the ray was a step ago; a
-    // nearer one it passes behind. The sky is no surface. Neither is the bed,
-    // which the edge shows where the depth is past the water's plane: the
-    // depth does not hold the water, and a ray over the water cannot meet it.
-    const float gap = inverse_z - surface_inverse_z;
-    if (!(gap > 0.0) && surface_inverse_z <= previous_inverse_z && raw_depth > 0.0
-        && surface_inverse_z >= ray.inverse_start + dot(surface_slope, edge - ray.start)) {
-      const float2 meeting = ray.start + (current - (previous_gap > 0.0 ? gap / (gap - previous_gap) : 0.0) * step_length) * delta;
-      hit = clamp(meeting, 0.5, ray.size - 0.5);
-      stretched = true;
-      return 1.0 - smoothstep(0.0, reach, length(meeting - hit));
-    }
-    previous_inverse_z = inverse_z;
-    previous_gap = gap;
-  }
-  return 0.0;
+  if (!MarchToSurface(ray, surface_slope, result.last, min(min(crossing.x, crossing.y), 1.0), WATER_STRETCH_STEPS, seen, in_sight, entry)) return 0.0;
+  const float2 meeting = lerp(ray.start, ray.end, entry);
+  hit = clamp(meeting, 0.5, ray.size - 0.5);
+  blocked = false;
+  stretched = true;
+  return 1.0 - smoothstep(0.0, reach, length(meeting - hit));
 }
 #endif
 
@@ -799,7 +879,42 @@ void main(
     if (albedo.w * edge > 0.0) {
       hit_weight = TraceMirror(view_position.xyz, mul(float4(mirror, 0.0), g_psScene.m_view).xyz, int2(position.xy), surface_slope, hit, blocked, stretched);
     }
-    if (hit_weight > 0.0) {
+    // Where the screen has no answer, or only a stand-in, the panorama may
+    // hold what the ray meets, from when the screen showed it.
+    bool remembered = false;
+    bool open = false;
+    if (albedo.w * edge > 0.0 && (stretched || hit_weight < 1.0 || CUSTOM_MGSV_WATER_DEBUG_VIEW >= 1.5)) {
+      const float3 origin = world_position - g_psScene.m_eyepos.xyz;
+      int2 met;
+      float travel;
+      const int found = MarchPanorama(panorama, origin, mirror, PANORAMA_FIRST, PANORAMA_STEPS, met, travel);
+      remembered = found == PANORAMA_SURFACE;
+      // Only the sky environment map can stand for the open sky.
+      open = found == PANORAMA_OPEN && cube_sky_mean.a > 0.0;
+      if (remembered || open) {
+        hit_weight = remembered ? 1.0 : 0.0;
+        blocked = false;
+        stretched = false;
+      }
+      if (remembered) {
+        uint size, height;
+        panorama.GetDimensions(size, height);
+        const float3 meeting = origin + travel * mirror;
+        const float met_distance = panorama.Load(int3(met, 0)).a;
+        // The lobe's footprint as the camera sees it, in texels, of which a
+        // radian holds size / 3.54; at least most of a texel, so that the taps
+        // smooth the texels' steps. Taps on another surface do not count.
+        const float footprint = clamp(lobe * travel / length(meeting) * float(size) / 3.54, 0.75, 8.0);
+        float4 sum = 0.0;
+        [unroll]
+        for (int tap = 0; tap < 4; ++tap) {
+          const float4 held = panorama.Load(int3(clamp(int2(SkyEnvironmentUv(meeting) * float(size) + footprint * FOOTPRINT_TAPS[tap]), 0, int(size) - 1), 0));
+          if (abs(held.a - met_distance) <= 0.2 * met_distance + 0.5) sum += float4(held.rgb, 1.0);
+        }
+        hit_light = (sum.a > 0.0 ? sum.rgb / sum.a : panorama.Load(int3(met, 0)).rgb) * PanoramaLight();
+      }
+    }
+    if (hit_weight > 0.0 && !remembered) {
       // The lobe's footprint: its spread over the ray's length on screen, read
       // as whole pixels, since a filtered read would mix in the background
       // across a silhouette. Past the screen's edge the footprint widens as the
@@ -812,10 +927,11 @@ void main(
         hit_light += 0.25 * renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(tap_pixel, 0)).xyz));
       }
     }
-    // The misses stand in where no ray met the scene, unless it ended behind a
-    // surface.
-    const float3 fallback = blocked ? 0.0 : miss * (1.0 - hit_weight);
-    float3 reflection = specular + reflectance * fallback;
+    // The misses stand in where no ray met the scene, also for a ray that
+    // ended behind a surface: what it met there is unknown, and no light at
+    // all would leave a dark patch. Where the panorama shows the ray ends in
+    // the sky, the sky environment map alone.
+    float3 reflection = specular + reflectance * (open ? open_sky : miss) * (1.0 - hit_weight);
     float3 hit_reflection = reflectance * hit_weight * max(hit_light - fog.rgb, 0.0);
     reflection += reflection * oil * oil_intensity;
     hit_reflection += hit_reflection * oil * oil_intensity;
@@ -828,13 +944,16 @@ void main(
     // water and its reflection where it covers them.
     color.xyz = lerp(color.xyz, VolumeFog(float4(foam_color * (sun_light * (sun_entering * shadow) + ambient), 1.0), fog).xyz, foam);
     if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 0.5) {
-      // Reflections: the scene where rays met it, tinted green where the
-      // screen's edge stands in past the edge, red where they ended behind a
-      // surface, blue where they missed and the sky stands in, dark blue where
-      // the cube does.
-      const float3 met = stretched ? 0.5 * hit_light + float3(0.0, 0.5, 0.0) : hit_light;
+      // Reflections: the scene where rays met it, tinted yellow where the
+      // panorama holds it, green where a stand-in is taken, red where they
+      // ended behind a surface, blue where they missed and the sky stands in,
+      // dark blue where the cube does. Panorama: what the panorama alone
+      // holds for every ray, red where it holds no answer, blue for the sky.
+      const float3 tint = float3(remembered ? 0.5 : 0.0, (remembered || stretched) ? 0.5 : 0.0, 0.0);
+      const float3 met = (remembered || stretched) ? 0.5 * hit_light + tint : hit_light;
       const float3 unmet = blocked ? float3(1, 0, 0) : float3(0, 0, (cube_sky_mean.a > 0.0) ? 0.25 + 0.75 * sky : 0.25);
       color = float4(hit_weight * met + (1.0 - hit_weight) * unmet, 1.0);
+      if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 1.5) color.rgb = remembered ? hit_light : float3(open ? 0.0 : 1.0, 0.0, open ? 1.0 : 0.0);
       edge = 1.0;
       edge_second = 1.0;
     }
