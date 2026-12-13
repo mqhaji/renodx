@@ -47,13 +47,15 @@ RWTexture2D<float> view_depth_output : register(u3);
 // 128 did before the pyramid held farthest depths.
 static const uint MAX_TRACE_STEPS = 96u;
 
-// Trace the projected segment through the depth pyramid's cells, moving up a
-// level after a cell the ray cannot hit in and down when a cell may hold a
-// hit. A cell cannot hold a hit when the ray stays in front of its nearest
-// surface or stays behind the back of its farthest one. Without the second
-// test a ray behind foreground geometry would cross it one pixel at a time.
-// Reciprocal view depth is linear along the screen-space segment; view depth
-// itself is not.
+float2 DepthTraceCell(int2 cell, int level) {
+  const float nearest = depth_pyramid.Load(int3(cell, level));
+  float farthest = nearest;
+  if (level > 0) farthest = farthest_pyramid.Load(int3(cell, level));
+  return float2(nearest, farthest);
+}
+
+#include "../../rendering/depth_trace.hlsli"
+
 bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 hit_uv, out float distance) {
   hit_uv = 0.0;
   distance = 0.0;
@@ -63,86 +65,43 @@ bool TraceReflection(float3 origin, float3 direction, int2 receiver, out float2 
   const float3 endpoint = origin + direction * ray_length;
   if (!(ray_length > 0.0) || !(endpoint.z > 0.0)) return false;
   const float2 size = float2(reflection_size);
-  const float2 start = ((origin.xy / (origin.z * projection_parameters.xy) + camera_center_offset)
-                            * float2(0.5, -0.5)
-                        + 0.5)
-                       * size;
-  const float2 end = ((endpoint.xy / (endpoint.z * projection_parameters.xy) + camera_center_offset)
-                          * float2(0.5, -0.5)
-                      + 0.5)
-                     * size;
-  const float2 delta = end - start;
-  if (!all(isfinite(delta)) || dot(delta, delta) < 1e-8) return false;
-  const bool2 moving = abs(delta) >= 1e-8;
-  const float2 inverse_delta = select(moving, rcp(delta), 0.0);
-  float last = 1.0;
-  [unroll]
-  for (uint axis = 0u; axis < 2u; ++axis) {
-    if (moving[axis]) last = min(last, max(-start[axis] * inverse_delta[axis], (size[axis] - start[axis]) * inverse_delta[axis]));
-  }
-  const float epsilon = 1e-3 / max(length(delta), 1.0);
-  const float inverse_start = rcp(origin.z);
-  const float inverse_end = rcp(endpoint.z);
+  DepthTraceRay ray;
+  ray.start = ((origin.xy / (origin.z * projection_parameters.xy) + camera_center_offset)
+                   * float2(0.5, -0.5)
+               + 0.5)
+              * size;
+  ray.end = ((endpoint.xy / (endpoint.z * projection_parameters.xy) + camera_center_offset)
+                 * float2(0.5, -0.5)
+             + 0.5)
+            * size;
+  ray.inverse_start = rcp(origin.z);
+  ray.inverse_end = rcp(endpoint.z);
+  ray.size = size;
+  ray.grid = int2(reflection_size);
+  ray.maximum_level = int(maximum_mip);
+  ray.maximum_steps = MAX_TRACE_STEPS;
+  ray.depth_scale = projection_parameters.z;
+  ray.depth_offset = projection_parameters.w;
   // A single depth layer has no back surface. A surface is taken to be a slab
   // REFLECTION_SURFACE_THICKNESS deep plus one pixel's footprint at its depth, rather than
   // accepting any crossed depth. The slab's back is nearer for a nearer
   // surface, so a ray behind the back of a cell's farthest surface is behind
   // every surface in the cell.
-  const float footprint = 1.0 + abs(projection_parameters.y) * (2.0 / size.y);
-  float current = epsilon;
-  int level = 0;
-  [loop]
-  for (uint step = 0u; step < MAX_TRACE_STEPS && current < last; ++step) {
-    const float2 position = start + current * delta;
-    if (any(position < 0.0) || any(position >= size)) return false;
-    const int2 pixel = int2(position);
-    const int2 mip_size = max(int2(reflection_size) >> level, 1);
-    const int2 cell = min(pixel >> level, mip_size - 1);
-    const float2 lower = float2(cell << level);
-    const float2 upper = float2(cell.x + 1 == mip_size.x ? reflection_size.x : (cell.x + 1) << level,
-                                cell.y + 1 == mip_size.y ? reflection_size.y : (cell.y + 1) << level);
-    const float2 boundary = float2(delta.x > 0.0 ? upper.x : lower.x, delta.y > 0.0 ? upper.y : lower.y);
-    const float2 crossing = select(moving, (boundary - start) * inverse_delta, 1e30);
-    const float next = min(last, max(min(crossing.x, crossing.y), current + epsilon));
-    // Nearest and farthest raw depth of the cell; the same at level 0.
-    const float raw_depth = depth_pyramid.Load(int3(cell, level));
-    float farthest_depth = raw_depth;
-    if (level > 0) farthest_depth = farthest_pyramid.Load(int3(cell, level));
-    const float surface_inverse_z = (raw_depth - projection_parameters.w) / projection_parameters.z;
-    const float inverse_z0 = lerp(inverse_start, inverse_end, current);
-    const float inverse_z1 = lerp(inverse_start, inverse_end, next);
-    // Background, or a depth that is not a number, has no surface to hit.
-    const bool in_front = !(raw_depth > 0.0) || min(inverse_z0, inverse_z1) > surface_inverse_z;
-    const bool behind = farthest_depth > 0.0 && max(inverse_z0, inverse_z1) * (GetReflectionDepth(farthest_depth) * footprint + REFLECTION_SURFACE_THICKNESS) < 1.0;
-    if (in_front || behind) {
-      current = next + epsilon;
-      level = min(level + 1, int(maximum_mip));
-      continue;
-    }
-    if (level > 0) {
-      --level;
-      continue;
-    }
-    // Neither in front of this pixel's surface nor behind its slab: a hit,
-    // unless the pixel is the receiver's own neighborhood.
-    if (max(abs(pixel.x - receiver.x), abs(pixel.y - receiver.y)) > 1) {
-      const float t = saturate((surface_inverse_z - inverse_start) / (inverse_end - inverse_start));
-      // Kept inside the pixel that was tested: the segment ends on its border,
-      // and the caller reads the hit's normal and color at this position.
-      const float2 hit = clamp(abs(inverse_end - inverse_start) > 1e-10 ? start + clamp(t, current, next) * delta : position,
-                               float2(pixel) + 0.001, float2(pixel) + 0.999);
-      hit_uv = hit / size;
-      distance = length(GetReflectionPosition(hit_uv * size, raw_depth) - origin);
-      return true;
-    }
-    current = next + epsilon;
+  ray.thickness = REFLECTION_SURFACE_THICKNESS;
+  ray.footprint = 1.0 + abs(projection_parameters.y) * (2.0 / size.y);
+  ray.receiver = receiver;
+  DepthTraceResult result;
+  if (TraceDepth(ray, result)) {
+    hit_uv = result.position / size;
+    distance = length(GetReflectionPosition(hit_uv * size, result.raw_depth) - origin);
+    return true;
   }
   // A ray that remains in view all the way to the far plane can see the drawn
   // sky. Do not turn an off-screen exit or an exhausted step budget into sky.
-  if (current >= 1.0 && last >= 1.0 && direction.z > 0.0
-      && all(end >= 0.0) && all(end < size)
-      && depth_pyramid.Load(int3(int2(end), 0)) <= 0.0) {
-    hit_uv = clamp(end / size, 0.5 / size, 1.0 - 0.5 / size);
+  if (result.current >= 1.0 && result.last >= 1.0 && direction.z > 0.0
+      && all(ray.end >= 0.0) && all(ray.end < size)
+      && depth_pyramid.Load(int3(int2(ray.end), 0)) <= 0.0) {
+    hit_uv = clamp(ray.end / size, 0.5 / size, 1.0 - 0.5 / size);
     distance = 0.0;  // Sky has an angular footprint, not a surface distance.
     return true;
   }
