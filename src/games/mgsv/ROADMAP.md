@@ -40,7 +40,7 @@ Our lighting runs on the G-buffer: GI before skin scattering, reflections at the
 | Sky | Baked sky, cloud layers, ray-marched clouds, cloud dome, stars, moon | no | Baked time-of-day tables and the engine's cloud model |
 | Emissive forward models | Lamps, signs, screens (`fox3dfw_constant_*`) | writes | Unlit: a texture times a material color and the exposure |
 | Lit forward models | Lambert and glass materials, rain on cabin glass | writes | The ambient pair, the sun with one shadow cascade, three point lights; glass adds the area's authored cube map |
-| Ocean | Fourier ocean (Mother Base, ACC), 24-hour ocean | Fourier writes; 24-hour no | Constant colors in the shader scaled by the sun color; the sun's shadow in the high-detail rings; no reflection of the scene; the 24-hour ocean also refracts the engine's scene copy |
+| Ocean | Fourier ocean (Mother Base, ACC) | writes | Constant colors in the shader scaled by the sun color; the sun's shadow in the high-detail rings; no reflection of the scene |
 | Rivers, ponds, marsh | River and marsh meshes | no | Rivers: the ambient pair and the sun; a cube map authored per river, faded by the sun's shadow; a refracted copy of the scene. Marsh: the sun without shadow, two point lights and a cube map set per marsh; no refraction |
 | Particles, unlit | Fire, glows, tracers, beams, rain streaks | no | Unlit; glows divide by the exposure to hold their brightness on screen |
 | Particles, lit | Smoke, dust, debris | some | The up color of the ambient pair, the sun without a facing term, zero to three point lights |
