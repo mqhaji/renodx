@@ -3,12 +3,14 @@
 // Port of the game's cloud shader (tpp3dfw_generativeClouds), which replaces
 // it in the main view while Sky is Enhanced (atmosphere/clouds).
 //
-// The clouds are the game's: its march, its light and its far fog. The game
-// blends them over the sky in sRGB-encoded values, which thins bright cloud
-// edges and thickens dark ones; here they are blended in linear light
-// (cloud_blend.hlsli). The game's dither is left out, as in the sky ports
-// under temporal reconstruction: it is a fixed pattern on the screen, and the
-// float target has no steps for it to hide.
+// The clouds are the game's: its march, its far fog, and its light before
+// the sky's change. The game blends them over the sky in sRGB-encoded values,
+// which thins bright cloud edges and thickens dark ones; here they are blended
+// in linear light (cloud_blend.hlsli), and their light follows the sky's
+// change from the game's sky to the physical one (SkyChange), so they stay as
+// bright against the sky as the game has them. The game's dither is left out,
+// as in the sky ports under temporal reconstruction: it is a fixed pattern on
+// the screen, and the float target has no steps for it to hide.
 
 #include "../../atmosphere/clouds/cloud_blend.hlsli"
 #include "../../atmosphere/clouds/cloud_march.hlsli"
@@ -80,5 +82,6 @@ void main(
   const float2 clip = float2(2.0, -2.0) * ((v3.xy - 0.5) / g_psSystem.m_renderInfo.xy) + float2(-1.0, 1.0);
   float4 fog = g_tex_fog.Sample(g_samplerLinear_Clamp_s, float2(0.0146484375, 0.123046875) * clip + float2(0.984375, 0.875));
   fog.rgb *= g_psScene.m_fogParam[1].y;
-  o0 = CloudBlendOutput(v3, CloudColor(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz, g_psScene.m_exposure.z, ray, marched.x, fog), cover);
+  const float3 sky_change = SkyChange(cloud_sky_change, g_samplerLinear_Clamp_s, ray);
+  o0 = CloudBlendOutput(v3, CloudColor(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz, g_psScene.m_exposure.z, ray, marched.x, fog, sky_change), cover);
 }

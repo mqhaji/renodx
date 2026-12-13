@@ -203,7 +203,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x9EC71292,
               .code = __0x9EC71292,
               .on_inject = [](auto*) { return false; },
-              .on_draw = &mgsv::sky::OnSkyDraw,
+              .on_draw = [](auto* cmd_list) { return mgsv::sky::OnSkyDraw(cmd_list, true); },
               .on_drawn = &mgsv::sky::OnSkyDrawn,
           },
       },
@@ -213,13 +213,26 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x1BCEA8E0,
               .code = __0x1BCEA8E0,
               .on_inject = [](auto*) { return false; },
-              .on_draw = &mgsv::sky::OnSkyDraw,
+              .on_draw = [](auto* cmd_list) { return mgsv::sky::OnSkyDraw(cmd_list, false); },
               .on_drawn = &mgsv::sky::OnSkyDrawn,
           },
       },
+      // Sky_Draw_TppNoSky draws only fog: its list empties the sky change map
+      // and fills the sky environment map without clouds.
+      {
+          0x75B74D23,
+          {
+              .crc32 = 0x75B74D23,
+              .code = __0x75B74D23,
+              .on_draw = [](auto* cmd_list) {
+                mgsv::sky::OnFogSkyDraw(cmd_list);
+                mgsv::atmosphere::clouds::OnFogSkyDraw(cmd_list);
+                return true; },
+          },
+      },
       // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: with Sky on
-      // Enhanced the main view's draws blend the clouds in linear light, and
-      // the second's list fills their shadow map.
+      // Enhanced the main view's draws blend the clouds in linear light under
+      // the sky's change, and the second's list fills their shadow map.
       {
           0x5333C257,
           {

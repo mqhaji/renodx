@@ -29,6 +29,7 @@
 #include "../../../../utils/mutex.hpp"
 #include "../../../../utils/settings.hpp"
 #include "../../assets/noise/fast_noise_gr8.h"
+#include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../materials/capture.hpp"
 #include "../../reconstruction/camera_state.hpp"
@@ -529,6 +530,8 @@ struct CameraHistoryConstants {
   std::array<float, 12> previous_to_current_view = {};
 };
 inline Microsoft::WRL::ComPtr<ID3D11Buffer> history_constants;
+// The application pass's b5: engine::sky_state::WithheldLight.
+inline Microsoft::WRL::ComPtr<ID3D11Buffer> withheld_light_constants;
 // The camera, jitter and size the last application ran with; the camera is
 // invalid until an application had one.
 inline reconstruction::camera_state::CameraFrame recorded_camera;
@@ -631,6 +634,7 @@ inline void Destroy(reshade::api::device* device) {
   DestroyLightTarget(device, &diagnostic);
   DestroyLightTarget(device, &light_change);
   history_constants.Reset();
+  withheld_light_constants.Reset();
   change_recorded = false;
   recorded_camera = {};
   recorded_size = {};
@@ -1247,7 +1251,8 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
   // missing capture skips diffuse AO but not GI. The sky's light shapes AO by
   // direction (b4); without a record AO stays a single share. The physical
   // sky's light (t8), when the sky drew it, replaces the game's, and the pass
-  // measures the ground's color for it (t9, u3).
+  // measures the ground's color for it (t9, u3). Where no sky is drawn, the
+  // light a closed sky keeps off surfaces (b5) joins the game's sky light.
   Microsoft::WRL::ComPtr<ID3D11Buffer> sky_record;
   {
     auto& record = lighting::ambient_diffuse::sky_record;
@@ -1257,6 +1262,16 @@ inline void Apply(const lighting::LightFrame& frame, reshade::api::command_list*
     }
   }
   context->CSSetConstantBuffers(4u, 1u, sky_record.GetAddressOf());
+  if (il::withheld_light_constants == nullptr) {
+    const D3D11_BUFFER_DESC description = {.ByteWidth = 4u * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    reinterpret_cast<ID3D11Device*>(device->get_native())->CreateBuffer(&description, nullptr, &il::withheld_light_constants);  // NOLINT(performance-no-int-to-ptr)
+  }
+  if (il::withheld_light_constants != nullptr) {
+    const auto withheld_light = engine::sky_state::WithheldLight(engine::sky_state::Get());
+    const std::array<float, 4> padded_light = {withheld_light[0], withheld_light[1], withheld_light[2]};
+    context->UpdateSubresource(il::withheld_light_constants.Get(), 0u, nullptr, padded_light.data(), 0u, 0u);
+  }
+  context->CSSetConstantBuffers(5u, 1u, il::withheld_light_constants.GetAddressOf());
   const auto physical_sky = sky::ReadSkyLight();
   Microsoft::WRL::ComPtr<ID3D11Resource> diffuse_resource;
   reinterpret_cast<ID3D11UnorderedAccessView*>(frame.light.handle)->GetResource(&diffuse_resource);  // NOLINT(performance-no-int-to-ptr)

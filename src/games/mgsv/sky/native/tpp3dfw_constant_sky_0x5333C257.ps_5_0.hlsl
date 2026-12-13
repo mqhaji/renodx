@@ -3,9 +3,9 @@
 // Port of the game's painted cloud layers (tpp3dfw_constant_sky), which
 // replaces them in the main view while Sky is Enhanced (atmosphere/clouds):
 // four texture layers on a dome that follows the camera, drawn just before
-// the generative clouds. As in the port of those, the only change is the
-// output: blended in linear light (cloud_blend.hlsli), without the game's
-// dither.
+// the generative clouds. As in the port of those, the color follows the
+// sky's change (SkyChange) and the output is blended in linear light
+// (cloud_blend.hlsli), without the game's dither.
 
 #include "../../atmosphere/clouds/cloud_blend.hlsli"
 
@@ -378,6 +378,9 @@ void main(
   r0.z = r0.w * r0.z;
   r0.z = -r0.z;
   r0.z = 1 + r0.z;
+  // Mod edit: the clouds' light, before their far fog, follows the sky's
+  // change along the view.
+  r2.xyz *= SkyChange(cloud_sky_change, g_samplerLinear_Clamp_s, v2.xyz - 0.001 * g_psScene.m_eyepos.xyz);
   r3.xyz = r2.xyz * r0.zzz;
   r2.xyz = r3.xyz + r1.xyz;
   r2.w = r2.w;

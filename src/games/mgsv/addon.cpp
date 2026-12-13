@@ -510,6 +510,7 @@ void OnPresent(
           mgsv::sky::enhanced.exchange(physical_sky, std::memory_order_acq_rel) && !physical_sky) {
         mgsv::sky::Destroy(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));  // NOLINT(performance-no-int-to-ptr)
       }
+      mgsv::engine::sky_state::ambient_follows_sky.store(lighting_enabled, std::memory_order_release);
       mgsv::engine::motion_vectors::wanted.store(lighting_enabled || mgsv::reconstruction::state::IsEnabled(), std::memory_order_release);
       shadow_noise_frame = mgsv::lighting::noise_frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
       selected_present = true;

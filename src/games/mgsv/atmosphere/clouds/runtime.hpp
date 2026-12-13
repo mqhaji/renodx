@@ -5,6 +5,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -12,6 +13,8 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
+#include <tuple>
 #include <utility>
 
 #include <embed/shaders.h>
@@ -30,13 +33,18 @@
 //
 // With Sky set to Enhanced, the main view's draw runs a port of that shader
 // that blends in linear light, with a copy of the scene target made just
-// before the draw. The painted cloud layers drawn before it
+// before the draw, and scales the clouds' light by the sky change map
+// (sky/runtime.hpp). The painted cloud layers drawn before it
 // (tpp3dfw_constant_sky) get the same. Other views keep the game's shaders.
 //
 // The clouds also shade the world. A compute pass in the draw's command list
 // runs the same march along the sun draw's light into a map
 // (cloud_shadow.cs_5_0.hlsl), with copies of both draws' constants. The sun
 // shaders and the fog's visibility pass read it (cloud_shadow.hlsli).
+//
+// The same list fills the sky environment map (sky/runtime.hpp). Fog and
+// sandstorm weather draw no clouds; the list of the fog-only sky draw fills
+// the map then, without clouds.
 namespace mgsv::atmosphere::clouds {
 
 // Present stores here whether Sky is Enhanced.
@@ -49,8 +57,10 @@ inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 3> DRAW_R
 // The cloud draw's pixel shader input slots with its two noise textures and
 // the fog volume.
 inline constexpr std::array<UINT, 3> DRAW_INPUT_SLOTS = {0u, 2u, 12u};
-// The pixel shader input slot the port reads the scene copy at.
+// The pixel shader input slot the port reads the scene copy at; the next
+// holds the sky change map (cloud_blend.hlsli).
 inline constexpr UINT SCENE_COPY_SLOT = 20u;
+using PortViews = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2>;
 
 // The pixel-stage constants kept from a sun draw: the scene's first three
 // matrices, and the direction toward the light with the light's color.
@@ -71,7 +81,8 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy_input;
   // Copies of the cloud draw's constants, made in the draw's command list
   // ahead of the shadow pass and the sky environment map, and the draw's
-  // inputs.
+  // inputs. The fog-only sky draw keeps its scene in the first and its fog
+  // volume in the last.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, DRAW_RANGES.size()> draw_constants;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DRAW_INPUT_SLOTS.size()> draw_inputs;
   // Copies of the sun draw's constants, made in that draw's command list,
@@ -87,9 +98,10 @@ struct State {
 };
 inline State state;
 
-// The view the cloud draw in progress on this thread had at SCENE_COPY_SLOT.
-// The draw and its callbacks run in sequence on the thread that records it.
-inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> displaced_input;
+// The views the cloud draw in progress on this thread had at SCENE_COPY_SLOT
+// and the slot after it. The draw and its callbacks run in sequence on the
+// thread that records it.
+inline thread_local std::optional<PortViews> displaced_inputs;
 // Likewise for a sun draw: the view it had at SHADOW_SLOT, and whether the
 // shadow map took its place.
 inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> displaced_shadow_input;
@@ -116,8 +128,8 @@ inline void Destroy(bool keep_shadow_map = false) {
 
 // Draw callbacks of the game's two cloud shaders, the painted layers and the
 // generative clouds. In the main view with Sky on Enhanced, the draw gets a
-// copy of the scene target and the port that blends with it. Otherwise the
-// game's shader stays.
+// copy of the scene target, the sky change map and the port that reads them.
+// Otherwise the game's shader stays.
 inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
   if (!enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
@@ -179,8 +191,21 @@ inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
     scene_copy_input = state.scene_copy_input;
   }
   context->CopySubresourceRegion(scene_copy.Get(), 0u, 0u, 0u, 0u, target_texture.Get(), 0u, nullptr);
-  context->PSGetShaderResources(SCENE_COPY_SLOT, 1u, displaced_input.emplace().GetAddressOf());
-  context->PSSetShaderResources(SCENE_COPY_SLOT, 1u, scene_copy_input.GetAddressOf());
+  std::array<ID3D11ShaderResourceView*, std::tuple_size_v<PortViews>> previous = {};
+  context->PSGetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(previous.size()), previous.data());
+  auto& saved = displaced_inputs.emplace();
+  for (size_t index = 0u; index < previous.size(); ++index) {
+    saved[index].Attach(previous[index]);
+  }
+  // The sky draw's list fills the map ahead of the clouds; null until that
+  // draw has made it.
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_change;
+  {
+    const std::unique_lock lock(sky::environment.mutex);
+    sky_change = sky::environment.change_input;
+  }
+  const std::array bound = {scene_copy_input.Get(), sky_change.Get()};
+  context->PSSetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(bound.size()), bound.data());
 }
 
 // The generative clouds' draw also gets the shadow pass in its list, ahead of
@@ -312,14 +337,55 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
   BindSceneCopy(cmd_list);
 }
 
+// Draw callback of Sky_Draw_TppNoSky, after the sky's (sky/runtime.hpp): the
+// main view's list fills the sky environment map on each execution, without
+// clouds, so its readers keep it through fog and sandstorm weather.
+inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
+  if (!sky::enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return;
+  // The fill is cut into the draw's list, which needs the submission bridge
+  // whatever else is on.
+  rendering::submission::install_requested.store(true, std::memory_order_release);
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  {
+    const std::unique_lock lock(state.mutex);
+    // Setting Sky to Vanilla since the check above has released the state.
+    if (!enhanced.load(std::memory_order_acquire)
+        || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, std::span(DRAW_RANGES).first(1u),
+                                                      std::span(state.draw_constants).first(1u))) {
+      return;
+    }
+    context->PSGetShaderResources(DRAW_INPUT_SLOTS[2], 1u, state.draw_inputs[2].ReleaseAndGetAddressOf());
+  }
+  const auto fill = [](reshade::api::command_list* immediate, const rendering::submission::Execution& /*execution*/) {
+    const std::unique_lock lock(state.mutex);
+    // The map's far fog and ground take their light from a sun draw's constants.
+    if (!enhanced.load(std::memory_order_acquire) || state.draw_constants[0] == nullptr || state.sun_constants[0] == nullptr) return;
+    const auto saved = rendering::d3d11_compute_state::Capture(immediate);
+    sky::FillEnvironment(reinterpret_cast<ID3D11DeviceContext*>(immediate->get_native()),  // NOLINT(performance-no-int-to-ptr)
+                         std::array<ID3D11Buffer*, 5>{state.draw_constants[0].Get(), nullptr, nullptr, state.sun_constants[0].Get(), state.sun_constants[1].Get()},
+                         std::array<ID3D11ShaderResourceView*, 4>{nullptr, nullptr, state.draw_inputs[2].Get(), nullptr}, state.linear_wrap.Get());
+    rendering::d3d11_compute_state::Restore(immediate, saved);
+  };
+  // Until the next Present installs the bridge, the map waits.
+  if (rendering::submission::Device() != nullptr && !rendering::submission::Schedule(cmd_list, {.run = fill})) {
+    static std::atomic_flag reported = {};
+    if (!reported.test_and_set()) {
+      reshade::log::message(reshade::log::level::warning, "MgsvClouds: could not insert the sky environment map's fill into a command list; that list does not refresh the map.");
+    }
+  }
+}
+
 inline bool IsPortBound(reshade::api::command_list* /*cmd_list*/) {
-  return displaced_input.has_value();
+  return displaced_inputs.has_value();
 }
 
 inline void OnCloudDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced_input.has_value()) return;
-  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetShaderResources(SCENE_COPY_SLOT, 1u, displaced_input->GetAddressOf());  // NOLINT(performance-no-int-to-ptr)
-  displaced_input.reset();
+  if (!displaced_inputs.has_value()) return;
+  std::array<ID3D11ShaderResourceView*, std::tuple_size_v<PortViews>> previous = {};
+  std::ranges::transform(*displaced_inputs, previous.begin(), [](const auto& view) { return view.Get(); });
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  context->PSSetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(previous.size()), previous.data());
+  displaced_inputs.reset();
 }
 
 // The shadow map while the cloud draw keeps it filled, otherwise null.

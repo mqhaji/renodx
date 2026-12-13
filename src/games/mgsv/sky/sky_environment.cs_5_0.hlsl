@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT
 
 // The sky environment map: the sky (atmosphere.hlsli) and the generative
-// clouds (cloud_march.hlsli) over the whole sphere, without the sun and moon
-// discs, under the game's far fog, in the scene's exposed linear light. It is
-// filled in the cloud draw's command list (sky/runtime.hpp), from that draw's
-// constants and the sky draw's material. Octahedral, y up
-// (SkyEnvironmentDirection).
+// clouds (cloud_march.hlsli, their light under the sky's change like the drawn
+// ones') over the whole sphere, without the sun and moon discs, under the
+// game's far fog, in the scene's exposed linear light. It is filled in the
+// cloud draw's command list (sky/runtime.hpp), from that draw's constants and
+// the sky draw's material; in fog and sandstorm weather, which draw no
+// clouds, in the fog-only sky draw's list, from that draw's scene and
+// material. Octahedral, y up (SkyEnvironmentDirection).
 //
 // The far fog is the fog's medium along each direction under the clouds'
 // shadow (FarFog), so the map does not change as the camera turns; the fog
-// volume's far slice covers the view only. The game's painted cloud layers are not in the map. Under the
-// horizon the map holds the ground of the level texels.
+// volume's far slice covers the view only. The game's painted cloud layers are
+// not in the map. Under the horizon the map holds the ground of the level
+// texels.
 //
 // The engine exposes the fog apart from the scene: an authored offset holds
 // the fog's exposure near one level per time of day while the view adapts
@@ -25,13 +28,13 @@
 // game's sky light over the map's, both as irradiance over pi on an upward
 // surface, so the reflections can compare the game's environment light with
 // the map (lighting/reflections/sssr_trace.cs_6_8.hlsl); alpha is 1 once the
-// game's sky light is known. Texels 1 to 12: the map's light in the game's
-// sky light form, which the ambient light follows
+// game's sky light is known. Texels 1 to 12: the map's light in the game's sky
+// light form, which the ambient light follows
 // (lighting/indirect/compose/gtvbgi_add.cs_5_0.hlsl): the sky above the
 // horizon, and below it level ground of the scene's color lit by the sky and
 // by the game's sun or moon light under the clouds' shadow at the camera, the
-// light its surfaces get. Texel 13: that
-// ground's unexposed light, which the next fill draws under the horizon.
+// light its surfaces get. Texel 13: that ground's unexposed light, which the
+// next fill draws under the horizon.
 
 #include "../atmosphere/clouds/cloud_march.hlsli"
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
@@ -39,7 +42,8 @@
 #include "../atmosphere/fog/fog_read.hlsli"
 #include "./atmosphere.hlsli"
 
-// From the cloud draw. The start of cPSScene, down to its fog parameters.
+// From the cloud draw, or the fog-only sky draw. The start of cPSScene, down
+// to its fog parameters.
 cbuffer CloudDrawScene : register(b0) {
   float4x4 m_projectionView;
   float4x4 scene_matrices[4];
@@ -50,7 +54,8 @@ cbuffer CloudDrawScene : register(b0) {
   float4 m_fogParam[2];
 }
 
-// cPSMaterial.
+// cPSMaterial; unbound, so zero and without clouds, in the fog-only sky
+// draw's fill, like the object constants.
 cbuffer CloudDrawMaterial : register(b1) {
   float4 cloud_materials[8];
 }
@@ -126,6 +131,8 @@ Texture2D<float4> sky_values : register(t5);
 Texture2D<float4> ground_color : register(t6);
 // The clouds' shadow map (atmosphere/clouds/cloud_shadow.cs_5_0.hlsl).
 Texture2D<float> cloud_shadow_map : register(t7);
+// The sky change map (sky_change.cs_5_0.hlsl), or null.
+Texture2D<float4> sky_change : register(t8);
 SamplerState linear_wrap : register(s0);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> environment : register(u0);
@@ -199,7 +206,7 @@ float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_l
   // Lifted and tinted as the sky draw, so reflections and the ambient light
   // take the sky's color.
   const float3 lifted = SkyLiftedView(direction, sky_materials, m_eyepos.y);
-  float3 color = min(SkyRadiance(sky_view, sky_mie_view, linear_clamp, sky_values.Load(int3(0, 0, 0)), sky_values.Load(int3(1, 0, 0)).z, sky_values.Load(int3(2, 0, 0)).w, sky_materials[7].x, lifted) * m_exposure.z, 65504.0);
+  float3 color = min(SkyRadiance(sky_view, sky_mie_view, sky_values, linear_clamp, sky_materials[7].x, lifted) * m_exposure.z, 65504.0);
   float4 fog;
   [branch]
   if (any(fog_materials[2].xyz + fog_materials[3].xyz > 0.0)) {
@@ -224,7 +231,7 @@ float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_l
     // mesh, at 11.25 degree steps from 11.25 degrees (1 at 56.25).
     const float dome_alpha = saturate((asin(saturate(to_dome.y / dome.y)) - 0.19634954) / 0.78539816);
     const float2 marched = CloudMarch(low_energy_noise, potential_noise, linear_wrap, cloud_materials, m_eyepos.xyz + to_dome, direction, dome_alpha);
-    const float3 clouds = CloudColor(cloud_materials, object_rows[10].xyz, m_exposure.z, direction, marched.x, fog);
+    const float3 clouds = CloudColor(cloud_materials, object_rows[10].xyz, m_exposure.z, direction, marched.x, fog, SkyChange(sky_change, linear_clamp, direction));
     color = lerp(color, clouds, dome_alpha * (1.0 - marched.y));
   }
   return color;

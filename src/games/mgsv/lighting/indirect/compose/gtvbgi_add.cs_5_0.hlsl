@@ -15,7 +15,8 @@
 // blocked directions; direct light is kept, and GI is added once. With the
 // physical sky's light, the ambient follows it: its sky share takes that
 // light, and its probe share the change of the sky's light from where the
-// probes' light comes.
+// probes' light comes. Where no sky map is filled, the sun's or moon's light
+// a closed sky keeps off surfaces joins the game's sky light.
 // Fog, tone curves, and display encoding happen in later game passes.
 // It also records, for the next frame's source pass (gtvbgi_source), how much
 // it changed each pixel's light, with the pixel's view depth; 0 depth where
@@ -54,6 +55,11 @@ cbuffer SkyLight : register(b4) {
   float4 sky_view_to_world[3];
   // m_exposure of the sky's draw; z exposes the light.
   float4 sky_exposure;
+}
+// The sun's or moon's light a closed sky keeps off surfaces
+// (engine/sky_state.hpp), on level ground, in lux.
+cbuffer WithheldLight : register(b5) {
+  float3 withheld_light;
 }
 // Texels 1 to 12: the physical sky's light in the same form
 // (sky/sky_environment.cs_5_0.hlsl); unbound unless the sky drew it.
@@ -196,18 +202,34 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   const float3 view_open_moment = (2.0 / 3.0) * saturate(ao) * normal - blocked_lean / max(visibility_weight, 1.0e-4);
   const float3x3 view_to_sky = float3x3(-sky_view_to_world[0].xyz, -sky_view_to_world[2].xyz, sky_view_to_world[1].xyz);
   const float3 sky_normal = mul(view_to_sky, normal);
-  float4 physical_rows[12];
+  // The sky light the ambient is relit with: the physical sky's where it is
+  // drawn.
+  float4 relight_sky[12];
   [unroll] for (uint row = 0u; row < 12u; ++row) {
-    physical_rows[row] = physical_sky_light.Load(int3(row + 1u, 0, 0));
+    relight_sky[row] = physical_sky_light.Load(int3(row + 1u, 0, 0));
   }
-  const bool physical = physical_rows[3].w + physical_rows[7].w + physical_rows[11].w > 0.0;
+  const bool sky_drawn = relight_sky[3].w + relight_sky[7].w + relight_sky[11].w > 0.0;
+  const bool adds_withheld_light = !sky_drawn && any(withheld_light > 0.0) && sky_light[3].w + sky_light[7].w + sky_light[11].w > 0.0;
+  // Without a drawn sky it is the game's sky light plus the withheld light,
+  // evenly from above: radiance L from the upper half lights a surface with
+  // pi L (1 + up) / 2, and level ground with pi L.
+  if (adds_withheld_light) {
+    relight_sky = sky_light;
+    [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
+      const float even_radiance = withheld_light[channel] / 3.14159265;
+      relight_sky[channel * 4u + 2u].w += 0.25 * even_radiance;
+      relight_sky[channel * 4u + 3u].z += 0.25 * even_radiance;
+      relight_sky[channel * 4u + 3u].w += 0.5 * even_radiance;
+    }
+  }
+  const bool relight = sky_drawn || adds_withheld_light;
   if (directional) {
     const float3 open_moment = mul(view_to_sky, view_open_moment);
     const float open_length = length(open_moment);
     const float3 open_mean = open_length > 1.0e-4 ? open_moment / open_length : sky_normal;
     [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
       const uint first = channel * 4u;
-      const float4x4 light = physical ? float4x4(physical_rows[first], physical_rows[first + 1u], physical_rows[first + 2u], physical_rows[first + 3u])
+      const float4x4 light = relight ? float4x4(relight_sky[first], relight_sky[first + 1u], relight_sky[first + 2u], relight_sky[first + 3u])
                                       : float4x4(sky_light[first], sky_light[first + 1u], sky_light[first + 2u], sky_light[first + 3u]);
       const float whole = dot(float4(sky_normal, 1.0), mul(light, float4(sky_normal, 1.0)));
       // Irradiance's linear part is 2/3 of the radiance's.
@@ -290,20 +312,21 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   // so multiplying it by AO again would double-count the same obstruction.
   // Receiving albedo is applied once later by native deferred composition.
   const float3 direct = center_light.rgb - ambient;
-  // The game's ambient is the sky's light (its sphere map: exposure times
-  // v^T M v) and the probe sum, mixed by the sky's weight, times its own
-  // occlusion. Following the physical sky, the sky's share takes the physical
-  // light and the probes' is scaled by the change of the sky's light: on the
-  // surface's facing where the probes' light is even, and toward where it
-  // comes from as far as it is directional (a room's comes in through its
-  // openings). The occlusion is kept.
+  // The game's ambient is the sky's light (its sphere map: exposure times v^T
+  // M v) and the probe sum, mixed by the sky's weight, times its own
+  // occlusion. Relit, the sky's share takes the relight's sky light (the
+  // physical sky's, or the game's plus the withheld light) and the probes' is
+  // scaled by the change of the sky's light: on the surface's facing where the
+  // probes' light is even, and toward where it comes from as far as it is
+  // directional (a room's comes in through its openings). The occlusion is
+  // kept.
   float3 relit = ambient;
-  if (physical && ambient_valid && all(isfinite(sky_normal))) {
+  if (relight && ambient_valid && all(isfinite(sky_normal))) {
     const float4 v = float4(sky_normal, 1.0);
     [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
       const uint first = channel * 4u;
       const float4x4 game = float4x4(sky_light[first], sky_light[first + 1u], sky_light[first + 2u], sky_light[first + 3u]);
-      const float4x4 sky = float4x4(physical_rows[first], physical_rows[first + 1u], physical_rows[first + 2u], physical_rows[first + 3u]);
+      const float4x4 sky = float4x4(relight_sky[first], relight_sky[first + 1u], relight_sky[first + 2u], relight_sky[first + 3u]);
       const float game_facing = dot(v, mul(game, v));
       const float sky_facing = max(dot(v, mul(sky, v)), 0.0);
       const float4 toward = float4(probe_toward.xyz, 1.0);
