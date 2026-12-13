@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <shared_mutex>
 #include <span>
@@ -38,6 +39,7 @@
 #include "rendering/terrain.hpp"
 #include "shared.h"
 #include "sky/runtime.hpp"
+#include "water/water.hpp"
 
 // The game shaders the mod replaces or watches, each with the callbacks that run
 // around its draw. Hand-written entries come first; the generated entries then
@@ -499,6 +501,21 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                               .on_draw = &mgsv::atmosphere::fog::OnParticleDraw,
                               .on_drawn = &mgsv::atmosphere::fog::OnParticleDrawn,
                           });
+  }
+  // Rivers, ponds, puddles and downwash on water.
+  for (size_t shader = 0; shader < mgsv::water::RIVER_SHADERS.size(); ++shader) {
+    for (size_t hash_index = 0; hash_index < 2; ++hash_index) {
+      const uint32_t hash = mgsv::water::RIVER_SHADERS[shader].hashes[hash_index];
+      shaders.emplace(hash, renodx::mods::shader::CustomShader{
+                                .crc32 = hash,
+                                .code = mgsv::water::RIVER_SHADERS[shader].code,
+                                .on_replace = &mgsv::water::UsesRiverPort,
+                                .on_draw = [shader, hash_index](auto* cmd_list) {
+                                  mgsv::water::OnRiverDraw(cmd_list, shader, hash_index);
+                                  return true; },
+                                .on_drawn = &mgsv::water::OnRiverDrawn,
+                            });
+    }
   }
   // The terrain depth and shadow draws (NewTerrain_Depth, NewTerrain_Shadow
   // and the _ln variant of each) show the fog volume and the terrain's sun

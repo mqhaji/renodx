@@ -45,6 +45,10 @@ Screen reflections replace the saved native environment term in linear light whi
 
 **Fog** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount. Restart the game after changing it. See the [fog guide](atmosphere/fog/README.md).
 
+## Water
+
+**Water** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. The surface reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it, and with Sky on Enhanced it reflects the sky beyond the screen too. Sunlight on water follows the clouds and weather, and fog over water is as smooth as over land. It needs the RenoDX tone mapper. The ocean and the marsh are unchanged.
+
 ## Bloom
 
 **Bloom Type** selects Vanilla or Enhanced, with Enhanced as the default. Both reuse the game's passes. Enhanced blends the scene with filtered linear light; native lens flares remain additive. **Bloom** controls strength. See the [bloom guide](postprocess/bloom/README.md).
@@ -53,7 +57,7 @@ Screen reflections replace the saved native environment term in linear light whi
 
 Precision upgrades work independently of HDR output and reconstruction. The engine itself creates scene color, its `TEMPORARY_OUTPUT` copy, both velocity targets, the color-grading LUTs, and the bloom images as RGBA16F: RenoDX changes their format where the engine creates them, by name, on the verified executable. Depth of field and motion blur keep the scene in temporaries that SSAO, DoF parameters, and rain's material layer use as 8-bit, so those stay 8-bit: the two plugins instead receive separate RGBA16F images, which the engine creates and resizes beside its temporaries and hands over when each plugin looks its temporaries up. RenoDX keeps no copies of game textures and redirects no bindings. Float storage can still contain encoded color.
 
-Preset Off selects Vanilla for Shadows and Global Illumination but leaves reconstruction selected. Reset All restores defaults. Vanilla/0 tonemapping is not full Preset Off; other selected effects and grading controls can remain active.
+Preset Off selects Vanilla for Shadows, Global Illumination, Fog, Sky and Water but leaves reconstruction selected. Reset All restores defaults. Vanilla/0 tonemapping is not full Preset Off; other selected effects and grading controls can remain active.
 
 **UI Visibility**, under Output, selects Hide or Show for native menus, text, and HUD. This is a session control: it is not saved and starts at Show each launch. The RenoDX overlay remains available, and the game still handles menu input while hidden. Reset All and Preset Off select Show again.
 

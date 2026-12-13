@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: MIT
+#ifndef MGSV_WATER_WATER_HPP_
+#define MGSV_WATER_WATER_HPP_
+
+#include <d3d11.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <embed/shaders.h>
+#include <include/reshade.hpp>
+
+#include "../../../utils/settings.hpp"
+#include "../atmosphere/clouds/runtime.hpp"
+#include "../engine/sky_state.hpp"
+#include "../engine/views.hpp"
+#include "../rendering/d3d11_state.hpp"
+#include "../rendering/live_shaders.hpp"
+#include "../shared.h"
+#include "../sky/runtime.hpp"
+
+// The game draws rivers, ponds, puddles and a helicopter's downwash on water
+// with one shader family (water/river.hlsli). The ports match the game's
+// shaders and replace them in the presented main view only.
+namespace mgsv::water {
+
+struct RiverShader {
+  const char* name;
+  // The port's hash, then its twin's.
+  std::array<uint32_t, 2> hashes;
+  std::span<const uint8_t> code;
+  // Traces mirror rays on Enhanced (river.hlsli).
+  bool traces = false;
+};
+
+// The variants that read normal maps with x in alpha and y in green; the six
+// that read plain normal maps never draw on PC.
+inline constexpr auto RIVER_SHADERS = std::to_array<RiverShader>({
+    {.name = "Prim_TppRiverModelShHnmRpl", .hashes = {0x66C42673u, 0xA9707908u}, .code = __0x66C42673, .traces = true},
+    {.name = "Prim_TppPrimRiverModelShHnm", .hashes = {0xB2A25A29u, 0x58320B3Du}, .code = __0xB2A25A29, .traces = true},
+    {.name = "Prim_TppPrimRiverTlHnmRpl", .hashes = {0x923A5659u, 0x29608C84u}, .code = __0x923A5659, .traces = true},
+    {.name = "Prim_TppPrimRiverTlHnm", .hashes = {0x8BE28A89u, 0xE5F7F3CEu}, .code = __0x8BE28A89, .traces = true},
+    {.name = "Prim_TppPrimRiverOlHnm", .hashes = {0x4B890532u, 0x4EB7421Fu}, .code = __0x4B890532},
+    {.name = "Prim_TppPrimRiverDownwHnm", .hashes = {0x8BA31473u, 0x3172782Du}, .code = __0x8BA31473},
+});
+
+inline bool UsesRiverPort(reshade::api::command_list* /*cmd_list*/) {
+  return engine::views::IsPresentedMainView(engine::views::GetScope().owner);
+}
+
+// CUSTOM_MGSV_ENHANCED_WATER on the host, set at each Present.
+inline std::atomic<bool> enhanced = false;
+
+// The pixel shader input slots of the river draws (river.hlsli): the game's
+// cube and scene depth, and from DEPTH_PYRAMID_SLOT on the inputs the mod adds
+// on Enhanced, in AddedInput's order.
+inline constexpr UINT CUBE_SLOT = 2u;
+inline constexpr UINT SCENE_DEPTH_SLOT = 13u;
+inline constexpr UINT DEPTH_PYRAMID_SLOT = 16u;
+enum AddedInput : uint8_t {
+  DEPTH_PYRAMID,
+  SKY_ENVIRONMENT,
+  SKY_LEVEL,
+  CLOUD_SHADOW,
+  CUBE_SKY,
+  ADDED_INPUTS,
+};
+// Levels above the scene depth; a cell of the last is 128 pixels wide.
+inline constexpr UINT DEPTH_PYRAMID_LEVELS = 7u;
+// Texels along a side of a cube's sky (river_cube_sky.cs_5_0.hlsl); its seven
+// levels end at one texel (CUBE_SKY_LAST_LEVEL in river.hlsli).
+inline constexpr UINT CUBE_SKY_TEXELS = 64u;
+// A cube's sky is kept with the cube's texture, so it lives as long.
+inline constexpr GUID CUBE_SKY_GUID = {.Data1 = 0x7c2e9b14, .Data2 = 0x5a3d, .Data3 = 0x4e61, .Data4 = {0x8f, 0x07, 0xb2, 0x4c, 0x91, 0xd6, 0x3a, 0x58}};
+
+using AddedInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, ADDED_INPUTS>;
+using DepthPyramidInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DEPTH_PYRAMID_LEVELS>;
+using DepthPyramidOutputs = std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, DEPTH_PYRAMID_LEVELS>;
+
+struct State {
+  std::shared_mutex mutex;
+  // Water's depth pyramid: per cell, the nearest and the farthest raw depth.
+  // Its mip 0 is half the scene depth's size. Empty when it could not be
+  // created at that size.
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
+  DepthPyramidInputs level_inputs;
+  DepthPyramidOutputs level_outputs;
+  UINT depth_width = 0u;
+  UINT depth_height = 0u;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
+  uint32_t shader_revision = 0u;
+  // Cubes the river draws found without their sky, for the next Present.
+  std::vector<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> unmarked_cubes;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> cube_sky_shader;
+  uint32_t cube_sky_shader_revision = 0u;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp;
+  bool cube_sky_failed = false;
+};
+inline State state;
+
+// The pyramid a command list built, and for which view build. Each list builds
+// its own, so a list the game executes again rebuilds it from that frame's depth.
+struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
+  uint64_t scene = 0u;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
+};
+
+// The views the river draw in progress on this thread had from
+// DEPTH_PYRAMID_SLOT on.
+inline thread_local std::optional<AddedInputs> displaced_inputs;
+
+// Recorded lists and each context's ListState hold the pyramid until recorded
+// again.
+inline void Destroy() {
+  const std::unique_lock lock(state.mutex);
+  state.pyramid_input.Reset();
+  state.level_inputs = {};
+  state.level_outputs = {};
+  state.depth_width = 0u;
+  state.depth_height = 0u;
+  state.shader.Reset();
+  state.unmarked_cubes.clear();
+  state.cube_sky_shader.Reset();
+  state.point_clamp.Reset();
+  state.cube_sky_failed = false;
+}
+
+inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    cmd_list->create_private_data<ListState>();
+  }
+}
+
+// A deferred context starts its next list.
+inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
+  if (auto* list_state = cmd_list->get_private_data<ListState>(); list_state != nullptr) {
+    *list_state = {};
+  }
+}
+
+inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) {
+  if (cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    cmd_list->destroy_private_data<ListState>();
+  }
+}
+
+// Water on Enhanced needs the RenoDX tone mapper (CUSTOM_MGSV_ENHANCED_WATER):
+// under the Vanilla tone mapper the scene copy holds the game's tone curve.
+inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection) {
+  if (std::ranges::any_of(*registry, [](const auto* setting) { return setting->key == "WaterMode"; })) return;
+  const auto is_enabled = [shader_injection] { return shader_injection->tone_map_type != 0.f; };
+  registry->insert(
+      std::ranges::find_if(*registry, [](const auto* setting) { return setting->section == "Options"; }),
+      {
+          new renodx::utils::settings::Setting{
+              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+              .label = "Water needs the RenoDX tone mapper. Set Tone Mapper to RenoDX to use these settings.",
+              .section = "Water",
+              .tint = 0xFF0000,
+              .is_visible = [shader_injection] { return shader_injection->tone_map_type == 0.f; },
+          },
+          new renodx::utils::settings::Setting{
+              .key = "WaterMode",
+              .binding = &shader_injection->water_mode,
+              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+              .default_value = 1.f,
+              .label = "Water",
+              .section = "Water",
+              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. Sunlight on water follows the clouds and weather. Fog over water is as smooth as over land.",
+              .labels = {"Vanilla", "Enhanced"},
+              .is_enabled = is_enabled,
+          },
+          new renodx::utils::settings::Setting{
+              .key = "WaterDebugView",
+              .binding = &shader_injection->water_debug_view,
+              .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+              .default_value = 0.f,
+              .label = "Water Debug View",
+              .section = "Water (Advanced)",
+              .tooltip = "Reflections shows what rivers, ponds and puddles reflect: the scene where a ray met it, tinted green where a ray left the screen and the screen's edge stands in, red where a ray ended behind something it did not meet, blue where a ray missed and the sky stands in, and dark blue where the game's reflection stands in.",
+              .labels = {"Off", "Reflections"},
+              .is_enabled = is_enabled,
+              .is_visible = [shader_injection] { return shader_injection->water_mode >= 0.5f; },
+          },
+      });
+}
+
+// Logs each hash's first draw: most variants have not been seen drawing, and
+// which hash of a pair the game runs is not known in advance. On Enhanced in
+// the presented main view, binds the inputs the mod adds. A cube the draws
+// read without its sky waits for MarkCubeSkies. A list's first tracing draw
+// for a view build records the pyramid's build from the scene depth the draw
+// reads; without a pyramid the trace steps from pixel to pixel.
+inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, size_t hash_index) {
+  static std::array<std::array<std::atomic_flag, 2>, RIVER_SHADERS.size()> drawn = {};
+  if (!drawn[shader][hash_index].test_and_set(std::memory_order_relaxed)) {
+    reshade::log::message(reshade::log::level::info, std::format("MgsvWater: {} (0x{:08X}) drew for the first time.", RIVER_SHADERS[shader].name, RIVER_SHADERS[shader].hashes[hash_index]).c_str());
+  }
+  if (!enhanced.load(std::memory_order_acquire) || !UsesRiverPort(cmd_list)) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  const bool traces = RIVER_SHADERS[shader].traces;
+  AddedInputs inputs = {};
+  inputs[CLOUD_SHADOW] = atmosphere::clouds::GetShadowMap();
+  // The sky environment map once filled, while the sky draws show the
+  // physical sky.
+  if (engine::sky_state::physical_sky_drawn.load(std::memory_order_acquire)) {
+    const std::unique_lock lock(sky::environment.mutex);
+    if (sky::environment.fills != 0u) {
+      inputs[SKY_ENVIRONMENT] = sky::environment.input;
+      inputs[SKY_LEVEL] = sky::environment.level_input;
+    }
+  }
+  // The cube's sky goes with the map.
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cube;
+  if (traces && inputs[SKY_ENVIRONMENT] != nullptr) {
+    context->PSGetShaderResources(CUBE_SLOT, 1u, &cube);
+  }
+  if (cube != nullptr) {
+    Microsoft::WRL::ComPtr<ID3D11Resource> cube_resource;
+    cube->GetResource(&cube_resource);
+    Microsoft::WRL::ComPtr<IUnknown> cube_sky;
+    UINT bytes = sizeof(IUnknown*);
+    if (SUCCEEDED(cube_resource->GetPrivateData(CUBE_SKY_GUID, &bytes, cube_sky.ReleaseAndGetAddressOf()))) {
+      cube_sky.As(&inputs[CUBE_SKY]);
+    } else {
+      const std::unique_lock lock(state.mutex);
+      // Setting Water to Vanilla since the check above has released the state.
+      if (enhanced.load(std::memory_order_acquire) && !state.cube_sky_failed && std::ranges::find(state.unmarked_cubes, cube) == state.unmarked_cubes.end()) {
+        state.unmarked_cubes.push_back(cube);
+      }
+    }
+  }
+  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
+  context->PSGetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, previous.data());
+  auto& saved = displaced_inputs.emplace();
+  for (size_t index = 0u; index < previous.size(); ++index) {
+    saved[index].Attach(previous[index]);
+  }
+  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> bound = {};
+  std::ranges::transform(inputs, bound.begin(), [](const auto& view) { return view.Get(); });
+  context->PSSetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, bound.data());
+
+  if (!traces) return;
+  auto* list_state = cmd_list->get_private_data<ListState>();
+  if (list_state == nullptr) return;
+  if (const uint64_t scene = engine::views::GetScope().owner.scene; list_state->scene != scene) {
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
+    context->PSGetShaderResources(SCENE_DEPTH_SLOT, 1u, &scene_depth);
+    if (scene_depth == nullptr) return;
+    list_state->scene = scene;
+    list_state->pyramid_input.Reset();
+    Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
+    scene_depth->GetResource(&depth_resource);
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_texture;
+    if (FAILED(depth_resource.As(&depth_texture))) return;
+    D3D11_TEXTURE2D_DESC depth_description = {};
+    depth_texture->GetDesc(&depth_description);
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
+    DepthPyramidInputs level_inputs;
+    DepthPyramidOutputs level_outputs;
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> pyramid_shader;
+    {
+      Microsoft::WRL::ComPtr<ID3D11Device> device;
+      context->GetDevice(&device);
+      const std::unique_lock lock(state.mutex);
+      // Setting Water to Vanilla since the check above has released the state.
+      if (!enhanced.load(std::memory_order_acquire)) return;
+      if (state.depth_width != depth_description.Width || state.depth_height != depth_description.Height) {
+        // Kept on failure too, so the next attempt waits for another size.
+        state.depth_width = depth_description.Width;
+        state.depth_height = depth_description.Height;
+        state.pyramid_input.Reset();
+        state.level_inputs = {};
+        state.level_outputs = {};
+        const D3D11_TEXTURE2D_DESC pyramid_description = {
+            .Width = std::max(depth_description.Width >> 1u, 1u),
+            .Height = std::max(depth_description.Height >> 1u, 1u),
+            .MipLevels = std::clamp(static_cast<UINT>(std::bit_width(std::max(depth_description.Width >> 1u, depth_description.Height >> 1u))), 1u, DEPTH_PYRAMID_LEVELS),
+            .ArraySize = 1u,
+            .Format = DXGI_FORMAT_R32G32_FLOAT,
+            .SampleDesc = {.Count = 1u},
+            .Usage = D3D11_USAGE_DEFAULT,
+            .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+        };
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> pyramid;
+        bool failed = FAILED(device->CreateTexture2D(&pyramid_description, nullptr, &pyramid))
+                      || FAILED(device->CreateShaderResourceView(pyramid.Get(), nullptr, &state.pyramid_input));
+        for (UINT level = 0u; level < pyramid_description.MipLevels && !failed; ++level) {
+          const D3D11_SHADER_RESOURCE_VIEW_DESC level_input = {.Format = pyramid_description.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = level, .MipLevels = 1u}};
+          const D3D11_UNORDERED_ACCESS_VIEW_DESC level_output = {.Format = pyramid_description.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = level}};
+          failed = FAILED(device->CreateShaderResourceView(pyramid.Get(), &level_input, &state.level_inputs[level]))
+                   || FAILED(device->CreateUnorderedAccessView(pyramid.Get(), &level_output, &state.level_outputs[level]));
+        }
+        if (failed) {
+          state.pyramid_input.Reset();
+          state.level_inputs = {};
+          state.level_outputs = {};
+          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the depth pyramid; water traces from pixel to pixel.");
+        }
+      }
+      if (const uint32_t revision = rendering::live_shaders::Revision(); state.shader == nullptr || state.shader_revision != revision) {
+        const auto code = rendering::live_shaders::Bytes("river_depth_mips", __river_depth_mips);
+        Microsoft::WRL::ComPtr<ID3D11ComputeShader> created;
+        // A replacement that fails keeps the shader it would have replaced.
+        if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &created))) {
+          state.shader = std::move(created);
+        } else {
+          static std::atomic_flag reported = {};
+          if (!reported.test_and_set()) {
+            reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the depth pyramid shader.");
+          }
+        }
+        state.shader_revision = revision;
+      }
+      pyramid_input = state.pyramid_input;
+      level_inputs = state.level_inputs;
+      level_outputs = state.level_outputs;
+      pyramid_shader = state.shader;
+    }
+    if (pyramid_input == nullptr || pyramid_shader == nullptr) return;
+    const auto compute_state = rendering::d3d11_compute_state::Capture(cmd_list);
+    ID3D11UnorderedAccessView* const no_output = nullptr;
+    context->CSSetShader(pyramid_shader.Get(), nullptr, 0u);
+    for (UINT level = 0u; level < level_outputs.size() && level_outputs[level] != nullptr; ++level) {
+      // The first level reads the scene depth, the others the level below.
+      const std::array<ID3D11ShaderResourceView*, 2> level_sources = {(level == 0u ? scene_depth.Get() : nullptr), (level == 0u ? nullptr : level_inputs[level - 1u].Get())};
+      context->CSSetShaderResources(0u, static_cast<UINT>(level_sources.size()), level_sources.data());
+      context->CSSetUnorderedAccessViews(0u, 1u, level_outputs[level].GetAddressOf(), nullptr);
+      const UINT width = std::max(depth_description.Width >> (level + 1u), 1u);
+      const UINT height = std::max(depth_description.Height >> (level + 1u), 1u);
+      context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+      context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
+    }
+    rendering::d3d11_compute_state::Restore(cmd_list, compute_state);
+    list_state->pyramid_input = std::move(pyramid_input);
+  }
+  context->PSSetShaderResources(DEPTH_PYRAMID_SLOT, 1u, list_state->pyramid_input.GetAddressOf());
+}
+
+inline void OnRiverDrawn(reshade::api::command_list* cmd_list) {
+  if (!displaced_inputs.has_value()) return;
+  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
+  std::ranges::transform(*displaced_inputs, previous.begin(), [](const auto& view) { return view.Get(); });
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, previous.data());  // NOLINT(performance-no-int-to-ptr)
+  displaced_inputs.reset();
+}
+
+// Marks where each cube the river draws found unmarked shows sky
+// (river_cube_sky.cs_5_0.hlsl), once per cube, in the immediate context at
+// Present: a list the game executes again would mark it again.
+inline void MarkCubeSkies(reshade::api::command_list* cmd_list) {
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  std::vector<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> cubes;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp;
+  {
+    const std::unique_lock lock(state.mutex);
+    if (state.unmarked_cubes.empty()) return;
+    cubes.swap(state.unmarked_cubes);
+    context->GetDevice(&device);
+    if (const uint32_t revision = rendering::live_shaders::Revision(); state.cube_sky_shader == nullptr || state.cube_sky_shader_revision != revision) {
+      const auto code = rendering::live_shaders::Bytes("river_cube_sky", __river_cube_sky);
+      Microsoft::WRL::ComPtr<ID3D11ComputeShader> created;
+      // A replacement that fails keeps the shader it would have replaced.
+      if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &created))) {
+        state.cube_sky_shader = std::move(created);
+      } else {
+        static std::atomic_flag reported = {};
+        if (!reported.test_and_set()) {
+          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the cube sky shader.");
+        }
+      }
+      state.cube_sky_shader_revision = revision;
+    }
+    // The draws queue the cubes again.
+    if (state.cube_sky_shader == nullptr) return;
+    if (state.point_clamp == nullptr) {
+      const D3D11_SAMPLER_DESC sampler = {
+          .Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
+          .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+          .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+          .ComparisonFunc = D3D11_COMPARISON_NEVER,
+          .MaxLOD = D3D11_FLOAT32_MAX,
+      };
+      if (FAILED(device->CreateSamplerState(&sampler, &state.point_clamp))) {
+        state.cube_sky_failed = true;
+        reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the cube sky sampler; rivers keep the game's cube where rays miss.");
+        return;
+      }
+    }
+    shader = state.cube_sky_shader;
+    point_clamp = state.point_clamp;
+  }
+  const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
+  context->CSSetShader(shader.Get(), nullptr, 0u);
+  context->CSSetSamplers(0u, 1u, point_clamp.GetAddressOf());
+  for (const auto& cube : cubes) {
+    Microsoft::WRL::ComPtr<ID3D11Resource> cube_resource;
+    cube->GetResource(&cube_resource);
+    // A draw recorded before the cube's mark queued it again.
+    Microsoft::WRL::ComPtr<IUnknown> marked;
+    UINT bytes = sizeof(IUnknown*);
+    if (SUCCEEDED(cube_resource->GetPrivateData(CUBE_SKY_GUID, &bytes, marked.GetAddressOf()))) continue;
+    const D3D11_TEXTURE2D_DESC description = {
+        .Width = CUBE_SKY_TEXELS,
+        .Height = CUBE_SKY_TEXELS,
+        .MipLevels = 0u,
+        .ArraySize = 6u,
+        .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+        .SampleDesc = {.Count = 1u},
+        .Usage = D3D11_USAGE_DEFAULT,
+        .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
+        .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE | D3D11_RESOURCE_MISC_GENERATE_MIPS,
+    };
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC first_level = {.Format = description.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.MipSlice = 0u, .FirstArraySlice = 0u, .ArraySize = 6u}};
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> sky;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_input;
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> sky_output;
+    if (FAILED(device->CreateTexture2D(&description, nullptr, &sky))
+        || FAILED(device->CreateShaderResourceView(sky.Get(), nullptr, &sky_input))
+        || FAILED(device->CreateUnorderedAccessView(sky.Get(), &first_level, &sky_output))) {
+      const std::unique_lock lock(state.mutex);
+      state.cube_sky_failed = true;
+      reshade::log::message(reshade::log::level::error, "MgsvWater: could not create a cube's sky; rivers keep the game's cube where rays miss.");
+      break;
+    }
+    context->CSSetShaderResources(0u, 1u, cube.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0u, 1u, sky_output.GetAddressOf(), nullptr);
+    context->Dispatch(CUBE_SKY_TEXELS / 8u, CUBE_SKY_TEXELS / 8u, 6u);
+    ID3D11UnorderedAccessView* const no_output = nullptr;
+    context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
+    context->GenerateMips(sky_input.Get());
+    cube_resource->SetPrivateDataInterface(CUBE_SKY_GUID, sky_input.Get());
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> cube_texture;
+    D3D11_TEXTURE2D_DESC cube_texture_description = {};
+    if (SUCCEEDED(cube_resource.As(&cube_texture))) {
+      cube_texture->GetDesc(&cube_texture_description);
+    }
+    reshade::log::message(reshade::log::level::info, std::format("MgsvWater: marked where a {0}x{0} river cube shows sky.", cube_texture_description.Width).c_str());
+  }
+  rendering::d3d11_compute_state::Restore(cmd_list, saved);
+}
+
+}  // namespace mgsv::water
+
+#endif  // MGSV_WATER_WATER_HPP_

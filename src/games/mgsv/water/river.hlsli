@@ -1,0 +1,833 @@
+// SPDX-License-Identifier: MIT
+#ifndef SRC_GAMES_MGSV_WATER_RIVER_HLSLI_
+#define SRC_GAMES_MGSV_WATER_RIVER_HLSLI_
+
+// The game's river shader family: rivers, ponds and puddles (the model), the
+// two-layer river, its overlay and a helicopter's downwash on water. One source
+// with switches, as the game builds the variants that read normal maps with x in
+// alpha and y in green (Hnm). The math is the game's, step for step; each
+// function is one node of the game's shader. A wrapper sets RIVER_KIND, and
+// RIVER_RIPPLE for the variants that bend the normal by the ripple image.
+//
+// The scene copy (t3) holds what the game encoded for display; the cubic decode
+// below is the game's, written for 8-bit values.
+//
+// Water on Enhanced decodes the scene copy exactly, reads the fog volume as the
+// other ports do, and takes the sun's or moon's light and the ambient light as
+// surfaces get them. The rivers also refract the scene by Snell's law, fade the
+// bed with depth as water does, and reflect the scene with Fresnel's equations
+// for water: they trace mirror rays through the frame's depth pyramid. A ray
+// that leaves the screen takes the screen's edge for a short way past it, and
+// a ray that meets nothing takes the sky environment map where the game's cube
+// shows sky and the cube relit elsewhere. The overlay and the downwash keep
+// the game's body and reflection.
+
+#include "../atmosphere/clouds/cloud_shadow.hlsli"
+#include "../atmosphere/fog/fog_read.hlsli"
+#include "../shared.h"
+#include "../sky/atmosphere.hlsli"
+
+#define RIVER_MODEL     0
+#define RIVER_TWO_LAYER 1
+#define RIVER_OVERLAY   2
+#define RIVER_DOWNWASH  3
+
+#ifndef RIVER_RIPPLE
+#define RIVER_RIPPLE 0
+#endif
+
+// clang-format off
+cbuffer cPSSystem : register(b0) {
+  struct
+  {
+    float4 m_param;
+    float4 m_renderInfo;
+    float4 m_renderBuffer;
+    float4 m_dominantLightDir;
+  } g_psSystem: packoffset(c0);
+}
+
+cbuffer cPSScene : register(b2) {
+  struct
+  {
+    float4x4 m_projectionView;
+    float4x4 m_projection;
+    float4x4 m_view;
+    float4x4 m_shadowProjection;
+    float4x4 m_shadowProjection2;
+    float4 m_eyepos;
+    float4 m_projectionParam;
+    float4 m_viewportSize;
+    float4 m_exposure;
+    float4 m_fogParam[3];
+    float4 m_fogColor;
+    float4 m_cameraCenterOffset;
+    float4 m_shadowMapResolutions;
+  } g_psScene: packoffset(c0);
+}
+
+cbuffer cPSLight : register(b3) {
+  struct
+  {
+    float4 m_lightParams[11];
+  } g_psLight: packoffset(c0);
+}
+
+cbuffer cPSMaterial : register(b4) {
+  struct
+  {
+    float4 m_materials[8];
+  } g_psMaterial: packoffset(c0);
+}
+
+cbuffer cPSObject : register(b5) {
+  struct
+  {
+    float4x4 m_viewWorld;
+    float4x4 m_world;
+    float4 m_useWeightCount;
+    float4 m_localParam[4];
+  } g_psObject: packoffset(c0);
+}
+// clang-format on
+
+SamplerState g_samplerPoint_Clamp : register(s9);
+SamplerState g_samplerLinear_Wrap : register(s10);
+SamplerState g_samplerLinear_Clamp : register(s11);
+SamplerComparisonState g_samplerComparisonLess_Linear_Clmap : register(s15);
+
+// The overlay takes its second layer's color from t0.
+Texture2D<float4> base_texture : register(t0);
+Texture2D<float4> normal_texture : register(t1);
+TextureCube<float4> cube_texture : register(t2);
+Texture2D<float4> scene_copy : register(t3);
+#if RIVER_KIND == RIVER_MODEL
+Texture2D<float4> ripple_texture : register(t4);
+#else
+Texture2D<float4> second_base_texture : register(t4);
+Texture2D<float4> mask_texture : register(t5);
+// The ripple image; the downwash's color.
+Texture2D<float4> ripple_texture : register(t6);
+#endif
+Texture2D<float4> fog_volume : register(t12);
+Texture2D<float4> depth_texture : register(t13);
+Texture2D<float4> shadow_atlas : register(t14);
+// On Enhanced (water.hpp), unbound without them: the sky environment map and
+// its level texels (sky/sky_environment.cs_5_0.hlsl), and the clouds' shadow.
+Texture2D<float4> sky_environment : register(t17);
+Texture2D<float4> sky_level : register(t18);
+Texture2D<float> cloud_shadow_map : register(t19);
+
+// The game's cubic fit of the sRGB decode (GammaDecodeIshiyama).
+float3 DecodeIshiyama(float3 srgb) {
+  return 0.0159964 * srgb + 0.668276 * srgb * srgb + 0.317465 * srgb * srgb * srgb;
+}
+
+float3 DecodeHnmNormal(float4 color) {
+  float3 normal;
+  normal.xyz = color.agb * 2.0 - 1.0;
+  const float tmp = saturate(1.0 - normal.x * normal.x - normal.y * normal.y) + 0.0001;
+  normal.z = tmp * rsqrt(tmp);
+  return normal;
+}
+
+// An iridescent tint from the normal, for oil on the water. The game's
+// fractional part is x - floor(x).
+float3 OilColor(float3 normal) {
+  const float3 phase = abs(float3(normal.x * 31.0f + normal.z * 7.0f, normal.x * 22.0f + normal.z * 19.0f, normal.x * 10.0f + normal.z * 24.0f));
+  return phase - floor(phase);
+}
+
+// NCalcLocalNormal: two scrolling taps of the normal map, the second at 0.97 of
+// its scale.
+float3 CalcLocalNormal(float2 uv, float4 offset_uv, float scale0, float scale1) {
+  const float3 normal0 = DecodeHnmNormal(normal_texture.Sample(g_samplerLinear_Wrap, uv * scale0 + offset_uv.xy));
+  const float3 normal1 = DecodeHnmNormal(normal_texture.Sample(g_samplerLinear_Wrap, uv * scale1 * 0.97f + offset_uv.zw));
+  return normalize(normal0 + normal1);
+}
+
+#if RIVER_RIPPLE
+// NAddRippleNormal: the slope of the screen-space ripple image, turned to the
+// camera's heading and added to the normal's xz.
+float3 AddRippleNormal(float3 normal, float2 pixel) {
+  const float2 one_dot_shift = g_psMaterial.m_materials[2].zw;
+  const float ripple_power = g_psMaterial.m_materials[2].y;
+  const float2 screen_uv = pixel / g_psSystem.m_renderInfo.xy;
+  const float center = ripple_texture.Sample(g_samplerLinear_Wrap, screen_uv).x;
+  const float right = ripple_texture.Sample(g_samplerLinear_Wrap, screen_uv + float2(one_dot_shift.x, 0.0f)).x;
+  const float bottom = ripple_texture.Sample(g_samplerLinear_Wrap, screen_uv + float2(0.0f, one_dot_shift.y)).x;
+  float3 ripple_local;
+  ripple_local.x = center - right;
+  ripple_local.z = center - bottom;
+  ripple_local.y = 2.0 - max(abs(ripple_local.x), abs(ripple_local.z));
+  ripple_local = normalize(ripple_local);
+
+  float3 camera_x = g_psScene.m_view[0].xyz;
+  const float3 camera_y = float3(0, 1, 0);
+  const float3 camera_z = normalize(cross(camera_y, camera_x));
+  camera_x = cross(camera_z, camera_y);
+  const float2 ripple_xz = float2(dot(camera_x, ripple_local), dot(camera_z, ripple_local));
+
+  normal.xz += ripple_power * ripple_xz;
+  return normalize(normal);
+}
+#endif
+
+// NGetShadow and NDistanceShadowCorrection: one comparison tap of the sun's
+// cascade atlas, faded out with distance and by the material's shadow rate.
+float SunShadow(float4 shadow_position, float view_z, float shadow_rate) {
+  // CalcCascadeShadowUV: the first cascade that holds the point.
+  const float4x4 cascades = g_psScene.m_shadowProjection2;
+  const float shadow_depth = cascades[3][0];
+  const float uv_area = pow(1.0f - ((1.0 / g_psScene.m_shadowMapResolutions.x) * 4), 2);
+  float4 cascade_uv[4];
+  cascade_uv[0] = float4(shadow_position.xyz, 0);
+  cascade_uv[1] = float4(shadow_position.xyz * cascades[0].w + cascades[0].xyz, 1);
+  cascade_uv[2] = float4(shadow_position.xyz * cascades[1].w + cascades[1].xyz, 2);
+  cascade_uv[3] = float4(shadow_position.xyz * cascades[2].w + cascades[2].xyz, 3);
+  cascade_uv[0].z = (cascade_uv[0].z + 1.0f) * shadow_depth;
+  cascade_uv[1].z = (cascade_uv[1].z + 1.0f) * shadow_depth;
+  cascade_uv[2].z = (cascade_uv[2].z + 1.0f) * shadow_depth;
+  cascade_uv[3].z = (cascade_uv[3].z + 1.0f) * shadow_depth;
+  const float3 inside0 = float3(step(cascade_uv[0].xy * cascade_uv[0].xy, uv_area), step(0, cascade_uv[0].z));
+  const float3 inside1 = float3(step(cascade_uv[1].xy * cascade_uv[1].xy, uv_area), step(0, cascade_uv[1].z));
+  const float3 inside2 = float3(step(cascade_uv[2].xy * cascade_uv[2].xy, uv_area), step(0, cascade_uv[2].z));
+  float4 mask = float4(inside0.x * inside0.y * inside0.z, inside1.x * inside1.y * inside1.z, inside2.x * inside2.y * inside2.z, 1);
+  float miss = 1.0 - mask.x;
+  mask.y = mask.y * miss;
+  miss = miss * (1.0 - mask.y);
+  mask.z = mask.z * miss;
+  miss = miss * (1.0 - mask.z);
+  mask.w = mask.w * miss;
+  float4 shadow_uv = cascade_uv[0] * mask.x + cascade_uv[1] * mask.y + cascade_uv[2] * mask.z + cascade_uv[3] * mask.w;
+  shadow_uv.z = max(0.000001, shadow_uv.z);
+
+  // The four cascades are the quarters of the atlas.
+  const float cascade = shadow_uv.w;
+  const float2 half_texel = float2(0.5 / g_psScene.m_shadowMapResolutions.x, 0.5 / g_psScene.m_shadowMapResolutions.x);
+  shadow_uv.xy = shadow_uv.xy * 0.5 + 0.5;
+  shadow_uv.y = 1.0 - shadow_uv.y;
+  shadow_uv.xy = shadow_uv.xy * 0.5;
+  shadow_uv.xy = min(shadow_uv.xy, 1.0 - 2.0 * half_texel);
+  float2 quarter;
+  quarter.y = saturate(cascade - 1);
+  quarter.x = cascade / 2.0 - quarter.y;
+  quarter.y = quarter.y * 0.5;
+  shadow_uv.xy += quarter;
+  shadow_uv.xy += half_texel;
+  const float lit = 1.0 - shadow_atlas.SampleCmp(g_samplerComparisonLess_Linear_Clmap, shadow_uv.xy, shadow_uv.z);
+
+  const float inverse_fade_range = g_psLight.m_lightParams[8].x;
+  const float negative_fade_ratio = g_psLight.m_lightParams[8].y;
+  const float fade = (view_z + negative_fade_ratio) * inverse_fade_range;
+  float shadow = lerp(lit * lit, 1.0, saturate(fade));
+  shadow = saturate(shadow - g_psLight.m_lightParams[8].w);
+
+  const float correction = saturate((view_z - 30.0f) / 40.0f + (1.0 - shadow_rate));
+  return shadow * (1.0 - correction) + correction;
+}
+
+// NCalcDistortion: the scene copy behind the surface, mirrored at the screen's
+// edges. The game shifts the position by the normal.
+float3 Refraction(float2 screen_uv) {
+  const float2 uv_scale = float2(g_psSystem.m_renderInfo.x / g_psSystem.m_renderBuffer.x, g_psSystem.m_renderInfo.y / g_psSystem.m_renderBuffer.y);
+  const float repeat_start_u = 0.995 * uv_scale.x;
+  const float repeat_start_v = 0.995 * uv_scale.y;
+  screen_uv.x = (screen_uv.x >= repeat_start_u) ? (repeat_start_u - fmod(screen_uv.x, repeat_start_u)) : screen_uv.x;
+  screen_uv.y = (screen_uv.y >= repeat_start_v) ? (repeat_start_v - fmod(screen_uv.y, repeat_start_v)) : screen_uv.y;
+  screen_uv.x = (screen_uv.x <= 0.0) ? abs(screen_uv.x) : screen_uv.x;
+  screen_uv.y = (screen_uv.y <= 0.0) ? abs(screen_uv.y) : screen_uv.y;
+  const float3 scene = scene_copy.Sample(g_samplerLinear_Wrap, screen_uv).xyz;
+  // The copy is float under the mod, and the cubic reads it too bright above 1.
+  return CUSTOM_MGSV_ENHANCED_WATER ? renodx::color::srgb::Decode(max(0.0, scene)) : DecodeIshiyama(scene);
+}
+
+// NCalcCubeMap: the authored cube along the mirror direction, with Schlick's
+// Fresnel from a base of 0.05.
+float3 CubeReflection(float3 normal, float3 eye_direction, float3 sun_color, float3 weather_color, out float fresnel) {
+  const float n_dot_v = saturate(dot(-eye_direction, normal));
+  fresnel = 0.05 + 0.95 * pow(1.0 - n_dot_v, 5.0);
+  float3 color = DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, reflect(eye_direction, normal)).xyz);
+#if RIVER_KIND == RIVER_MODEL
+  // Above 1.1 the material's cube intensity replaces the exposure and sun tint.
+  const float cube_intensity = g_psMaterial.m_materials[3].z;
+  if (1.1 < cube_intensity) {
+    color *= cube_intensity;
+  } else
+#endif
+  {
+    color *= max(0.45f, saturate(1.0f / (g_psScene.m_exposure.z * 10000.0f)));
+    // The exposed sun color pulled toward its blue channel.
+    sun_color.r += (sun_color.b - sun_color.r) * 0.6;
+    sun_color.g += (sun_color.b - sun_color.g) * 0.8;
+    sun_color = max(sun_color, float3(0.2, 0.2, 0.3));
+    color *= saturate(sun_color);
+    color *= weather_color;
+#if RIVER_KIND == RIVER_MODEL
+    color += color * OilColor(normal) * g_psMaterial.m_materials[3].w;
+#endif
+  }
+  return color;
+}
+
+// NCalcLighting: the sun's diffuse and specular light. The specular term uses
+// the normal with its slope made four times steeper.
+void SunLight(float3 normal, float3 light_direction, float3 light_color, float3 eye_direction, float shadow, out float3 diffuse, out float3 specular) {
+  float n_dot_l = saturate(dot(normal, light_direction));
+  float fresnel = 0.3 + 0.7 * pow(1.0 - n_dot_l, 5.0);
+  diffuse = light_color * n_dot_l * shadow * (1.0 - fresnel);
+
+  normal = normalize(float3(normal.x * 4.0, normal.y, normal.z * 4.0));
+  n_dot_l = saturate(dot(normal, light_direction));
+  fresnel = 0.3 + 0.7 * pow(1.0 - n_dot_l, 5.0);
+  const float3 half_vector = normalize(-eye_direction + light_direction);
+  const float n_dot_h = max(0.0, dot(normal, half_vector));
+  specular = light_color * pow(n_dot_h, 512.0) * shadow * fresnel;
+}
+
+// The fog volume's in-scattering and transmittance at the surface, 128 depth
+// slices laid out as 32 x 4 tiles, one bilinear tap in each of the two nearest
+// slices.
+float4 FogAt(float2 pixel, float view_z) {
+  float2 clip_position = pixel / g_psSystem.m_renderInfo.xy;
+  clip_position = clip_position * float2(2.0, -2.0) + float2(-1.0, 1.0);
+
+  float slice = saturate(g_psScene.m_fogParam[1].x * log2(view_z));
+  slice *= (128.0 - 1.0);
+  const float2 tile_size = float2(1.0 / 32.0, 1.0 / 4.0);
+  // The game's half-texel inset is for its tiles of 16 x 64 cells.
+  const float2 uv = float2(0.5 / 32.0 - 0.5 / (32.0 * 16.0), 0.5 / 4.0 - 0.5 / (4.0 * 64.0)) * clip_position + float2(0.5 / 32.0, 0.5 / 4.0);
+  const float2 slices = floor(float2(slice, clamp(slice + 1, 0, 128.0 - 1.0)));
+  float4 tiles;
+  tiles.xz = frac(slices.xy / 32.0) * 32.0;
+  tiles.yw = floor(slices.xy / 32.0);
+  const float4 tile_uv = uv.xyxy + tile_size.xyxy * tiles.xyzw;
+  const float4 slice_blend = frac(slice);
+  float4 near_slice = fog_volume.Sample(g_samplerLinear_Clamp, tile_uv.xy);
+  float4 far_slice = fog_volume.Sample(g_samplerLinear_Clamp, tile_uv.zw);
+  if (CUSTOM_MGSV_ENHANCED_WATER) {
+    near_slice = FogVolumeSample(fog_volume, g_samplerLinear_Clamp, tile_uv.xy);
+    far_slice = FogVolumeSample(fog_volume, g_samplerLinear_Clamp, tile_uv.zw);
+  }
+  float4 fog = (1.0 - slice_blend) * near_slice + slice_blend * far_slice;
+  fog.xyz *= g_psScene.m_fogParam[1].y;
+  return fog;
+}
+
+// CalculateVolumeFog: the fog over the surface's color.
+float4 VolumeFog(float4 color, float4 fog) {
+  // A negative base color y marks an additive draw, which the fog only fades.
+  const float additive = (g_psObject.m_localParam[3].y < 0.0f) ? (1.0f) : (0.0f);
+  const float fog_alpha = 1.0 - additive * (1.0 - fog.a);
+  color.rgb = lerp(color.rgb * fog.a + fog.xyz, color.rgb, additive);
+  color.a = color.a * fog_alpha;
+  return color;
+}
+
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+// Water's depth pyramid (water.hpp): each cell's nearest raw depth in red and
+// farthest in green, its first mip one level above the scene depth. Without
+// it the trace steps from pixel to pixel.
+Texture2D<float2> depth_pyramid : register(t16);
+
+float2 DepthTraceCell(int2 cell, int level) {
+  if (level == 0) return depth_texture.Load(int3(cell, 0)).xx;
+  return depth_pyramid.Load(int3(cell, level - 1));
+}
+
+#include "../rendering/depth_trace.hlsli"
+
+// The step budget and surface slab of the mod's other reflections
+// (lighting/reflections).
+static const uint WATER_TRACE_STEPS = 96u;
+static const float WATER_SURFACE_THICKNESS = 0.05;
+// How far past the screen's edge, in screen heights, a surface that leaves the
+// screen is taken to go on, and the steps a ray takes over that reach.
+static const float WATER_STRETCH_REACH = 0.5;
+static const uint WATER_STRETCH_STEPS = 16u;
+
+// Where the cube shows sky (river_cube_sky.cs_5_0.hlsl): the share in alpha,
+// the cube's color there times that share. Its last level holds each face's
+// mean. Bound with the sky environment map.
+TextureCube<float4> cube_sky : register(t20);
+static const float CUBE_SKY_LAST_LEVEL = 6.0;
+static const float3 CUBE_FACES[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
+
+static const float WATER_INDEX = 1.333;
+// The most a water column reflects of the light that enters it (Lee et al.
+// 1998, deep water with backscattering up to 1.5 times the absorption).
+static const float WATER_DEEP_ALBEDO = 0.2;
+// A bed of albedo 0.2 under water against the same bed dry: the surface sends
+// light back down (OpenPBR's coat darkening; water's internal reflectance is
+// 0.475).
+static const float WATER_SUBMERGED_BED = 0.58;
+// Per meter, a game unit taken as one, at 680, 550 and 440 nm (Pope and Fry
+// 1997).
+static const float3 PURE_WATER_ABSORPTION = float3(0.465, 0.0565, 0.00635);
+// Depth past which the bed's place and fade no longer change what shows.
+static const float WATER_MAX_DEPTH = 8.0;
+// The river cubes are captures of clear days with a high sun. The game's sun
+// times its height over its ambient light on an upward surface then, and the
+// physical sky's change of that ambient light (measured at 12:00 clear in
+// Afghanistan, the sun 49 degrees high).
+static const float3 CAPTURE_SUN_OVER_AMBIENT = float3(6.37, 3.28, 1.41);
+static const float3 CAPTURE_SKY_CHANGE = float3(0.569, 0.641, 0.770);
+// The widest a reflected point's footprint spreads, in screen heights, and four
+// taps across a footprint of radius 1 on a rotated grid.
+static const float WATER_MAX_FOOTPRINT = 0.03;
+static const float2 FOOTPRINT_TAPS[4] = { float2(0.25, 0.75), float2(-0.75, 0.25), float2(-0.25, -0.75), float2(0.75, -0.25) };
+
+// Fresnel's equations for water in Schlick's form.
+float WaterFresnel(float cosine) {
+  return 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
+}
+
+// Where a mirror ray from the surface, in view space, meets the scene on
+// screen, from this frame's depth, and the share of the reflection the screen
+// supplies there. surface_slope: the change per pixel of the reciprocal view
+// depth of the water's plane, which is linear across the screen. blocked: the
+// ray ends behind a surface it did not meet. stretched: the ray left the
+// screen and hit is on the screen's edge.
+float TraceMirror(float3 origin, float3 direction, int2 receiver, float2 surface_slope, out float2 hit, out bool blocked, out bool stretched) {
+  hit = 0.0;
+  blocked = false;
+  stretched = false;
+  const float4 start_clip = mul(float4(origin, 1.0), g_psScene.m_projection);
+  const float4 direction_clip = mul(float4(direction, 0.0), g_psScene.m_projection);
+  // A ray toward the camera stops short of the near plane.
+  const float near_depth = g_psScene.m_projectionParam.z / (1.0 - g_psScene.m_projectionParam.w);
+  float ray_length = 1e5;
+  if (direction_clip.w < 0.0) ray_length = min(ray_length, (start_clip.w - near_depth * 1.01) / -direction_clip.w);
+  if (!(ray_length > 0.0)) return 0.0;
+  const float4 end_clip = start_clip + direction_clip * ray_length;
+  uint2 grid;
+  depth_texture.GetDimensions(grid.x, grid.y);
+  uint2 pyramid_size;
+  uint pyramid_levels;
+  depth_pyramid.GetDimensions(0u, pyramid_size.x, pyramid_size.y, pyramid_levels);
+  DepthTraceRay ray;
+  ray.size = g_psSystem.m_renderInfo.xy;
+  ray.start = (start_clip.xy / start_clip.w * float2(0.5, -0.5) + 0.5) * ray.size;
+  ray.end = (end_clip.xy / end_clip.w * float2(0.5, -0.5) + 0.5) * ray.size;
+  ray.inverse_start = 1.0 / start_clip.w;
+  ray.inverse_end = 1.0 / end_clip.w;
+  ray.grid = int2(grid);
+  ray.maximum_level = all(pyramid_size == max(grid >> 1u, 1u)) ? int(pyramid_levels) : 0;
+  ray.maximum_steps = WATER_TRACE_STEPS;
+  ray.depth_scale = g_psScene.m_projectionParam.z;
+  ray.depth_offset = g_psScene.m_projectionParam.w;
+  ray.thickness = WATER_SURFACE_THICKNESS;
+  ray.footprint = 1.0 + 2.0 / (ray.size.y * abs(g_psScene.m_projection[1][1]));
+  ray.receiver = receiver;
+  DepthTraceResult result;
+  if (TraceDepth(ray, result)) {
+    hit = result.position;
+    return 1.0;
+  }
+  blocked = result.behind;
+  // A ray that stays on screen to its end, far past the scene, sees the drawn
+  // sky; one that ran out of steps does not.
+  if (result.current >= 1.0 && result.last >= 1.0 && direction_clip.w > 0.0
+      && !(depth_texture.Load(int3(min(int2(ray.end), int2(ray.size) - 1), 0)).x > 0.0)) {
+    hit = ray.end;
+    blocked = false;
+    return 1.0;
+  }
+  // A ray that leaves the screen: the screen holds nothing past its edges, so
+  // the scene is taken to go on as it is at the edge, and the ray marches on
+  // over the nearest edge pixels until it enters their surface. The farther
+  // past the edge that is, the less of the reflection it supplies. Not for a
+  // march that stopped short of the edge, or a ray that comes toward the
+  // camera, which cannot enter a surface from in front.
+  const float2 delta = ray.end - ray.start;
+  if (blocked || !(result.last > 0.0) || result.last >= 1.0 || ray.inverse_end >= ray.inverse_start
+      || (result.last - result.current) * length(delta) >= 1.0) return 0.0;
+  const float reach = WATER_STRETCH_REACH * ray.size.y;
+  const float2 bound = float2(delta.x > 0.0 ? ray.size.x + reach : -reach, delta.y > 0.0 ? ray.size.y + reach : -reach);
+  const float2 crossing = float2(abs(delta.x) >= 1e-8 ? (bound.x - ray.start.x) / delta.x : 1e30, abs(delta.y) >= 1e-8 ? (bound.y - ray.start.y) / delta.y : 1e30);
+  const float step_length = (min(min(crossing.x, crossing.y), 1.0) - result.last) / float(WATER_STRETCH_STEPS);
+  float previous_inverse_z = lerp(ray.inverse_start, ray.inverse_end, result.last);
+  float previous_gap = 0.0;
+  [loop]
+  for (uint step = 0u; step <= WATER_STRETCH_STEPS; ++step) {
+    const float current = result.last + float(step) * step_length;
+    const float2 position = ray.start + current * delta;
+    const float2 edge = clamp(position, 0.5, ray.size - 0.5);
+    const float raw_depth = depth_texture.Load(int3(int2(edge), 0)).x;
+    const float surface_inverse_z = (raw_depth - ray.depth_offset) / ray.depth_scale;
+    const float inverse_z = lerp(ray.inverse_start, ray.inverse_end, current);
+    // How far the ray is in front of the surface, in reciprocal depth. The
+    // ray enters a surface that is no nearer than the ray was a step ago; a
+    // nearer one it passes behind. The sky is no surface. Neither is the bed,
+    // which the edge shows where the depth is past the water's plane: the
+    // depth does not hold the water, and a ray over the water cannot meet it.
+    const float gap = inverse_z - surface_inverse_z;
+    if (!(gap > 0.0) && surface_inverse_z <= previous_inverse_z && raw_depth > 0.0
+        && surface_inverse_z >= ray.inverse_start + dot(surface_slope, edge - ray.start)) {
+      const float2 meeting = ray.start + (current - (previous_gap > 0.0 ? gap / (gap - previous_gap) : 0.0) * step_length) * delta;
+      hit = clamp(meeting, 0.5, ray.size - 0.5);
+      stretched = true;
+      return 1.0 - smoothstep(0.0, reach, length(meeting - hit));
+    }
+    previous_inverse_z = inverse_z;
+    previous_gap = gap;
+  }
+  return 0.0;
+}
+#endif
+
+void main(
+    float4 vertex_color: COLOR0,
+    float4 position: SV_Position,
+    float2 uv: TEXCOORD0,
+    // z is the surface's view depth.
+    float3 base_position: TEXCOORD1,
+    float4 shadow_position: TEXCOORD2,
+    float4 view_position: TEXCOORD3,
+    float3 world_position: TEXCOORD4,
+#if RIVER_KIND == RIVER_TWO_LAYER || RIVER_KIND == RIVER_OVERLAY
+    float2 second_uv: TEXCOORD5,
+    float3 tangent_to_world[3]: TEXCOORD6,
+#else
+    float3 tangent_to_world[3]: TEXCOORD5,
+#endif
+    out float4 output0: SV_Target0,
+    out float4 output1: SV_Target1) {
+  const float2 pixel = position.xy - 0.5;
+  const float4 normal_offset_uv = g_psMaterial.m_materials[0];
+
+  // The normal.
+#if RIVER_KIND == RIVER_TWO_LAYER || RIVER_KIND == RIVER_OVERLAY
+  const float2 normal_uv_scale = g_psMaterial.m_materials[6].xy;
+#else
+  const float2 normal_uv_scale = g_psMaterial.m_materials[3].xy;
+#endif
+  const float3 local_normal = CalcLocalNormal(uv, normal_offset_uv, normal_uv_scale.x, normal_uv_scale.y);
+  const float3 world_normal = tangent_to_world[0] * local_normal.x + tangent_to_world[1] * local_normal.y + tangent_to_world[2] * local_normal.z;
+#if RIVER_RIPPLE
+  const float3 normal = AddRippleNormal(world_normal, pixel);
+#else
+  const float3 normal = world_normal;
+#endif
+
+  // The material's values.
+#if RIVER_KIND == RIVER_TWO_LAYER
+  // NGetMaskRate: where the second layer shows, from the mask and the second
+  // layer's coverage.
+  const float2 second_uv_scale = g_psMaterial.m_materials[6].zw;
+  const float4 second_offset_uv = g_psMaterial.m_materials[4];
+  const float2 mask_uv = second_uv + world_normal.xz * 0.04f * g_psMaterial.m_materials[5].y;
+  const float2 coverage_uv = uv + normal.xz * (4.0f * g_psMaterial.m_materials[3].w);
+  const float4 coverage0 = second_base_texture.Sample(g_samplerLinear_Wrap, coverage_uv * second_uv_scale.x + second_offset_uv.xy);
+  const float4 coverage1 = second_base_texture.Sample(g_samplerLinear_Wrap, coverage_uv * second_uv_scale.y + second_offset_uv.zw);
+  const float second_layer = mask_texture.Sample(g_samplerLinear_Wrap, mask_uv).g * saturate(coverage0.a + coverage1.a);
+  // NGetMaterialParams2: the two layers' values blended by it.
+  const float transparency = g_psMaterial.m_materials[1].x * (1.0 - second_layer) + g_psMaterial.m_materials[3].x * second_layer;
+  const float transparency_depth_scale = g_psMaterial.m_materials[1].y * (1.0 - second_layer) + g_psMaterial.m_materials[3].y * second_layer;
+  const float reflection_rate = g_psMaterial.m_materials[1].z * (1.0 - second_layer) + g_psMaterial.m_materials[3].z * second_layer;
+  const float distortion_power = g_psMaterial.m_materials[1].w * (1.0 - second_layer) + g_psMaterial.m_materials[3].w * second_layer;
+  const float shadow_rate = g_psMaterial.m_materials[2].x * (1.0 - second_layer) + g_psMaterial.m_materials[5].x * second_layer;
+  const float3 weather_color = g_psMaterial.m_materials[7].xyz;
+  const float oil_intensity = g_psMaterial.m_materials[5].z;
+#else
+  const float transparency = g_psMaterial.m_materials[1].x;
+  const float transparency_depth_scale = g_psMaterial.m_materials[1].y;
+  const float reflection_rate = g_psMaterial.m_materials[1].z;
+  const float distortion_power = g_psMaterial.m_materials[1].w;
+  const float shadow_rate = g_psMaterial.m_materials[2].x;
+#if RIVER_KIND == RIVER_OVERLAY
+  const float3 weather_color = g_psMaterial.m_materials[7].xyz;
+#else
+  const float3 weather_color = g_psMaterial.m_materials[4].xyz;
+#endif
+#if RIVER_KIND == RIVER_MODEL
+  const float oil_intensity = g_psMaterial.m_materials[3].w;
+#endif
+#endif
+
+  const float shadow = SunShadow(shadow_position, base_position.z, shadow_rate);
+
+  // The scene's depth at the pixel: the G-buffer depth in x and the depth the
+  // soft edge reads in y.
+  const float2 screen_uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+  const float2 scene_depth = depth_texture.Sample(g_samplerPoint_Clamp, screen_uv).xy;
+  const float scene_z = g_psScene.m_projectionParam.z / (scene_depth.x - g_psScene.m_projectionParam.w);
+  const float scene_z_second = g_psScene.m_projectionParam.z / (scene_depth.y - g_psScene.m_projectionParam.w);
+
+#if RIVER_KIND != RIVER_OVERLAY
+  // How far the body lets the scene through: none at the edge, the material's
+  // transparency beyond 1 / transparency_depth_scale.
+  const float transparency_blend = saturate((scene_z - base_position.z) * transparency_depth_scale);
+  const float3 refraction = Refraction(screen_uv + normal.xz * distortion_power);
+#endif
+
+  const float3 sun_direction = g_psObject.m_localParam[0].xyz;
+  const float3 sun_color = g_psObject.m_localParam[1].xyz * g_psScene.m_exposure.z;
+  const float3 eye_direction = normalize(world_position.xyz - g_psScene.m_eyepos.xyz);
+  // On Enhanced the sun's or moon's light is what surfaces get: the share of
+  // its beam that the sky leaves (engine/sky_state.hpp), under the clouds'
+  // shadow. With Global Illumination on Enhanced the ambient light follows the
+  // physical sky as on surfaces; the first level texel is the game's sky light
+  // over the map's.
+  float3 sun_light = sun_color;
+  float3 sky_change = 1.0;
+  bool ambient_follows_sky = false;
+  if (CUSTOM_MGSV_ENHANCED_WATER) {
+    sun_light *= CUSTOM_MGSV_SUN_BEAM_SHARE * CloudShadowWorld(cloud_shadow_map, g_samplerLinear_Wrap, g_psScene.m_eyepos.xyz, world_position - g_psScene.m_eyepos.xyz, sun_direction);
+    const float4 game_over_map = sky_level.Load(int3(0, 0, 0));
+    ambient_follows_sky = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && game_over_map.a > 0.5;
+    // At most 16 times, for a channel the game's sky leaves dark.
+    if (ambient_follows_sky) sky_change = 1.0 / max(game_over_map.rgb, 1.0 / 16.0);
+  }
+  float fresnel;
+  const float3 cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fresnel);
+  float3 diffuse;
+  float3 specular;
+  SunLight(normal, sun_direction, sun_light, eye_direction, shadow, diffuse, specular);
+  // The hemisphere ambient light.
+  float3 ambient = (g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z * sky_change;
+
+  // The body's color.
+#if RIVER_KIND == RIVER_MODEL
+  const float4 base = base_texture.Sample(g_samplerLinear_Wrap, uv + normal.xz * (4.0 * distortion_power));
+  float4 albedo;
+  albedo.xyz = DecodeIshiyama(base.xyz);
+  albedo.w = base.w;
+  albedo *= vertex_color;
+#elif RIVER_KIND == RIVER_TWO_LAYER
+  // NGetBaseColor2: the second layer over the first where the mask shows it.
+  const float2 base_uv = uv + normal.xz * (4.0 * distortion_power);
+  float4 base = base_texture.Sample(g_samplerLinear_Wrap, base_uv);
+  float4 second0 = second_base_texture.Sample(g_samplerLinear_Wrap, base_uv * second_uv_scale.x + second_offset_uv.xy);
+  const float4 second1 = second_base_texture.Sample(g_samplerLinear_Wrap, base_uv * second_uv_scale.y + second_offset_uv.zw);
+  second0 = second0 * (1.0 - second1.a) + second1 * second1.a;
+  base.xyz = DecodeIshiyama(base.xyz);
+  second0.xyz = DecodeIshiyama(second0.xyz);
+  float4 albedo;
+  albedo.rgb = base.rgb * (1.0 - second_layer) + second0.rgb * second_layer;
+  albedo.a = base.a;
+  albedo *= vertex_color;
+#elif RIVER_KIND == RIVER_OVERLAY
+  // The overlay has no body behind its layer: its alpha is where the mask and
+  // the layer's two taps show it, and its ambient light is scaled by the
+  // material. Its layer uses the normal map's scales and offsets.
+  ambient *= g_psMaterial.m_materials[4].xyz;
+  const float2 mask_uv = second_uv + local_normal.xz * (0.04f * g_psMaterial.m_materials[5].y);
+  const float2 layer_uv = uv + local_normal.xz * (4.0f * g_psMaterial.m_materials[1].w);
+  float4 layer0 = base_texture.Sample(g_samplerLinear_Wrap, layer_uv * normal_uv_scale.x + normal_offset_uv.xy);
+  const float4 layer1 = base_texture.Sample(g_samplerLinear_Wrap, layer_uv * normal_uv_scale.y + normal_offset_uv.zw);
+  const float layer_alpha = mask_texture.Sample(g_samplerLinear_Wrap, mask_uv).g * saturate(layer0.a + layer1.a);
+  layer0 = layer0 * (1.0 - layer1.a) + layer1 * layer1.a;
+  float4 albedo;
+  albedo.rgb = DecodeIshiyama(layer0.xyz);
+  albedo.a = layer_alpha;
+  albedo *= vertex_color;
+  const float3 refraction = float3(0, 0, 0);
+  const float transparency_blend = 1.0;
+#else
+  // The downwash's color is the ripple image.
+  float4 albedo = ripple_texture.Sample(g_samplerLinear_Wrap, pixel / g_psSystem.m_renderInfo.xy);
+  albedo.xyz = saturate(albedo.xyz * 4.0);
+  albedo.w = albedo.y;
+#endif
+
+  // A soft edge where the surface meets the scene.
+  const float depth_blend_scale = g_psObject.m_localParam[2].x;
+  float edge = saturate((scene_z - base_position.z) * depth_blend_scale);
+  edge = 1.0 - (1.0 - edge) * (1.0 - edge) * (1.0 - edge);
+  float edge_second = saturate((min(scene_z, scene_z_second * 1.05f) - base_position.z) * depth_blend_scale);
+  edge_second = 1.0 - (1.0 - edge_second) * (1.0 - edge_second) * (1.0 - edge_second);
+
+  // NCalcLightedExposuredColor: the lit body over the refracted scene by
+  // transparency, then the sun's specular and the reflection.
+  const float body_transparency = 1.0 - (1.0 - transparency) * transparency_blend;
+  const float shadow_factor = saturate(shadow + (1.0 - fresnel));
+  float3 body = lerp(albedo.xyz * (diffuse * shadow_factor + ambient), refraction, body_transparency);
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+  const float3 oil = OilColor(normal);
+  body += body * oil * oil_intensity * 0.2;
+#endif
+  float4 color;
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+  if (CUSTOM_MGSV_ENHANCED_WATER) {
+    const float reflectance = WaterFresnel(saturate(dot(-eye_direction, normal)));
+    const float3 surface_normal = normalize(tangent_to_world[2]);
+
+    // The bed by Snell's law at the ripples' normal: the bed taken as level at
+    // the depth under the pixel, then at the depth where the refracted ray
+    // first lands. Something there in front of the surface stands in the
+    // water, and the scene behind the pixel stands in for the bed.
+    const float3 view_up = normalize(mul(float4(surface_normal, 0.0), g_psScene.m_view).xyz);
+    const float3 refracted = refract(normalize(view_position.xyz), normalize(mul(float4(normal, 0.0), g_psScene.m_view).xyz), 1.0 / WATER_INDEX);
+    const float refracted_cosine = max(-dot(refracted, view_up), 0.2);
+    const float3 bed_behind_pixel = view_position.xyz * (scene_z / base_position.z);
+    float3 bed = bed_behind_pixel;
+    float2 bed_pixel = position.xy;
+    float bed_z = scene_z;
+    [unroll]
+    for (int landing = 0; landing < 2; ++landing) {
+      const float3 landing_point = view_position.xyz + refracted * (clamp(dot(view_position.xyz - bed, view_up), 0.0, WATER_MAX_DEPTH) / refracted_cosine);
+      const float4 landing_clip = mul(float4(landing_point, 1.0), g_psScene.m_projection);
+      bed_pixel = (landing_clip.xy / landing_clip.w * float2(0.5, -0.5) + 0.5) * g_psSystem.m_renderInfo.xy;
+      bed_z = g_psScene.m_projectionParam.z / (depth_texture.Load(int3(clamp(int2(bed_pixel), 0, int2(g_psSystem.m_renderInfo.xy) - 1), 0)).x - g_psScene.m_projectionParam.w);
+      bed = landing_point * (bed_z / landing_clip.w);
+    }
+    float2 bed_uv = bed_pixel * g_psSystem.m_renderBuffer.zw;
+    if (bed_z < base_position.z) {
+      bed_uv = screen_uv;
+      bed = bed_behind_pixel;
+    }
+
+    // The water body (Lee, Carder, Mobley, Steward and Patch 1998): the bed's
+    // share falls as exp(-kappa x path) along the refracted ways down to it and
+    // back, and the column reflects the authored base color, taken as deep
+    // water's, of the light that enters. The two-layer river's second layer is
+    // foam, a coat on the surface (below), over the first layer's water.
+#if RIVER_KIND == RIVER_TWO_LAYER
+    const float3 water_color = base.rgb * vertex_color.rgb;
+    const float3 foam_color = second0.rgb * vertex_color.rgb;
+    const float foam = second_layer;
+#else
+    const float3 water_color = albedo.xyz;
+    const float3 foam_color = 0.0;
+    const float foam = 0.0;
+#endif
+    const float water_transparency = g_psMaterial.m_materials[1].x;
+    const float water_depth_scale = g_psMaterial.m_materials[1].y;
+    const float sun_cosine = saturate(dot(sun_direction, surface_normal));
+    const float path = clamp(dot(view_position.xyz - bed, view_up), 0.0, WATER_MAX_DEPTH)
+                       * (rsqrt(1.0 - (1.0 - sun_cosine * sun_cosine) / (WATER_INDEX * WATER_INDEX)) + 1.0 / refracted_cosine);
+    // The authored transparency is the bed's share where the game's ramp to it
+    // ends, seen at a cosine of 0.4 under a sun 26 degrees high: 2.73 times that
+    // depth of path. A ramp shorter than a centimeter is a constant veil, set
+    // at 0.3 of depth.
+    const float ramp_depth = 0.4 / water_depth_scale;
+    const float reference_path = 2.73 * lerp(0.3, ramp_depth, smoothstep(0.01, 0.05, ramp_depth));
+    const float3 deep_color = min(water_color, WATER_DEEP_ALBEDO);
+    // The backscattering share behind deep water's color (Lee's model
+    // inverted, up to a common factor). With the particles scattering alike in
+    // every channel, their absorption goes as its inverse; pure water's adds.
+    const float3 backscatter = deep_color / (1.0 + 11.8 * deep_color - 22.1 * deep_color * deep_color) + 1e-3;
+    const float particles = max(-log(max(water_transparency, 0.01)) / reference_path - PURE_WATER_ABSORPTION.g, 0.0);
+    const float3 kappa = particles * min(backscatter.g / backscatter, 8.0) + PURE_WATER_ABSORPTION;
+    // Depth means nothing on steep water: the game's mix there.
+    const float game_bed_share = 1.0 - (1.0 - water_transparency) * saturate((scene_z - base_position.z) * water_depth_scale);
+    const float3 bed_share = lerp(game_bed_share, exp(-kappa * path), smoothstep(0.6, 0.8, surface_normal.y));
+    // The light that enters: the sun's or moon's through water's Fresnel, the
+    // sky's through its mean over the hemisphere, 0.066.
+    const float sun_entering = saturate(dot(normal, sun_direction));
+    const float3 entering = sun_light * (sun_entering * shadow * (1.0 - WaterFresnel(sun_entering))) + 0.934 * ambient;
+    const float3 body_oil = 1.0 + oil * oil_intensity * 0.2;
+    const float3 column = (1.0 - reflectance) * deep_color * entering * (1.0 - bed_share) * body_oil;
+    // The scene copy holds the bed under the fog in front of it. Without the
+    // fog's in-scattering it keeps the fog's loss, and the surface's fog adds
+    // the in-scattering once.
+    const float4 fog = FogAt(pixel, base_position.z);
+    const float3 seen_bed = (1.0 - reflectance) * WATER_SUBMERGED_BED * bed_share * max(Refraction(bed_uv) - fog.rgb, 0.0) * body_oil;
+
+    // Specular antialiasing (Tokuyoshi and Kaplanyan 2019): how far the
+    // ripples' normal turns across the pixel widens the reflection's lobe, in
+    // radians.
+    const float3 normal_dx = ddx(normal);
+    const float3 normal_dy = ddy(normal);
+    const float lobe = sqrt(min(0.5 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18));
+    // The water's plane for the trace, here with the other derivatives.
+    const float2 surface_slope = float2(ddx(1.0 / base_position.z), ddy(1.0 / base_position.z));
+
+    // The mirror ray, kept above the surface's plane: a ray the ripples turn
+    // below it would meet the bed in the trace and the ground in the cube.
+    float3 mirror = reflect(eye_direction, normal);
+    mirror = normalize(mirror + surface_normal * max(0.0, 0.02 - dot(mirror, surface_normal)));
+
+    // Rays that miss the scene: the sky environment map where the cube shows
+    // sky, and the rest of the cube relit. Without Sky on Enhanced, or with a
+    // cube that shows no sky, the game's cube with its brightness rule.
+    float4 cube_sky_mean = 0.0;
+    [unroll]
+    for (int face = 0; face < 6; ++face) {
+      cube_sky_mean += cube_sky.SampleLevel(g_samplerLinear_Wrap, CUBE_FACES[face], CUBE_SKY_LAST_LEVEL) / 6.0;
+    }
+    const float sky = cube_sky.Sample(g_samplerLinear_Wrap, mirror).a;
+    // The map has about 72 texels per radian.
+    const float sky_level_of_detail = log2(max(max(length(ddx(mirror)), length(ddy(mirror))), lobe) * 72.0);
+    const float3 open_sky = sky_environment.SampleLevel(g_samplerLinear_Clamp, SkyEnvironmentUv(mirror), clamp(sky_level_of_detail, 0.0, 8.0)).rgb;
+    // The cube's surroundings were lit by the capture's sun and sky, and its
+    // own sky gives the sky's part: they take the live light on an upward
+    // surface over the capture's.
+    const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z * sky_change;
+    const float3 capture_light = 1.0 + CAPTURE_SUN_OVER_AMBIENT / (ambient_follows_sky ? CAPTURE_SKY_CHANGE : float3(1.0, 1.0, 1.0));
+    const float3 surroundings = DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, mirror).xyz) * (upward_ambient + sun_light * saturate(sun_direction.y))
+                                * cube_sky_mean.a / (max(cube_sky_mean.rgb, 1e-4) * capture_light);
+    const float3 miss = (cube_sky_mean.a > 0.0) ? sky * open_sky + (1.0 - sky) * surroundings : cube * shadow_factor * reflection_rate;
+
+    float hit_weight = 0.0;
+    float3 hit_light = 0.0;
+    bool blocked = false;
+    bool stretched = false;
+    float2 hit = 0.0;
+    if (albedo.w * edge > 0.0) {
+      hit_weight = TraceMirror(view_position.xyz, mul(float4(mirror, 0.0), g_psScene.m_view).xyz, int2(position.xy), surface_slope, hit, blocked, stretched);
+    }
+    if (hit_weight > 0.0) {
+      // The lobe's footprint: its spread over the ray's length on screen, read
+      // as whole pixels, since a filtered read would mix in the background
+      // across a silhouette. Past the screen's edge the footprint widens as the
+      // edge is trusted less, so the edge's detail does not streak.
+      const float max_footprint = WATER_MAX_FOOTPRINT * g_psSystem.m_renderInfo.y;
+      const float footprint = min(lobe * length(hit - position.xy) + (stretched ? (1.0 - hit_weight) * max_footprint : 0.0), max_footprint);
+      [unroll]
+      for (int tap = 0; tap < 4; ++tap) {
+        const int2 tap_pixel = clamp(int2(hit + footprint * FOOTPRINT_TAPS[tap]), 0, int2(g_psSystem.m_renderInfo.xy) - 1);
+        hit_light += 0.25 * renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(tap_pixel, 0)).xyz));
+      }
+    }
+    // The misses stand in where no ray met the scene, unless it ended behind a
+    // surface.
+    const float3 fallback = blocked ? 0.0 : miss * (1.0 - hit_weight);
+    float3 reflection = specular + reflectance * fallback;
+    float3 hit_reflection = reflectance * hit_weight * max(hit_light - fog.rgb, 0.0);
+    reflection += reflection * oil * oil_intensity;
+    hit_reflection += hit_reflection * oil * oil_intensity;
+    color = VolumeFog(float4(column + reflection, albedo.w), fog);
+    // The scene copy is under fog already: at a hit, the fog along the
+    // camera's ray to it stands in for the fog along the mirror ray's path,
+    // without the in-scattering in front of the surface, as for the bed.
+    color.xyz += seen_bed + hit_reflection;
+    // Foam scatters the light that reaches it back out diffusely and hides the
+    // water and its reflection where it covers them.
+    color.xyz = lerp(color.xyz, VolumeFog(float4(foam_color * (sun_light * (sun_entering * shadow) + ambient), 1.0), fog).xyz, foam);
+    if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 0.5) {
+      // Reflections: the scene where rays met it, tinted green where the
+      // screen's edge stands in past the edge, red where they ended behind a
+      // surface, blue where they missed and the sky stands in, dark blue where
+      // the cube does.
+      const float3 met = stretched ? 0.5 * hit_light + float3(0.0, 0.5, 0.0) : hit_light;
+      const float3 unmet = blocked ? float3(1, 0, 0) : float3(0, 0, (cube_sky_mean.a > 0.0) ? 0.25 + 0.75 * sky : 0.25);
+      color = float4(hit_weight * met + (1.0 - hit_weight) * unmet, 1.0);
+      edge = 1.0;
+      edge_second = 1.0;
+    }
+  } else
+#endif
+  {
+    float3 highlights = specular + cube * fresnel * shadow_factor * reflection_rate;
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+    highlights += highlights * oil * oil_intensity;
+#endif
+    color = VolumeFog(float4(body + highlights, albedo.w), FogAt(pixel, base_position.z));
+  }
+
+  // The game's sRGB encode.
+  const float3 linear_color = color.xyz;
+  const float3 below_knee = step(linear_color, 0.0031308);
+  const float3 encoded = below_knee * (linear_color * 12.92) + (1 - below_knee) * (1.055 * pow(max(linear_color, 0.00001), (1.0 / 2.4)) - 0.055);
+
+  output0 = float4(encoded * (color.w * edge), color.w * edge);
+#if RIVER_KIND == RIVER_DOWNWASH
+  output1 = output0;
+#else
+  output1 = float4(encoded * (color.w * edge_second), color.w * edge_second);
+#endif
+}
+
+#endif  // SRC_GAMES_MGSV_WATER_RIVER_HLSLI_

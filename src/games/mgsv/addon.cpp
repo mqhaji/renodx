@@ -91,6 +91,7 @@
 #include "shaders.hpp"
 #include "shared.h"
 #include "sky/runtime.hpp"
+#include "water/water.hpp"
 
 namespace {
 
@@ -420,12 +421,14 @@ void OnPresent(
   bool lighting_enabled = false;
   bool fog_volumetric = false;
   bool sky_enhanced = false;
+  bool water_enhanced = false;
   bool sun_continuous = false;
   bool shadows_enhanced = false;
   bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
   uint32_t shadow_noise_frame = 0u;
+  float sun_beam_share = 1.f;
   {
     const std::shared_lock settings_lock(renodx::utils::mutex::global_mutex);
     // Enhanced indirect lighting needs the RenoDX tone mapper, NRD, Shader Model 6.8 and an
@@ -436,6 +439,8 @@ void OnPresent(
                        && shader_injection.reconstruction_mode != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
+    // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
+    water_enhanced = shader_injection.water_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     shadows_enhanced = shader_injection.shadows_mode >= 0.5f;
     d3d12_shaders = shader_injection.d3d12_shaders_available >= 0.5f;
@@ -493,6 +498,10 @@ void OnPresent(
           mgsv::rendering::terrain::wanted.exchange(terrain_wanted, std::memory_order_acq_rel) && !terrain_wanted) {
         mgsv::rendering::terrain::Destroy();
       }
+      if (mgsv::water::enhanced.exchange(water_enhanced, std::memory_order_acq_rel) && !water_enhanced) {
+        mgsv::water::Destroy();
+      }
+      mgsv::water::MarkCubeSkies(queue->get_immediate_command_list());
       // Continuous needs Enhanced shadows, so installing with them covers both.
       mgsv::engine::sun_steps::continuous.store(sun_continuous, std::memory_order_relaxed);
       if (!mgsv::engine::sun_steps::true_elevation.exchange(shadows_enhanced, std::memory_order_relaxed) && shadows_enhanced) {
@@ -513,12 +522,14 @@ void OnPresent(
       mgsv::engine::sky_state::ambient_follows_sky.store(lighting_enabled, std::memory_order_release);
       mgsv::engine::motion_vectors::wanted.store(lighting_enabled || mgsv::reconstruction::state::IsEnabled(), std::memory_order_release);
       shadow_noise_frame = mgsv::lighting::noise_frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
+      sun_beam_share = mgsv::engine::sky_state::Get().beam_share;
       selected_present = true;
     }
   }
   if (selected_present) {
     const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
     shader_injection.shadow_noise_frame = static_cast<float>(shadow_noise_frame & 31u);
+    shader_injection.sun_beam_share = sun_beam_share;
   }
   (void)source_rect;
   (void)dest_rect;
@@ -551,6 +562,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::atmosphere::clouds::Destroy();
   mgsv::shadows::terrain::Destroy();
   mgsv::rendering::terrain::Destroy();
+  mgsv::water::Destroy();
   mgsv::inputs::OnDestroyDevice(device);
   mgsv::lighting::environment_specular::Reset();
   mgsv::lighting::material_inputs::Reset();
@@ -583,6 +595,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::lighting::AppendSettings(&settings, &shader_injection);
       mgsv::atmosphere::fog::AppendSettings(&settings, &shader_injection);
       mgsv::sky::AppendSettings(&settings, &shader_injection);
+      mgsv::water::AppendSettings(&settings, &shader_injection);
 
       // Before the menu is first drawn, list the features whose engine entries
       // or structure fields did not verify in the running executable.
@@ -651,6 +664,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             "Direct Lighting",
             "Indirect Lighting",
             "Atmosphere",
+            "Water",
             "Options",
             "Links",
             "About",
@@ -777,6 +791,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::register_event<reshade::addon_event::clear_render_target_view>(mgsv::lighting::ambient_diffuse::OnClearRenderTarget);
     reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::bloom::OnDestroyCommandList);
     reshade::register_event<reshade::addon_event::reset_command_list>(mgsv::bloom::OnResetCommandList);
+    reshade::register_event<reshade::addon_event::init_command_list>(mgsv::water::OnInitCommandList);
+    reshade::register_event<reshade::addon_event::reset_command_list>(mgsv::water::OnResetCommandList);
+    reshade::register_event<reshade::addon_event::destroy_command_list>(mgsv::water::OnDestroyCommandList);
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     mgsv::lighting::reflections::UseProbe(false);
     mgsv::reconstruction::dx12::UseProbe(false);
@@ -824,6 +841,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     reshade::unregister_event<reshade::addon_event::clear_render_target_view>(mgsv::lighting::ambient_diffuse::OnClearRenderTarget);
     reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::bloom::OnDestroyCommandList);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(mgsv::bloom::OnResetCommandList);
+    reshade::unregister_event<reshade::addon_event::init_command_list>(mgsv::water::OnInitCommandList);
+    reshade::unregister_event<reshade::addon_event::reset_command_list>(mgsv::water::OnResetCommandList);
+    reshade::unregister_event<reshade::addon_event::destroy_command_list>(mgsv::water::OnDestroyCommandList);
   }
   mgsv::reconstruction::Use(fdw_reason, reconstruction_settings);
 
