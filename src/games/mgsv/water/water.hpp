@@ -11,6 +11,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <mutex>
 #include <optional>
@@ -24,12 +25,15 @@
 
 #include "../../../utils/settings.hpp"
 #include "../atmosphere/clouds/runtime.hpp"
+#include "../engine/river_scroll.hpp"
 #include "../engine/sky_state.hpp"
 #include "../engine/views.hpp"
+#include "../reconstruction/state.hpp"
 #include "../rendering/d3d11_state.hpp"
 #include "../rendering/live_shaders.hpp"
 #include "../shared.h"
 #include "../sky/runtime.hpp"
+#include "surface_record.hpp"
 
 // The game draws rivers, ponds, puddles and a helicopter's downwash on water
 // with one shader family (water/river.hlsli). The ports match the game's
@@ -41,7 +45,7 @@ struct RiverShader {
   // The port's hash, then its twin's.
   std::array<uint32_t, 2> hashes;
   std::span<const uint8_t> code;
-  // Traces mirror rays on Enhanced (river.hlsli).
+  // On Enhanced, traces mirror rays and writes the surface record (river.hlsli).
   bool traces = false;
 };
 
@@ -75,8 +79,13 @@ enum AddedInput : uint8_t {
   SKY_LEVEL,
   CLOUD_SHADOW,
   CUBE_SKY,
+  FLOW_STEPS,
   ADDED_INPUTS,
 };
+// The surface record's place among a river draw's outputs: after the two the
+// river shaders write (the draws bind one render target or two), as a pixel
+// shader's unordered-access views come after its render targets.
+inline constexpr UINT SURFACE_RECORD_SLOT = 2u;
 // Levels above the scene depth; a cell of the last is 128 pixels wide.
 inline constexpr UINT DEPTH_PYRAMID_LEVELS = 7u;
 // Texels along a side of a cube's sky (river_cube_sky.cs_5_0.hlsl); its seven
@@ -107,23 +116,48 @@ struct State {
   uint32_t cube_sky_shader_revision = 0u;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp;
   bool cube_sky_failed = false;
+  // The scroll steps the river draws look their offsets up in (FlowSteps).
+  Microsoft::WRL::ComPtr<ID3D11Buffer> flow_steps;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flow_steps_input;
+  bool flow_steps_failed = false;
 };
 inline State state;
 
+// The engine's latest scroll steps as the river draws read them (flow_steps in
+// river.hlsli): the count of steps kept in the first of four floats, then
+// each step's offsets and change, newest first.
+struct FlowSteps {
+  std::array<float, 4> count = {};
+  std::array<engine::river_scroll::Step, engine::river_scroll::STEPS> steps = {};
+};
+
 // The pyramid a command list built, and for which view build. Each list builds
 // its own, so a list the game executes again rebuilds it from that frame's depth.
+// With it, while temporal reconstruction runs, the surface record and the
+// scroll steps the list uploaded.
 struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   uint64_t scene = 0u;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flow_steps_input;
 };
 
 // The views the river draw in progress on this thread had from
 // DEPTH_PYRAMID_SLOT on.
 inline thread_local std::optional<AddedInputs> displaced_inputs;
+// Whether that draw bound the surface record.
+inline thread_local bool record_bound = false;
 
-// Recorded lists and each context's ListState hold the pyramid until recorded
-// again.
+// Recorded lists and each context's ListState hold the pyramid and the surface
+// record until recorded again.
 inline void Destroy() {
+  {
+    const std::unique_lock lock(surface_record::state.mutex);
+    surface_record::state.input.Reset();
+    surface_record::state.output.Reset();
+    surface_record::state.width = 0u;
+    surface_record::state.height = 0u;
+  }
   const std::unique_lock lock(state.mutex);
   state.pyramid_input.Reset();
   state.level_inputs = {};
@@ -135,6 +169,9 @@ inline void Destroy() {
   state.cube_sky_shader.Reset();
   state.point_clamp.Reset();
   state.cube_sky_failed = false;
+  state.flow_steps.Reset();
+  state.flow_steps_input.Reset();
+  state.flow_steps_failed = false;
 }
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -202,7 +239,9 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 // the presented main view, binds the inputs the mod adds. A cube the draws
 // read without its sky waits for MarkCubeSkies. A list's first tracing draw
 // for a view build records the pyramid's build from the scene depth the draw
-// reads; without a pyramid the trace steps from pixel to pixel.
+// reads; without a pyramid the trace steps from pixel to pixel. While temporal
+// reconstruction runs, that draw also uploads the engine's scroll steps, and
+// every tracing draw writes the surface record.
 inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, size_t hash_index) {
   static std::array<std::array<std::atomic_flag, 2>, RIVER_SHADERS.size()> drawn = {};
   if (!drawn[shader][hash_index].test_and_set(std::memory_order_relaxed)) {
@@ -255,25 +294,125 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   if (!traces) return;
   auto* list_state = cmd_list->get_private_data<ListState>();
   if (list_state == nullptr) return;
-  if (const uint64_t scene = engine::views::GetScope().owner.scene; list_state->scene != scene) {
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
+  const uint64_t scene = engine::views::GetScope().owner.scene;
+  const bool first_draw = list_state->scene != scene;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
+  D3D11_TEXTURE2D_DESC depth_description = {};
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  if (first_draw) {
     context->PSGetShaderResources(SCENE_DEPTH_SLOT, 1u, &scene_depth);
     if (scene_depth == nullptr) return;
     list_state->scene = scene;
     list_state->pyramid_input.Reset();
+    list_state->record_output.Reset();
+    list_state->flow_steps_input.Reset();
     Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
     scene_depth->GetResource(&depth_resource);
     Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_texture;
     if (FAILED(depth_resource.As(&depth_texture))) return;
-    D3D11_TEXTURE2D_DESC depth_description = {};
     depth_texture->GetDesc(&depth_description);
+    context->GetDevice(&device);
+  }
+  if (first_draw && reconstruction::state::IsEnabled()) {
+    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
+    bool record_created = false;
+    {
+      const std::unique_lock lock(surface_record::state.mutex);
+      // Setting Water to Vanilla since the check above has released the record.
+      if (!enhanced.load(std::memory_order_acquire)) return;
+      if (surface_record::state.width != depth_description.Width || surface_record::state.height != depth_description.Height) {
+        surface_record::state.width = depth_description.Width;
+        surface_record::state.height = depth_description.Height;
+        surface_record::state.input.Reset();
+        surface_record::state.output.Reset();
+        const D3D11_TEXTURE2D_DESC record_description = {
+            .Width = depth_description.Width,
+            .Height = depth_description.Height,
+            .MipLevels = 1u,
+            .ArraySize = 1u,
+            .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+            .SampleDesc = {.Count = 1u},
+            .Usage = D3D11_USAGE_DEFAULT,
+            .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+        };
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> record;
+        record_created = SUCCEEDED(device->CreateTexture2D(&record_description, nullptr, &record))
+                         && SUCCEEDED(device->CreateShaderResourceView(record.Get(), nullptr, &surface_record::state.input))
+                         && SUCCEEDED(device->CreateUnorderedAccessView(record.Get(), nullptr, &surface_record::state.output));
+        if (!record_created) {
+          surface_record::state.input.Reset();
+          surface_record::state.output.Reset();
+          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the surface record; flowing water keeps motion vectors that say it is still.");
+        }
+      }
+      record_output = surface_record::state.output;
+    }
+    // A new texture's contents are undefined, and Present clears only from the
+    // next frame on.
+    if (record_created) {
+      const std::array<float, 4> no_water = {};
+      context->ClearUnorderedAccessViewFloat(record_output.Get(), no_water.data());
+    }
+    Microsoft::WRL::ComPtr<ID3D11Buffer> flow_steps;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flow_steps_input;
+    {
+      const std::unique_lock lock(state.mutex);
+      // Setting Water to Vanilla since the check above has released the state.
+      if (!enhanced.load(std::memory_order_acquire)) return;
+      if (state.flow_steps == nullptr && !state.flow_steps_failed) {
+        const D3D11_BUFFER_DESC steps_description = {.ByteWidth = sizeof(FlowSteps), .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
+        D3D11_SHADER_RESOURCE_VIEW_DESC steps_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+        steps_view.Buffer.NumElements = sizeof(FlowSteps) / (4u * sizeof(float));
+        if (FAILED(device->CreateBuffer(&steps_description, nullptr, &state.flow_steps))
+            || FAILED(device->CreateShaderResourceView(state.flow_steps.Get(), &steps_view, &state.flow_steps_input))) {
+          state.flow_steps.Reset();
+          state.flow_steps_input.Reset();
+          state.flow_steps_failed = true;
+          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the scroll steps; flowing water keeps motion vectors that say it is still.");
+        }
+      }
+      flow_steps = state.flow_steps;
+      flow_steps_input = state.flow_steps_input;
+    }
+    // The draws' offsets are this frame's, which the engine has updated by now.
+    // A deferred context may map a dynamic buffer only to discard or append.
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (record_output != nullptr && flow_steps != nullptr && SUCCEEDED(context->Map(flow_steps.Get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) {
+      FlowSteps uploaded;
+      {
+        const std::shared_lock lock(engine::river_scroll::history.mutex);
+        uploaded.count = {static_cast<float>(std::min<uint64_t>(engine::river_scroll::history.updates, uploaded.steps.size()))};
+        for (size_t index = 0u; index < uploaded.steps.size(); ++index) {
+          uploaded.steps[index] = engine::river_scroll::history.steps[(engine::river_scroll::history.next + uploaded.steps.size() - 1u - index) % uploaded.steps.size()];
+        }
+      }
+      std::memcpy(mapped.pData, &uploaded, sizeof(uploaded));
+      context->Unmap(flow_steps.Get(), 0u);
+      list_state->record_output = std::move(record_output);
+      list_state->flow_steps_input = std::move(flow_steps_input);
+    }
+  }
+  if (list_state->record_output != nullptr) {
+    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+    const bool slot_free = std::ranges::all_of(targets.begin() + SURFACE_RECORD_SLOT, targets.end(), [](const auto* target) { return target == nullptr; });
+    for (auto* target : targets) {
+      if (target != nullptr) {
+        target->Release();
+      }
+    }
+    if (slot_free) {
+      context->PSSetShaderResources(DEPTH_PYRAMID_SLOT + FLOW_STEPS, 1u, list_state->flow_steps_input.GetAddressOf());
+      context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, list_state->record_output.GetAddressOf(), nullptr);
+      record_bound = true;
+    }
+  }
+  if (first_draw) {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
     DepthPyramidInputs level_inputs;
     DepthPyramidOutputs level_outputs;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> pyramid_shader;
     {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      context->GetDevice(&device);
       const std::unique_lock lock(state.mutex);
       // Setting Water to Vanilla since the check above has released the state.
       if (!enhanced.load(std::memory_order_acquire)) return;
@@ -351,10 +490,16 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
 
 inline void OnRiverDrawn(reshade::api::command_list* cmd_list) {
   if (!displaced_inputs.has_value()) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
   std::ranges::transform(*displaced_inputs, previous.begin(), [](const auto& view) { return view.Get(); });
-  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, previous.data());  // NOLINT(performance-no-int-to-ptr)
+  context->PSSetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, previous.data());
   displaced_inputs.reset();
+  if (record_bound) {
+    ID3D11UnorderedAccessView* const no_output = nullptr;
+    context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, &no_output, nullptr);
+    record_bound = false;
+  }
 }
 
 // Marks where each cube the river draws found unmarked shows sky

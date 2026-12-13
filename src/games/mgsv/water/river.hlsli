@@ -24,6 +24,7 @@
 
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../atmosphere/fog/fog_read.hlsli"
+#include "../rendering/motion.hlsli"
 #include "../shared.h"
 #include "../sky/atmosphere.hlsli"
 
@@ -351,6 +352,28 @@ static const uint WATER_STRETCH_STEPS = 16u;
 // mean. Bound with the sky environment map.
 TextureCube<float4> cube_sky : register(t20);
 static const float CUBE_SKY_LAST_LEVEL = 6.0;
+
+// While temporal reconstruction runs (water.hpp): the engine's latest scroll
+// steps (their count, then each step's offsets and change, newest first) and
+// the surface record (water/surface_record.hpp), which comes after the
+// shader's two outputs.
+Buffer<float4> flow_steps : register(t21);
+RWTexture2D<float4> surface_record : register(u2);
+
+// How far the engine moved a draw's scroll offsets this frame: the change of
+// the step that left them.
+float4 ScrollChange(float4 offsets) {
+  const uint step_count = uint(flow_steps.Load(0).x);
+  float4 change = 0.0;
+  [loop]
+  for (uint index = 0u; index < step_count; ++index) {
+    if (all(flow_steps.Load(1u + 2u * index) == offsets)) {
+      change = flow_steps.Load(2u + 2u * index);
+      break;
+    }
+  }
+  return change;
+}
 static const float3 CUBE_FACES[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
 
 static const float WATER_INDEX = 1.333;
@@ -476,6 +499,12 @@ float TraceMirror(float3 origin, float3 direction, int2 receiver, float2 surface
 }
 #endif
 
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+// A pixel shader that writes an unordered-access view runs before the depth
+// test unless the test is forced first; the record must hold only water that
+// passed it. The rivers write no depth and discard nothing.
+[earlydepthstencil]
+#endif
 void main(
     float4 vertex_color: COLOR0,
     float4 position: SV_Position,
@@ -733,6 +762,8 @@ void main(
     const float lobe = sqrt(min(0.5 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18));
     // The water's plane for the trace, here with the other derivatives.
     const float2 surface_slope = float2(ddx(1.0 / base_position.z), ddy(1.0 / base_position.z));
+    const float2 uv_dx = ddx(uv);
+    const float2 uv_dy = ddy(uv);
 
     // The mirror ray, kept above the surface's plane: a ray the ripples turn
     // below it would meet the bed in the trace and the ground in the cube.
@@ -806,6 +837,23 @@ void main(
       color = float4(hit_weight * met + (1.0 - hit_weight) * unmet, 1.0);
       edge = 1.0;
       edge_second = 1.0;
+    }
+
+    // The surface record, where the water covers most of the pixel. A tap
+    // reads its texture at uv x scale + offset, so its pattern moved by
+    // -change / scale in uv over the frame. The two taps of the normal map
+    // move at different rates and one motion vector can follow only their
+    // mean; foam moves with the second layer's taps. The uv's derivatives
+    // carry the motion to the screen.
+    if (flow_steps.Load(0).x != 0.0 && color.w * edge > 0.5) {
+      const float4 change = ScrollChange(normal_offset_uv);
+      float2 uv_motion = -0.5 * (change.xy / normal_uv_scale.x + change.zw / (normal_uv_scale.y * 0.97));
+#if RIVER_KIND == RIVER_TWO_LAYER
+      const float4 foam_change = ScrollChange(second_offset_uv);
+      uv_motion = lerp(uv_motion, -0.5 * (foam_change.xy / second_uv_scale.x + foam_change.zw / second_uv_scale.y), foam);
+#endif
+      const float2 motion = float2(uv_motion.x * uv_dy.y - uv_dy.x * uv_motion.y, uv_dx.x * uv_motion.y - uv_motion.x * uv_dx.y) / (uv_dx.x * uv_dy.y - uv_dy.x * uv_dx.y);
+      surface_record[uint2(position.xy)] = float4(BoundPreciseMotion(motion, g_psSystem.m_renderInfo.xy), position.z, 1.0);
     }
   } else
 #endif

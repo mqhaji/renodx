@@ -144,6 +144,8 @@ enum class Entry : uint8_t {
   TERRAIN_DECAL_DRAW_ON_JOB,
   TERRAIN_DECAL_SET_INPUT,
   TERRAIN_DECAL_SET_INPUT_RETURN,
+  // The scroll of the river materials' textures (engine/river_scroll.hpp).
+  RIVER_SCROLL_UPDATE,
 
   // Read only to verify structure fields; never hooked.
   SHADOW_CONSTANT_REGISTER_DUPLICATE,
@@ -286,6 +288,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::TERRAIN_DECAL_DRAW_ON_JOB, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob", .rva = 0x275280u, .bytes = "40 53 55 56 57 41 54 41 55 41 56 41 57 48 81 EC"},
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT, .name = "fox::gr::dg::BuildTerrainDecalJob::SetInputBuildParameters", .rva = 0x2D18D0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48"},
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob: return from SetInputBuildParameters", .rva = 0x2755CAu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
+    {.entry = Entry::RIVER_SCROLL_UPDATE, .name = "tpp::ef::PrimRiverModelUvScrollParam::Update", .rva = 0x6E9110u, .bytes = "40 53 48 83 EC 40 0F 28 C1 0F 29 74 24 30 F3 0F 10 35 ?? ?? ?? ?? 48 8B D9 F3 0F 59 41 10"},
 
     // Read only to verify structure fields; never hooked.
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_DUPLICATE, .name = "fox::gr::dg::ShadowConstantRegister::Duplicate", .rva = 0x2C5790u, .bytes = "40 55 56 57 48 81 EC A0 00 00 00 48 C7 44 24 28 FE FF FF FF"},

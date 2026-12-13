@@ -52,6 +52,7 @@
 #include "engine/motion_vectors.hpp"
 #include "engine/post_filter.hpp"
 #include "engine/render_targets.hpp"
+#include "engine/river_scroll.hpp"
 #include "engine/sky_state.hpp"
 #include "engine/sun_steps.hpp"
 #include "engine/views.hpp"
@@ -91,6 +92,7 @@
 #include "shaders.hpp"
 #include "shared.h"
 #include "sky/runtime.hpp"
+#include "water/surface_record.hpp"
 #include "water/water.hpp"
 
 namespace {
@@ -502,6 +504,21 @@ void OnPresent(
         mgsv::water::Destroy();
       }
       mgsv::water::MarkCubeSkies(queue->get_immediate_command_list());
+      // Flowing water's motion vectors need the engine's scroll steps; the
+      // hook goes in the first time Water is Enhanced.
+      static bool river_scroll_tried = false;
+      if (water_enhanced && !std::exchange(river_scroll_tried, true)) {
+        mgsv::engine::river_scroll::Install();
+      }
+      // The frame's river draws have run, and its reconstruction has read
+      // their record.
+      {
+        const std::shared_lock record_lock(mgsv::water::surface_record::state.mutex);
+        if (mgsv::water::surface_record::state.output != nullptr) {
+          const std::array<float, 4> no_water = {};
+          reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native())->ClearUnorderedAccessViewFloat(mgsv::water::surface_record::state.output.Get(), no_water.data());  // NOLINT(performance-no-int-to-ptr)
+        }
+      }
       // Continuous needs Enhanced shadows, so installing with them covers both.
       mgsv::engine::sun_steps::continuous.store(sun_continuous, std::memory_order_relaxed);
       if (!mgsv::engine::sun_steps::true_elevation.exchange(shadows_enhanced, std::memory_order_relaxed) && shadows_enhanced) {
@@ -612,6 +629,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::local_lights::BOX_REQUIREMENT,
                  mgsv::engine::sun_steps::REQUIREMENT,
                  mgsv::engine::sky_state::REQUIREMENT,
+                 mgsv::engine::river_scroll::REQUIREMENT,
              }) {
           if (mgsv::engine::Verified(requirement)) continue;
           unavailable.append(unavailable.empty() ? "" : ", ").append(requirement.feature);
@@ -682,6 +700,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       break;
     case DLL_PROCESS_DETACH:
+      mgsv::engine::river_scroll::Detach();
       mgsv::engine::sky_state::Detach();
       mgsv::engine::sun_steps::Detach();
       mgsv::engine::post_filter::Detach();

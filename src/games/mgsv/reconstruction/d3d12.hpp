@@ -7,8 +7,10 @@
 // method's evaluation and the output encoding (encode_reconstruction) then run
 // together on the D3D12 bridge's queue.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -27,8 +29,10 @@
 #include <embed/prepare_reconstruction.h>
 
 #include "../engine/post_filter.hpp"
+#include "../engine/river_scroll.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
+#include "../water/surface_record.hpp"
 #include "frame_inputs.hpp"
 #include "logging.hpp"
 #include "probe_api.hpp"
@@ -58,6 +62,10 @@ struct Runtime {
   std::array<compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
   UINT width = 0u;
   UINT height = 0u;
+  // The engine's river scroll updates as of the last preparation, and how many
+  // preparations in a row saw none, counted to two.
+  uint64_t river_scroll_updates = 0u;
+  uint32_t river_scroll_pauses = 0u;
 };
 
 // Used only under the submission execution lock, including at Present and
@@ -278,14 +286,33 @@ template <typename Record>
   Check(context->Map(runtime.constants.Get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped), "Map reconstruction constants");
   std::memcpy(mapped.pData, &constants, sizeof(constants));
   context->Unmap(runtime.constants.Get(), 0u);
+  // Water's surface record, when the river draws wrote one at this size while
+  // the engine scrolls the rivers: while the game is paused the draws' offsets
+  // still match the last steps, and still water would be given their flow.
+  // The engine scrolls on another thread, so one preparation can see no
+  // update and the next one two; only two in a row without one mean a pause.
+  uint64_t river_scroll_updates = 0u;
+  {
+    const std::shared_lock lock(engine::river_scroll::history.mutex);
+    river_scroll_updates = engine::river_scroll::history.updates;
+  }
+  runtime.river_scroll_pauses = (std::exchange(runtime.river_scroll_updates, river_scroll_updates) != river_scroll_updates ? 0u : std::min(runtime.river_scroll_pauses + 1u, 2u));
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> surface_record;
+  if (runtime.river_scroll_pauses < 2u) {
+    const std::shared_lock lock(water::surface_record::state.mutex);
+    if (water::surface_record::state.width == width && water::surface_record::state.height == height) {
+      surface_record = water::surface_record::state.input;
+    }
+  }
   // ReShade's D3D11 handles are native COM pointers. Only this boundary touches
   // game bindings; the SDK adapters receive D3D12 resources and commands.
   // NOLINTBEGIN(performance-no-int-to-ptr)
-  const std::array<ID3D11ShaderResourceView*, 4> srvs = {
+  const std::array<ID3D11ShaderResourceView*, 5> srvs = {
       reinterpret_cast<ID3D11ShaderResourceView*>(inputs.color_srv.handle),
       reinterpret_cast<ID3D11ShaderResourceView*>(inputs.velocity_srv.handle),
       reinterpret_cast<ID3D11ShaderResourceView*>(inputs.depth_srv.handle),
       reinterpret_cast<ID3D11ShaderResourceView*>(inputs.object_velocity_srv.handle),
+      surface_record.Get(),
   };
   // NOLINTEND(performance-no-int-to-ptr)
   std::array<ID3D11UnorderedAccessView*, 4> uavs = {
@@ -301,7 +328,7 @@ template <typename Record>
   context->Dispatch((inputs.render_width + 7u) / 8u, (inputs.render_height + 7u) / 8u, 1u);
   uavs.fill(nullptr);
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
-  const std::array<ID3D11ShaderResourceView*, 4> empty = {};
+  const std::array<ID3D11ShaderResourceView*, 5> empty = {};
   context->CSSetShaderResources(0u, static_cast<UINT>(empty.size()), empty.data());
   rendering::d3d12_timing::CpuSubmission::EndPart("input preparation");
   rendering::d3d12_bridge::SubmissionTiming submission_timing;
