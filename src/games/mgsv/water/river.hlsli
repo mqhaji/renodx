@@ -300,6 +300,14 @@ static const uint WATER_STRETCH_STEPS = 16u;
 // screen so fades into the reflections, and nothing is guessed past the edge:
 // a guess there changes with every turn of the camera.
 static const float WATER_EDGE_FADE = 0.1;
+// The drawn sun and moon are not reflected: the sun's specular light is their
+// reflection, with the disc on screen or off. Sky on screen within this angle
+// of the light, in radians, and less so up to twice it, gives way to the sky
+// environment map's sky, which has no disc, by how far it is past this many
+// times the map's. The sky draws the discs at the atmosphere's sun, 1.5 to
+// 1.8 degrees above the light where measured, and the moon's is 2 across.
+static const float WATER_DISC_REACH = 0.07;
+static const float WATER_DISC_LEVEL = 4.0;
 
 // The pixel nearest to one whose surface covers a ray's far end that shows
 // the scene behind that cover: a surface at least a tenth and half a meter
@@ -910,10 +918,21 @@ void main(
       // less, so its detail does not streak.
       const float max_footprint = WATER_MAX_FOOTPRINT * g_psSystem.m_renderInfo.y;
       const float footprint = min(lobe * length(hit - position.xy) + (stretched ? (1.0 - hit_weight) * max_footprint : 0.0), max_footprint);
+      const float3 light_view = mul(float4(sun_direction, 0.0), g_psScene.m_view).xyz;
+      // The map's sky as the scene copy would show it, under the fog.
+      const float3 sky_seen = max(open_sky + fog.rgb, 1e-6);
       [unroll]
       for (int tap = 0; tap < 4; ++tap) {
-        const int2 tap_pixel = clamp(int2(hit + footprint * FOOTPRINT_TAPS[tap]), 0, int2(g_psSystem.m_renderInfo.xy) - 1);
-        hit_light += 0.25 * renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(tap_pixel, 0)).xyz));
+        const int3 tap_pixel = int3(clamp(int2(hit + footprint * FOOTPRINT_TAPS[tap]), 0, int2(g_psSystem.m_renderInfo.xy) - 1), 0);
+        float3 tap_light = renodx::color::srgb::Decode(max(0.0, scene_copy.Load(tap_pixel).xyz));
+        if (cube_sky_mean.a > 0.0 && !(depth_texture.Load(tap_pixel).x > 0.0)) {
+          // The disc (WATER_DISC_REACH), by the tap's direction in view space.
+          const float2 tap_clip = (float2(tap_pixel.xy) + 0.5) / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+          const float3 tap_view = normalize(float3(tap_clip / float2(g_psScene.m_projection[0][0], g_psScene.m_projection[1][1]), 1.0 / g_psScene.m_projection[2][3]));
+          const float near_light = 1.0 - smoothstep(WATER_DISC_REACH, 2.0 * WATER_DISC_REACH, length(tap_view - light_view));
+          tap_light = lerp(tap_light, sky_seen, near_light * saturate(tap_light / (WATER_DISC_LEVEL * sky_seen) - 1.0));
+        }
+        hit_light += 0.25 * tap_light;
       }
     }
     // The panorama fills what the screen does not supply.
