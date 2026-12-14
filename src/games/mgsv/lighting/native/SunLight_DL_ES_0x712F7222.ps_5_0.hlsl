@@ -292,18 +292,23 @@ void main(
   r0.xyz = r0.xyz;
   // The terrain shades this light as the shadowed sun's port shades its
   // light past the cascades: diffuse in full, direct specular and the
-  // environment term down to the light's floors.
+  // environment term down to the light's floors. The contact shadow shades
+  // it with the terrain's.
+  const BendShadow contact_shadow = ReadBendShadow(v0.xy, 0u, g_DepthTexture);
   const float terrain_visibility = TerrainSunVisibility(mul(float4(view_position, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
   // The clouds shade it as a shadow does (atmosphere/clouds/cloud_shadow.hlsli).
-  const float visibility = terrain_visibility * CloudShadow(cloud_shadow_map, g_samplerLinear_Wrap_s, view_position, g_psScene.m_view, g_psLight.m_lightParams[0].xyz);
-  r0.w = max(g_psLight.m_lightParams[2].x, visibility);
+  const float visibility = terrain_visibility * contact_shadow.visibility * CloudShadow(cloud_shadow_map, g_samplerLinear_Wrap_s, view_position, g_psScene.m_view, g_psLight.m_lightParams[0].xyz);
+  // The game's floors keep part of the sun's specular light, and of the sky's
+  // reflection, in shadow. Enhanced shadows drop them: a caster blocks the
+  // sun's highlight as it blocks its diffuse light, and the sun's shadow says
+  // nothing about the sky.
+  r0.w = CUSTOM_MGSV_ENHANCED_SHADOWS ? 1.0 : max(g_psLight.m_lightParams[2].x, visibility);
   r0.w = g_psLight.m_lightParams[2].y * r0.w;
   r1.xyz = float3(-0, -0, -0) + r1.xyz;
   r0.xyz = r0.xyz * r0.www;
   const float3 environment_specular = r0.xyz;
-  const BendShadow contact_shadow = ReadBendShadow(v0.xy, 0u, g_DepthTexture);
-  r1.xyz *= contact_shadow.visibility * visibility;
-  r2.xyz *= contact_shadow.visibility * max(g_psLight.m_lightParams[7].x, visibility);
+  r1.xyz *= visibility;
+  r2.xyz *= CUSTOM_MGSV_ENHANCED_SHADOWS ? visibility : max(g_psLight.m_lightParams[7].x, visibility);
   ApplyBendDebug(contact_shadow, r1.xyz, r2.xyz);
   r0.xyz = r2.xyz + r0.xyz;
   r1.xyz = r1.xyz;

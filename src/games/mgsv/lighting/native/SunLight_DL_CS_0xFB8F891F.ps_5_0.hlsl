@@ -377,8 +377,11 @@ void main(
   if (r0.y > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
     terrain_visibility = TerrainSunVisibility(mul(float4(r6.xyz, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
   }
+  // The darker of the map's and the contact shadow (screen_space_shadows.hlsli).
+  // Past the cascades the contact shadow darkens the far shadow instead.
+  r0.x = min(r0.x, contact_shadow.visibility);
   r0.z = -r0.x;
-  r0.z = terrain_visibility + r0.z;
+  r0.z = terrain_visibility * contact_shadow.visibility + r0.z;
   r0.y = r0.y * r0.z;
   r0.x = r0.x + r0.y;
   r0.y = g_psLight.m_lightParams[6].w;
@@ -419,7 +422,9 @@ void main(
   r0.x = r0.x;
   r0.x = r0.x;
   r0.x = r0.x;
-  r0.y = g_psLight.m_lightParams[7].x;
+  // Enhanced shadows drop the game's specular floor: a caster blocks the sun's
+  // highlight as it blocks its diffuse light.
+  r0.y = CUSTOM_MGSV_ENHANCED_SHADOWS ? 0.0 : g_psLight.m_lightParams[7].x;
   r0.y = max(r0.y, r0.x);
   r0.y = r0.y;
   r2.xyz = r2.xyz;
@@ -561,9 +566,6 @@ void main(
   r0.xyzw = r0.xyzw;
   o0.xyzw = r0.xyzw;
   o1.xyzw = r1.xyzw;
-  // Apply the contact shadow to RGB only; native output alpha stays as written.
-  o0.rgb *= contact_shadow.visibility;
-  o1.rgb *= contact_shadow.visibility;
   ApplyBendDebug(contact_shadow, o0.rgb, o1.rgb);
   if (map_debug) {
     o0.rgb = PcssDebug(filtered_shadow, uint(CUSTOM_SHADOW_MAP_DEBUG_VIEW), PCSS_MAX_RADIUS);

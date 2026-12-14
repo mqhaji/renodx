@@ -304,8 +304,11 @@ void main(
   if (r0.y > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
     terrain_visibility = TerrainSunVisibility(mul(float4(r5.xyz, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
   }
+  // The darker of the map's and the contact shadow (screen_space_shadows.hlsli).
+  // Past the cascades the contact shadow darkens the far shadow instead.
+  r0.x = min(r0.x, contact_shadow.visibility);
   r0.z = -r0.x;
-  r0.z = terrain_visibility + r0.z;
+  r0.z = terrain_visibility * contact_shadow.visibility + r0.z;
   r0.y = r0.y * r0.z;
   r0.x = r0.x + r0.y;
   r0.y = g_psLight.m_lightParams[6].w;
@@ -343,7 +346,11 @@ void main(
   r0.y = 1 + r0.y;
   r0.y = r0.y * r0.y;
   r0.x = r0.x * r0.y;
-  r0.y = g_psLight.m_lightParams[7].x;
+  // The game's floors keep part of the sun's specular light, and of the sky's
+  // reflection, in shadow. Enhanced shadows drop them: a caster blocks the
+  // sun's highlight as it blocks its diffuse light, and the sun's shadow says
+  // nothing about the sky.
+  r0.y = CUSTOM_MGSV_ENHANCED_SHADOWS ? 0.0 : g_psLight.m_lightParams[7].x;
   r0.y = max(r0.y, r0.x);
   r4.xyz = r6.xyz;
   r0.z = dot(r4.xyz, r2.xyz);
@@ -450,11 +457,11 @@ void main(
   r0.z = r0.z * r3.x;
   r1.xyz = r1.xzw * r0.zzz;
   r1.xyz = r1.xyz * r5.xyz;
-  r2.xyz = r3.yzw * (r0.x * contact_shadow.visibility);
+  r2.xyz = r3.yzw * r0.xxx;
   r2.xyz = float3(1, 1, 1) * r2.xyz;
-  r0.yzw = r4.xyz * (r0.y * contact_shadow.visibility);
+  r0.yzw = r4.xyz * r0.yyy;
   r0.yzw = float3(1, 1, 1) * r0.yzw;
-  r0.x = max(g_psLight.m_lightParams[2].x, r0.x);
+  r0.x = CUSTOM_MGSV_ENHANCED_SHADOWS ? 1.0 : max(g_psLight.m_lightParams[2].x, r0.x);
   r0.x = g_psLight.m_lightParams[2].y * r0.x;
   r2.xyz = float3(-0, -0, -0) + r2.xyz;
   r1.xyz = r1.xyz * r0.xxx;

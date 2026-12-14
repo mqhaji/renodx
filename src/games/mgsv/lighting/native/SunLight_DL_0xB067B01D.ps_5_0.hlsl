@@ -269,10 +269,10 @@ void main(
   const float terrain_visibility = TerrainSunVisibility(mul(float4(view_position, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp_s);
   // The clouds shade it as a shadow does (atmosphere/clouds/cloud_shadow.hlsli).
   const float visibility = terrain_visibility * CloudShadow(cloud_shadow_map, g_samplerLinear_Wrap_s, view_position, g_psScene.m_view, g_psLight.m_lightParams[0].xyz);
-  o0.rgb *= visibility;
-  o1.rgb *= max(g_psLight.m_lightParams[7].x, visibility);
   // Contact shadows darken RGB only; native output alpha stays as written.
-  ApplyBendShadow(v0.xy, 0u, g_DepthTexture, o0.rgb, o1.rgb);
+  // Enhanced shadows drop the game's specular floor: a caster blocks the sun's
+  // highlight as it blocks its diffuse light.
+  ApplyBendShadow(v0.xy, 0u, g_DepthTexture, o0.rgb, o1.rgb, visibility, CUSTOM_MGSV_ENHANCED_SHADOWS ? 0.0 : g_psLight.m_lightParams[7].x);
   if (CUSTOM_TERRAIN_SHADOW_DEBUG) {
     o0.rgb = TerrainShadowDebug(terrain_visibility);
     o1.rgb = 0.0;

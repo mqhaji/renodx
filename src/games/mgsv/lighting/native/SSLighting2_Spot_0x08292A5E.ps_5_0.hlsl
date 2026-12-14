@@ -201,7 +201,8 @@ void main(
   r0.y = 1 + r0.y;
   r0.y = r1.w * r0.y;
   r0.x = r0.x + r0.y;
-  const float shadow_visibility = (1.0 + (r0.x - 1.0) * g_psLight.m_lightParams[8].z) * contact_shadow.visibility;
+  // The darker of the map's and the contact shadow (screen_space_shadows.hlsli).
+  const float shadow_visibility = min(1.0 + (r0.x - 1.0) * g_psLight.m_lightParams[8].z, contact_shadow.visibility);
   // Skip fully shadowed pixels. The ddx/ddy above must run for the whole quad
   // before any pixel exits; the material and BRDF lookups below need no
   // derivatives because those textures have one mip level.

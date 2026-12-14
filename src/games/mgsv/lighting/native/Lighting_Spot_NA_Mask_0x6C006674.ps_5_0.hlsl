@@ -430,9 +430,12 @@ void main(
   r0.x = -1 + r0.x;
   r0.x = g_psLight.m_lightParams[8].z * r0.x;
   r0.x = 1 + r0.x;
+  // The darker of the map's and the contact shadow (screen_space_shadows.hlsli).
+  r0.x = min(r0.x, contact_shadow.visibility);
   r0.y = -1 + r0.y;
   r0.y = g_psLight.m_lightParams[8].z * r0.y;
   r0.y = 1 + r0.y;
+  r0.y = min(r0.y, contact_shadow.visibility);
   r0.xzw = r2.xyz * r0.xxx;
   r1.y = g_psLight.m_lightParams[8].y;
   r0.xzw = r1.yyy * r0.xzw;
@@ -467,9 +470,6 @@ void main(
   r2.xyzw = r2.xyzw;
   o0.xyzw = r2.xyzw;
   o1.xyzw = r0.xyzw;
-  // Apply the contact shadow to RGB only; native output alpha stays as written.
-  o0.rgb *= contact_shadow.visibility;
-  o1.rgb *= contact_shadow.visibility;
   ApplyBendDebug(contact_shadow, o0.rgb, o1.rgb);
   if (map_debug) {
     o0.rgb = PcssDebug(filtered_shadow, uint(CUSTOM_SHADOW_MAP_DEBUG_VIEW), PCSS_MAX_RADIUS);

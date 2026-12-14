@@ -377,7 +377,10 @@ void main(
   r0.zw = g_psLight.m_lightParams[3].zw * r8.xy;
   r0.zw = float2(0.5, 0.5) + r0.zw;
   r0.z = g_WorldShadowMask.Sample(g_samplerLinear_Wrap_s, r0.zw).x;
-  r0.z = r0.z;
+  // The darker of the map's and the contact shadow (screen_space_shadows.hlsli).
+  // Past the cascades the contact shadow darkens the world shadow mask instead.
+  r0.x = min(r0.x, contact_shadow.visibility);
+  r0.z *= contact_shadow.visibility;
   r0.w = -r0.x;
   r0.z = r0.z + r0.w;
   r0.y = r0.y * r0.z;
@@ -411,7 +414,11 @@ void main(
   r0.x = r0.x;
   r0.x = r0.x;
   r0.x = r0.x;
-  r0.y = g_psLight.m_lightParams[7].x;
+  // The game's floors keep part of the sun's specular light, and of the sky's
+  // reflection, in shadow. Enhanced shadows drop them: a caster blocks the
+  // sun's highlight as it blocks its diffuse light, and the sun's shadow says
+  // nothing about the sky.
+  r0.y = CUSTOM_MGSV_ENHANCED_SHADOWS ? 0.0 : g_psLight.m_lightParams[7].x;
   r0.y = max(r0.y, r0.x);
   r0.y = r0.y;
   r2.xyz = r2.xyz;
@@ -579,14 +586,11 @@ void main(
   r2.xyz = r2.xyz;
   r0.yzw = r0.yzw;
   r1.xyz = r1.xyz;
-  r0.x = max(g_psLight.m_lightParams[2].x, r0.x);
+  r0.x = CUSTOM_MGSV_ENHANCED_SHADOWS ? 1.0 : max(g_psLight.m_lightParams[2].x, r0.x);
   r0.x = g_psLight.m_lightParams[2].y * r0.x;
   r2.xyz = float3(-0, -0, -0) + r2.xyz;
   r1.xyz = r1.xyz * r0.xxx;
   const float3 environment_specular = r1.xyz;
-  // Contact shadows affect direct light; the environment keeps its native mask.
-  r2.xyz *= contact_shadow.visibility;
-  r0.yzw *= contact_shadow.visibility;
   ApplyBendDebug(contact_shadow, r2.xyz, r0.yzw);
   r0.xyz = r1.xyz + r0.yzw;
   r2.xyz = r2.xyz;

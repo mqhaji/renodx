@@ -225,8 +225,12 @@ BendShadow ReadBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth
   return result;
 }
 
-// Normal rendering combines contact and map visibility before coloring the light.
-// Diagnostics replace only direct RGB; environment reflections and alpha stay intact.
+// A light with a shadow map takes the darker of the map's and the contact
+// shadow: both see the casters near the surface, so their product would shade
+// twice where they see the same one. The terrain's, the world mask's and the
+// clouds' shadows come from casters the contact trace does not reach, and
+// multiply. Diagnostics replace only direct RGB; environment reflections and
+// alpha stay intact.
 void ApplyBendDebug(BendShadow shadow, inout float3 diffuse, inout float3 specular) {
   if (shadow.diagnostic) {
     diffuse = shadow.valid ? shadow.debug_value.xxx : float3(1.0, 0.0, 1.0);
@@ -235,16 +239,19 @@ void ApplyBendDebug(BendShadow shadow, inout float3 diffuse, inout float3 specul
 }
 
 // Applies a light's contact shadow to its finished direct light, for a light
-// without a shadow map. A pixel the light does not reach (outside its cone or
-// range, or facing away) has nothing to darken, so its mask is not read; most
-// pixels of a local light's draw are such pixels. The contact debug views
-// write every pixel.
-void ApplyBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth, inout float3 diffuse, inout float3 specular) {
+// without a shadow map, times its other shadows' visibility; specular light
+// keeps at least the light's floor. A pixel the light does not reach (outside
+// its cone or range, or facing away) has nothing to darken, so its mask is not
+// read; most pixels of a local light's draw are such pixels. The contact debug
+// views write every pixel.
+void ApplyBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth, inout float3 diffuse, inout float3 specular,
+                     float visibility = 1.0, float specular_floor = 0.0) {
   [branch]
   if (any(diffuse != 0.0) || any(specular != 0.0) || CUSTOM_CONTACT_SHADOW_DEBUG_VIEW != 0.0) {
     const BendShadow contact_shadow = ReadBendShadow(pixel, light_type, depth);
-    diffuse *= contact_shadow.visibility;
-    specular *= contact_shadow.visibility;
+    const float shadow = visibility * contact_shadow.visibility;
+    diffuse *= shadow;
+    specular *= max(specular_floor, shadow);
     ApplyBendDebug(contact_shadow, diffuse, specular);
   }
 }
