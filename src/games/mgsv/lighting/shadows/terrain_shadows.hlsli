@@ -52,8 +52,10 @@ float TerrainShadowVisibility(float2 top_and_distance, float height, float spaci
 }
 
 // The sun's or moon's visibility over the terrain at a world position: 1
-// without valid levels or past their reach.
+// without valid levels or past their reach. Its inputs are bound only under
+// Enhanced shadows.
 float TerrainSunVisibility(float3 world_position, SamplerState linear_clamp) {
+  if (!CUSTOM_MGSV_ENHANCED_SHADOWS) return 1.0;
   const float4 light = terrain_shadow_record[0];
   if (light.w < 0.5) return 1.0;
   const float4 far_level = terrain_shadow_record[1];

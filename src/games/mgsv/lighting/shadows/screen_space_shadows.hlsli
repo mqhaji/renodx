@@ -238,20 +238,15 @@ void ApplyBendDebug(BendShadow shadow, inout float3 diffuse, inout float3 specul
   }
 }
 
-// Applies a light's contact shadow to its finished direct light, for a light
-// without a shadow map, times its other shadows' visibility; specular light
-// keeps at least the light's floor. A pixel the light does not reach (outside
-// its cone or range, or facing away) has nothing to darken, so its mask is not
-// read; most pixels of a local light's draw are such pixels. The contact debug
-// views write every pixel.
-void ApplyBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth, inout float3 diffuse, inout float3 specular,
-                     float visibility = 1.0, float specular_floor = 0.0) {
+// Applies a local light's contact shadow to its finished direct light, for a
+// light without a shadow map. Most pixels of its draw get no light, so their
+// mask is not read; the contact debug views write every pixel.
+void ApplyBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth, inout float3 diffuse, inout float3 specular) {
   [branch]
   if (any(diffuse != 0.0) || any(specular != 0.0) || CUSTOM_CONTACT_SHADOW_DEBUG_VIEW != 0.0) {
     const BendShadow contact_shadow = ReadBendShadow(pixel, light_type, depth);
-    const float shadow = visibility * contact_shadow.visibility;
-    diffuse *= shadow;
-    specular *= max(specular_floor, shadow);
+    diffuse *= contact_shadow.visibility;
+    specular *= contact_shadow.visibility;
     ApplyBendDebug(contact_shadow, diffuse, specular);
   }
 }

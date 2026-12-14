@@ -25,7 +25,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `rendering/terrain.hpp`, `rendering/terrain.hlsli` | The terrain's tile map, height atlas and constants kept from the game's terrain draws, the mark of each main view build that drew terrain, and the height lookup; the fog and the terrain's sun shadow read them |
 | `materials/capture.hpp`, `materials/native/` | Records for the 59 materials that bake a cube map into albedo, their ports, the two rain ports, and the registration inventory |
 | `materials/brdf.hlsli`, `lighting/reflections/sssr_brdf.cs_6_8.hlsl` | Native material decoding, reciprocal GGX response, and one-time integration table; [material contracts](../materials/README.md) describe producers, palette fields, and conversion limits |
-| `lighting/native/` | Native direct/environment light ports |
+| `lighting/native/` | Native direct/environment light ports: one source for the local lights and one for the sun and moon, with a file per shader that defines its variant |
 | `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, the CPU light constants the shadow batch reads, and the light draw hooks that give each light's clipping box |
 | `engine/sun_steps.hpp` | The hook on the sun and moon direction update that moves them continuously instead of in steps |
 | `engine/river_scroll.hpp` | The hook on the river texture scroll update that keeps its latest steps, from which the river draws find how far their textures moved this frame |
