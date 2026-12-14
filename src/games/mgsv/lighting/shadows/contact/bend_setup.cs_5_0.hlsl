@@ -11,7 +11,7 @@
 // (projected light, receiver bounds, and up to eight sweep dispatches), ranks
 // the lights by how much light each puts on the surfaces in view, admits them
 // in that order while atlas space and the spotlight limit last, then writes the
-// indirect arguments for the clear and trace dispatches.
+// indirect arguments for the clear and classify dispatches.
 
 Texture2D<float4> bend_depth : register(t0);
 
@@ -53,6 +53,8 @@ uint2 PrepareBendLight(uint light_index, uint2 output_size) {
   }
   bend_dispatch.Store4(record + PCSS_PROJECTION_OFFSET, asuint(float4(shadow_projection.uv_scale, shadow_projection.depth_scale, shadow_projection.depth_a)));
   bend_dispatch.Store(record + PCSS_PROJECTION_OFFSET + 16u, asuint(shadow_projection.depth_b));
+  // Too dim a sun or moon gets no contact shadow.
+  if (directional && SunShadowDetail(ReadBendLightParam(light_index, 1u).xyz * bend_exposure.z) <= 0.0) return 0u;
   const uint2 source_size = uint2(bend_viewport.xy + 0.5);
   if (width == 0 || height == 0 || any(source_size == 0)
       || any(source_size != uint2(width, height))) return 0u;
@@ -81,16 +83,8 @@ uint2 PrepareBendLight(uint light_index, uint2 output_size) {
   int2 maximum = int2(width, height);
   // Native attenuation gives a finite sphere. For spotlights, keep only the
   // part inside the native light cone before projecting the receiver bounds.
-  const bool distance_light = IsBendDistanceLight(light_type);
-  const float attenuation = distance_light ? ReadBendLightParam(light_index, 6u).z : ReadBendLightParam(light_index, 6u).w;
-  // The distance variant caps d^16 at FLT_MAX. Tiny/subnormal coefficients
-  // need not reach zero after that cap, so do not infer a finite range there.
-  const bool finite_cutoff = attenuation > 0.0 && (!distance_light || attenuation >= 1.17549435e-38);
-  if (!directional && isfinite(attenuation) && finite_cutoff) {
-    // Distance lights cut off at 1-k*d^16 = 0. Other local lights use
-    // 1/d^2-k*d^2 = 0. Both point variants can offset that distance.
-    const float radius = (distance_light ? rsqrt(sqrt(sqrt(sqrt(attenuation)))) : rsqrt(sqrt(attenuation)))
-                         + (IsBendPointLight(light_type) ? abs(ReadBendLightParam(light_index, 6u).x) : 0.0);
+  const float radius = directional ? -1.0 : BendLocalRange(light_index, light_type);
+  if (radius > 0.0) {
     if (BendSphereOutsideRays(position.xyz, radius, 0.0, float2(source_size), float2(source_size))) {
       bend_dispatch.Store(record + 40u, 2u);
       return 0u;
@@ -100,7 +94,7 @@ uint2 PrepareBendLight(uint light_index, uint2 output_size) {
     const float3 cone = ReadBendLightParam(light_index, 7u).xyz;
     const float3 axis = ReadBendLightParam(light_index, 5u).xyz;
     const float axis_length = length(axis);
-    if (!IsBendPointLight(light_type) && isfinite(radius) && all(isfinite(cone))
+    if (!IsBendPointLight(light_type) && all(isfinite(cone))
         && cone.y > 0.0 && cone.z > 0.0 && isfinite(axis_length) && axis_length > 1e-6) {
       float cosine = cone.x / axis_length;
       if (cosine > 0.0 && cosine < 1.0) {
@@ -117,9 +111,9 @@ uint2 PrepareBendLight(uint light_index, uint2 output_size) {
         upper_corner = position.xyz + upper * radius + padding;
       }
     }
-    if (isfinite(radius) && upper_corner.z <= 0.0) return 0u;
+    if (upper_corner.z <= 0.0) return 0u;
     // A bound crossing the eye plane still needs the full viewport.
-    if (isfinite(radius) && lower_corner.z > 0.0) {
+    if (lower_corner.z > 0.0) {
       // Project all eight corners of the conservative receiver box. One pixel
       // of padding protects lit edges from integer rounding during the clear.
       float2 lower = float2(width, height);
@@ -332,8 +326,8 @@ void main(uint thread : SV_GroupIndex) {
   }
   GroupMemoryBarrierWithGroupSync();
   if (thread == 0u) {
-    // Admit lights by rank. The atlas space and the spotlight limit go to the
-    // lights that matter most; a light that does not fit, or a spotlight past
+    // Admit lights by rank. The atlas space, the tile list and the spotlight
+    // limit go to the lights that matter most; a light that does not fit, or a spotlight past
     // the limit, keeps native shadows. Point lights do not count toward the
     // limit but share the atlas, so they are ranked with the spotlights. Every
     // spotlight that fits the atlas counts, including one the limit then
@@ -342,25 +336,27 @@ void main(uint thread : SV_GroupIndex) {
     const uint spotlight_limit = spotlight_limit_enabled ? uint(min(CUSTOM_CONTACT_SHADOW_SPOTLIGHT_LIMIT, 2147483520.0)) : 0u;
     uint spots = spotlight_limit_enabled ? bend_spotlight_counter.Load(0) : 0u;
     uint atlas_free = batch.y * batch.z;
+    uint tiles_free = batch.w;
     [loop]
     for (uint rank = 0u; rank < light_count && bend_ranked[rank] != BEND_UNRANKED; ++rank) {
       const uint light_index = bend_ranked[rank];
       const uint state = bend_state[light_index];
       const uint area = bend_area[light_index];
-      bool admitted = area <= atlas_free;
+      bool admitted = area <= atlas_free && bend_tiles[light_index] <= tiles_free;
       if (admitted && state == BEND_LIMITED_SPOT) {
         admitted = spots < spotlight_limit;
         ++spots;
       }
       bend_state[light_index] = admitted ? 1u : 2u;
       atlas_free -= admitted ? area : 0u;
+      tiles_free -= admitted ? bend_tiles[light_index] : 0u;
     }
     if (spotlight_limit_enabled) {
       bend_spotlight_counter.Store(0, spots);
     }
-    // Pack the admitted rectangles in record order. The trace finds a light
-    // by binary search over its running total; the clear needs only the last
-    // light's.
+    // Pack the admitted rectangles in record order. Classify finds a tile's
+    // light by binary search over the running totals; the clear needs only
+    // the last light's.
     uint atlas_end = 0u;
     uint trace_tiles = 0u;
     [loop]
@@ -373,11 +369,10 @@ void main(uint thread : SV_GroupIndex) {
       bend_tiles[light_index] = trace_tiles;
     }
     const uint footer = batch.x * BEND_RECORD_STRIDE;
-    const uint groups = (atlas_end + BEND_GROUP_SIZE - 1u) >> 6u;
-    bend_dispatch.Store3(footer, atlas_end > 0u ? uint3(min(groups, BEND_TILE_ROWS), (groups + BEND_TILE_ROWS - 1u) >> BEND_TILE_ROW_BITS, 1u) : 0u);
-    bend_dispatch.Store3(footer + 16u, trace_tiles > 0u ? uint3(BEND_GROUP_SIZE, min(trace_tiles, BEND_TILE_ROWS),
-                                                                (trace_tiles + BEND_TILE_ROWS - 1u) >> BEND_TILE_ROW_BITS)
-                                                        : 0u);
+    // The clear runs a thread per atlas texel and classify one per trace tile, both in groups of 64.
+    const uint2 groups = (uint2(atlas_end, trace_tiles) + BEND_GROUP_SIZE - 1u) >> 6u;
+    bend_dispatch.Store3(footer, atlas_end > 0u ? uint3(min(groups.x, BEND_TILE_ROWS), (groups.x + BEND_TILE_ROWS - 1u) >> BEND_TILE_ROW_BITS, 1u) : 0u);
+    bend_dispatch.Store3(footer + 16u, trace_tiles > 0u ? uint3(min(groups.y, BEND_TILE_ROWS), (groups.y + BEND_TILE_ROWS - 1u) >> BEND_TILE_ROW_BITS, 1u) : 0u);
   }
   GroupMemoryBarrierWithGroupSync();
   // Each thread finishes the records it built. Native coordinates stay

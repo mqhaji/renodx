@@ -58,6 +58,15 @@ static const float SHADOW_CONTACT_FILTER_RADIUS = 2.0;
 // spreads taps over a disk instead.
 static const float SHADOW_CONTACT_WIDE_RADIUS = 12.0;
 
+// How much of its soft filter and contact shadow the sun or moon keeps, from
+// its light after exposure. Under a closed sky that light is too dim for
+// either to show (below 0.001, a fraction of a display step on any surface),
+// and the shadow map's hard taps still keep its highlights out of the shade.
+// Both come back by 0.004.
+float SunShadowDetail(float3 light) {
+  return saturate((max(light.r, max(light.g, light.b)) - 0.001) / 0.003);
+}
+
 struct PcssProjection {
   float2 uv_scale;
   float depth_scale;

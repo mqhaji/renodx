@@ -81,8 +81,8 @@ float4 CalcCascadeShadowUVWithCascadeBlend(float4x4 shadowParams, float4 project
 
 // Cascade and contact shadow, giving way to the far shadow past the cascades,
 // times the game's cloud shadow. The map is skipped where the contact shadow
-// hides the light, unless a debug view draws.
-float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShadow, bool inMapDebug, out PcssResult outPcss,
+// hides the light, unless a debug view draws. inDetail is SunShadowDetail.
+float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShadow, bool inMapDebug, float inDetail, out PcssResult outPcss,
                  out float outTerrainVisibility) {
   const float2 halfPixelSize = float2(0.5 / g_psScene.m_shadowMapResolutions.x, 0.5 / g_psScene.m_shadowMapResolutions.x);
   float4 shadow_pos = mul(float4(inViewPosition, 1.0), g_psScene.m_shadowProjection);
@@ -110,7 +110,7 @@ float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShado
   [branch]
   if (inContactShadow.visibility > 0.0 || inContactShadow.diagnostic || inMapDebug) {
     [branch]
-    if (CUSTOM_MGSV_ENHANCED_SHADOWS) {
+    if (CUSTOM_MGSV_ENHANCED_SHADOWS && inDetail > 0.0) {
       outPcss = FilterSunShadow(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap, g_samplerPoint_Clamp, shadow_pos.xyz,
                                 mul(float4(viewPositionDx, 0.0), g_psScene.m_shadowProjection).xyz,
                                 mul(float4(viewPositionDy, 0.0), g_psScene.m_shadowProjection).xyz, shadow_uv.xy,
@@ -118,8 +118,9 @@ float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShado
                                 g_psScene.m_shadowProjection2, PcssNoise(inVPos));
     }
     [branch]
-    if (!outPcss.filtered) {
-      outPcss.visibility = NativeShadowVisibility(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap, shadow_uv, g_psScene.m_shadowMapResolutions.xx, inVPos);
+    if (!outPcss.filtered || inDetail < 1.0) {
+      const float native = NativeShadowVisibility(g_ShadowTexture, g_samplerComparisonLess_Linear_Clmap, shadow_uv, g_psScene.m_shadowMapResolutions.xx, inVPos);
+      outPcss.visibility = outPcss.filtered ? lerp(native, outPcss.visibility, inDetail) : native;
     }
   }
   float shadow = outPcss.visibility * outPcss.visibility;
@@ -185,12 +186,14 @@ void main(
   outDiffuse = float4(0.0, 0.0, 0.0, 1.0);
   outSpecular = float4(envSpecular, 1.0);
 #else
-  const BendShadow contact_shadow = ReadBendShadow(inVPos.xy, 0u, g_DepthTexture);
+  const float shadow_detail = SunShadowDetail(lightColor.rgb);
+  BendShadow contact_shadow = ReadBendShadow(inVPos.xy, 0u, g_DepthTexture);
+  contact_shadow.visibility = lerp(1.0, contact_shadow.visibility, shadow_detail);
 #ifdef SUN_CASCADES
   const bool map_debug = CUSTOM_MGSV_ENHANCED_SHADOWS && CUSTOM_SHADOW_MAP_DEBUG_VIEW >= 0.5 && uint(CUSTOM_SHADOW_DEBUG_LIGHT) == 0u;
   PcssResult pcss;
   float terrain_visibility;
-  float shadow = NGetShadow(viewPosition, inVPos.xy, contact_shadow, map_debug, pcss, terrain_visibility);
+  float shadow = NGetShadow(viewPosition, inVPos.xy, contact_shadow, map_debug, shadow_detail, pcss, terrain_visibility);
 #else
   // Without cascades the terrain shades the light everywhere.
   const float terrain_visibility = TerrainSunVisibility(mul(float4(viewPosition, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp);

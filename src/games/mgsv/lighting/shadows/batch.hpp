@@ -33,8 +33,8 @@
 #include "../../shared.h"
 
 // Contact shadows (Bend screen-space shadows) run as one batch of lights: one
-// setup, one clear, and one trace write every light's mask into a shared atlas,
-// and each light draw reads its own rectangle. All local lights of a lighting
+// setup, one clear, and one trace over the tiles classify lists write every
+// light's mask into a shared atlas, and each light draw reads its own rectangle. All local lights of a lighting
 // pass share the frame batch, which the engine executes before any of their
 // draws. A light that batch cannot take, and the sun, record a batch of their
 // own beside their draw.
@@ -61,6 +61,10 @@ inline constexpr uint64_t MAX_ATLAS_BYTES = 256ull * 1024ull * 1024ull;
 inline constexpr uint64_t MAX_ATLAS_DIMENSION = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 // Atlas space in full-screen masks when the spotlight limit is off.
 inline constexpr UINT DEFAULT_ATLAS_SCREENS = 13u;
+// contact/bend_common.hlsli's BEND_DEPTH_BLOCK, and its tile list: a header,
+// then an entry per tile.
+inline constexpr UINT DEPTH_BLOCK = 8u;
+inline constexpr UINT TILE_ENTRY_BYTES = 16u;
 inline constexpr UINT SETTINGS_BYTES = (sizeof(ShaderInjectData) + 15u) & ~15u;
 
 using LightVector = std::array<float, 4>;
@@ -78,6 +82,14 @@ struct Storage {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> dispatch_srv;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> dispatch_uav;
   std::vector<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> light_dispatch_views;
+  // The trace's indirect arguments and the tiles it runs for, and the depth
+  // ranges classify picks those tiles by.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> tile_data;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> tile_srv;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> tile_uav;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_tiles;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth_tiles_srv;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> depth_tiles_uav;
   Microsoft::WRL::ComPtr<ID3D11Buffer> light_buffer;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> light_srv;
   // The view build whose lights the light buffer was last filled with. The
@@ -92,6 +104,7 @@ struct Storage {
   uint32_t requested_screens = 0u;
   uint32_t atlas_width = 0u;
   uint32_t atlas_height = 0u;
+  uint32_t tile_capacity = 0u;
 };
 
 // A 16-byte counter for the setup pass, zeroed at creation.
@@ -151,7 +164,7 @@ inline std::shared_ptr<Storage> CreateStorage(ID3D11Device* device, uint32_t wid
   if (FAILED(device->CreateTexture2D(&atlas, nullptr, &storage->atlas))
       || FAILED(device->CreateShaderResourceView(storage->atlas.Get(), nullptr, &storage->atlas_srv))
       || FAILED(device->CreateUnorderedAccessView(storage->atlas.Get(), nullptr, &storage->atlas_uav))) return nullptr;
-  // The records, then the indirect arguments of the clear and the trace.
+  // The records, then the indirect arguments of the clear and of classify.
   const D3D11_BUFFER_DESC dispatch_data = {
       .ByteWidth = (max_lights * RECORD_BYTES) + 32u,
       .Usage = D3D11_USAGE_DEFAULT,
@@ -178,6 +191,36 @@ inline std::shared_ptr<Storage> CreateStorage(ID3D11Device* device, uint32_t wid
   output.Buffer.NumElements = dispatch_data.ByteWidth / 4u;
   output.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
   if (FAILED(device->CreateUnorderedAccessView(storage->dispatch_data.Get(), &output, &storage->dispatch_uav))) return nullptr;
+  // A light's sweeps cover its rectangle in tiles of 64 x 64 pixels, with more
+  // tiles along its edges: at most pixels / 4096 + (width + height) / 8 + 48
+  // for a full-screen light. Setup admits a light only while its tiles fit.
+  storage->tile_capacity = static_cast<UINT>((texels / 2048u) + (16ull * max_lights) + ((width + height) / 8u) + 48u);
+  const D3D11_BUFFER_DESC tile_data = {
+      .ByteWidth = TILE_ENTRY_BYTES * (1u + storage->tile_capacity),
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+      .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS,
+  };
+  input.BufferEx.FirstElement = 0u;
+  input.BufferEx.NumElements = tile_data.ByteWidth / 4u;
+  output.Buffer.NumElements = tile_data.ByteWidth / 4u;
+  if (FAILED(device->CreateBuffer(&tile_data, nullptr, &storage->tile_data))
+      || FAILED(device->CreateShaderResourceView(storage->tile_data.Get(), &input, &storage->tile_srv))
+      || FAILED(device->CreateUnorderedAccessView(storage->tile_data.Get(), &output, &storage->tile_uav))) return nullptr;
+  const D3D11_TEXTURE2D_DESC depth_tiles = {
+      .Width = (width + DEPTH_BLOCK - 1u) / DEPTH_BLOCK,
+      // The blocks' rows, then the rows of their groups of 8 x 8.
+      .Height = ((height + DEPTH_BLOCK - 1u) / DEPTH_BLOCK) + ((height + (DEPTH_BLOCK * 8u) - 1u) / (DEPTH_BLOCK * 8u)),
+      .MipLevels = 1u,
+      .ArraySize = 1u,
+      .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+      .SampleDesc = {.Count = 1u},
+      .Usage = D3D11_USAGE_DEFAULT,
+      .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+  };
+  if (FAILED(device->CreateTexture2D(&depth_tiles, nullptr, &storage->depth_tiles))
+      || FAILED(device->CreateShaderResourceView(storage->depth_tiles.Get(), nullptr, &storage->depth_tiles_srv))
+      || FAILED(device->CreateUnorderedAccessView(storage->depth_tiles.Get(), nullptr, &storage->depth_tiles_uav))) return nullptr;
   const D3D11_BUFFER_DESC light_inputs = {
       .ByteWidth = (1u + (max_lights * LIGHT_VECTORS)) * 16u,
       .Usage = D3D11_USAGE_DEFAULT,
@@ -206,7 +249,8 @@ struct Batch;
 
 struct __declspec(uuid("DFA07B80-EFCF-4D15-83EE-98B7DA01A5E2")) DeviceState {
   std::shared_mutex mutex;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 3> shaders;
+  // Setup, depth ranges, classify, clear, and trace.
+  std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 5> shaders;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> border;
   // The frame batch's storage, and one-light storage for batches beside a draw.
   std::shared_ptr<Storage> frame_storage;
@@ -216,31 +260,55 @@ struct __declspec(uuid("DFA07B80-EFCF-4D15-83EE-98B7DA01A5E2")) DeviceState {
   bool native_hook = false;
 };
 
-// Records setup, clear, and trace. The caller has uploaded the inputs and
-// preserves the compute state these calls change.
+// Records setup, classify, clear, and trace, with the depth ranges classify
+// reads for local lights. The caller has uploaded the inputs and preserves the
+// compute state these calls change (inputs t0 and t3 to t5, outputs u0 to u2).
 inline void RecordPasses(ID3D11DeviceContext* context, const DeviceState& programs, const Storage& storage,
-                         ID3D11ShaderResourceView* depth, ID3D11UnorderedAccessView* spotlight_counter, UINT light_count) {
-  constexpr std::array<ID3D11ShaderResourceView*, 1> no_input = {};
+                         ID3D11ShaderResourceView* depth, ID3D11UnorderedAccessView* spotlight_counter, UINT light_count,
+                         bool local_lights) {
+  constexpr std::array<ID3D11ShaderResourceView*, 3> no_inputs = {};
   constexpr std::array<ID3D11UnorderedAccessView*, 3> no_outputs = {};
   context->CSSetConstantBuffers(2u, 1u, storage.scene_buffer.GetAddressOf());
   context->CSSetConstantBuffers(13u, 1u, storage.settings_buffer.GetAddressOf());
   context->CSSetShaderResources(0u, 1u, &depth);
-  context->CSSetShaderResources(3u, 1u, no_input.data());
+  context->CSSetShaderResources(3u, static_cast<UINT>(no_inputs.size()), no_inputs.data());
   context->CSSetShaderResources(4u, 1u, storage.light_srv.GetAddressOf());
   const std::array<ID3D11UnorderedAccessView*, 3> outputs = {
       storage.dispatch_uav.Get(), storage.atlas_uav.Get(), spotlight_counter != nullptr ? spotlight_counter : storage.idle_spotlight_counter.Get()};
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
   context->CSSetSamplers(0u, 1u, programs.border.GetAddressOf());
   context->CSSetShader(programs.shaders[0].Get(), nullptr, 0u);
-  // Setup ranks the lights, admits them by rank and publishes the indirect arguments.
-  // Clear and trace then process all admitted rectangles in parallel.
+  // Setup ranks the lights, admits them by rank and publishes the indirect
+  // arguments of the clear and of classify.
   context->Dispatch(1u, 1u, 1u);
-  context->CSSetUnorderedAccessViews(0u, 1u, no_outputs.data(), nullptr);
+  if (local_lights) {
+    const std::array<ID3D11UnorderedAccessView*, 2> depth_outputs = {nullptr, storage.depth_tiles_uav.Get()};
+    context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(depth_outputs.size()), depth_outputs.data(), nullptr);
+    context->CSSetShader(programs.shaders[1].Get(), nullptr, 0u);
+    // One thread per block, in groups of 8 x 8.
+    context->Dispatch((storage.width + (DEPTH_BLOCK * 8u) - 1u) / (DEPTH_BLOCK * 8u), (storage.height + (DEPTH_BLOCK * 8u) - 1u) / (DEPTH_BLOCK * 8u), 1u);
+  }
+  // Classify lists the tiles to trace after the trace's indirect arguments,
+  // which start here at 64 groups by no tiles. A box starting at zero avoids
+  // the deferred context's offset error for partial updates.
+  constexpr std::array<uint32_t, 4> no_tiles = {64u, 0u, 0u, 0u};
+  constexpr D3D11_BOX tile_header = {.left = 0u, .top = 0u, .front = 0u, .right = sizeof(no_tiles), .bottom = 1u, .back = 1u};
+  context->UpdateSubresource(storage.tile_data.Get(), 0u, &tile_header, no_tiles.data(), 0u, 0u);
+  const std::array<ID3D11UnorderedAccessView*, 2> tile_outputs = {storage.tile_uav.Get(), nullptr};
+  context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(tile_outputs.size()), tile_outputs.data(), nullptr);
+  context->CSSetShaderResources(0u, 1u, local_lights ? storage.depth_tiles_srv.GetAddressOf() : no_inputs.data());
   context->CSSetShaderResources(3u, 1u, storage.dispatch_srv.GetAddressOf());
-  context->CSSetShader(programs.shaders[1].Get(), nullptr, 0u);
-  context->DispatchIndirect(storage.dispatch_data.Get(), light_count * RECORD_BYTES);
   context->CSSetShader(programs.shaders[2].Get(), nullptr, 0u);
   context->DispatchIndirect(storage.dispatch_data.Get(), (light_count * RECORD_BYTES) + 16u);
+  // Clear and trace then process the admitted rectangles and their listed tiles in parallel.
+  const std::array<ID3D11UnorderedAccessView*, 2> mask_outputs = {nullptr, storage.atlas_uav.Get()};
+  context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(mask_outputs.size()), mask_outputs.data(), nullptr);
+  context->CSSetShaderResources(0u, 1u, &depth);
+  context->CSSetShaderResources(5u, 1u, storage.tile_srv.GetAddressOf());
+  context->CSSetShader(programs.shaders[3].Get(), nullptr, 0u);
+  context->DispatchIndirect(storage.dispatch_data.Get(), light_count * RECORD_BYTES);
+  context->CSSetShader(programs.shaders[4].Get(), nullptr, 0u);
+  context->DispatchIndirect(storage.tile_data.Get(), 0u);
   // Unbind the writable views before a light draw reads them.
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
 }
@@ -283,7 +351,7 @@ struct Batch {
         lights[1u + (position * LIGHT_VECTORS) + LIGHT_KIND][2] = std::bit_cast<float>(order[position]);
       }
       lights[0] = {std::bit_cast<float>(light_count), std::bit_cast<float>(storage->atlas_width),
-                   std::bit_cast<float>(storage->atlas_height), std::bit_cast<float>(RECORD_BYTES)};
+                   std::bit_cast<float>(storage->atlas_height), std::bit_cast<float>(storage->tile_capacity)};
     }
     // A sealed batch no longer changes, so a replayed list uploads the same lights.
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
@@ -301,7 +369,7 @@ struct Batch {
     std::array<std::byte, SETTINGS_BYTES> settings_bytes = {};
     std::memcpy(settings_bytes.data(), &settings, sizeof(settings));
     context->UpdateSubresource(storage->settings_buffer.Get(), 0u, nullptr, settings_bytes.data(), 0u, 0u);
-    RecordPasses(context, *programs, *storage, depth.Get(), spotlight_counter.Get(), light_count);
+    RecordPasses(context, *programs, *storage, depth.Get(), spotlight_counter.Get(), light_count, true);
     rendering::d3d11_compute_state::Restore(cmd_list, saved);
     static std::atomic_flag reported;
     if (!reported.test_and_set(std::memory_order_relaxed)) {
@@ -312,15 +380,15 @@ struct Batch {
   }
 };
 
-// Creates the three programs and the border sampler once per device.
+// Creates the five programs and the border sampler once per device.
 inline bool PreparePrograms(ID3D11Device* device, DeviceState* device_state) {
   {
     const std::shared_lock lock(device_state->mutex);
     if (device_state->shaders[0] != nullptr) return true;
   }
-  std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 3> shaders;
+  std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 5> shaders;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> border;
-  const std::array<std::span<const uint8_t>, 3> bytecode = {__bend_setup, __bend_clear, __bend_trace};
+  const std::array<std::span<const uint8_t>, 5> bytecode = {__bend_setup, __bend_depth_tiles, __bend_classify, __bend_clear, __bend_trace};
   for (size_t index = 0u; index < shaders.size(); ++index) {
     if (FAILED(device->CreateComputeShader(bytecode[index].data(), bytecode[index].size(), nullptr, &shaders[index]))) return false;
   }
@@ -484,7 +552,7 @@ inline bool CollectLight(ID3D11DeviceContext* context, DeviceState* device_state
     const bool same_camera = std::memcmp(&scene[4u * 4u], &constants.scene[4u * 4u], 4u * 16u) == 0
                              && std::memcmp(&scene[21u * 4u], &constants.scene[21u * 4u], 2u * 16u) == 0
                              && std::memcmp(&scene[28u * 4u], &constants.scene[28u * 4u], 16u) == 0;
-    // Only the settings the three passes read. Per-frame values elsewhere in the
+    // Only the settings the passes read. Per-frame values elsewhere in the
     // layout can change while a lighting pass is still recording.
     const auto& traced = batch->settings;
     const bool same_settings = traced.shadow_softness == settings.shadow_softness
@@ -568,7 +636,7 @@ inline bool RecordLight(ID3D11DeviceContext* context, DeviceState* device_state,
   // context's offset error for partial updates.
   std::array<LightVector, 1u + LIGHT_VECTORS> inputs = {};
   inputs[0] = {std::bit_cast<float>(1u), std::bit_cast<float>(storage->atlas_width),
-               std::bit_cast<float>(storage->atlas_height), std::bit_cast<float>(RECORD_BYTES)};
+               std::bit_cast<float>(storage->atlas_height), std::bit_cast<float>(storage->tile_capacity)};
   inputs[1u + LIGHT_KIND] = {std::bit_cast<float>(light_type), std::bit_cast<float>(has_shadow_map ? 1u : 0u), 0.f, 0.f};
   const D3D11_BOX all_inputs = {.left = 0u, .top = 0u, .front = 0u, .right = sizeof(inputs), .bottom = 1u, .back = 1u};
   context->UpdateSubresource(storage->light_buffer.Get(), 0u, &all_inputs, inputs.data(), 0u, 0u);
@@ -599,11 +667,11 @@ inline bool RecordLight(ID3D11DeviceContext* context, DeviceState* device_state,
     saved_instances[index].Attach(instances[index]);
   }
   context->CSGetSamplers(0u, 1u, &saved_sampler);
-  // Slots t0, t3 and t4.
-  std::array<ID3D11ShaderResourceView*, 3> saved_inputs = {};
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> saved_input_refs;
+  // Slots t0 and t3 to t5.
+  std::array<ID3D11ShaderResourceView*, 4> saved_inputs = {};
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 4> saved_input_refs;
   context->CSGetShaderResources(0u, 1u, saved_inputs.data());
-  context->CSGetShaderResources(3u, 2u, saved_inputs.data() + 1u);
+  context->CSGetShaderResources(3u, 3u, saved_inputs.data() + 1u);
   for (size_t index = 0u; index < saved_inputs.size(); ++index) {
     saved_input_refs[index].Attach(saved_inputs[index]);
   }
@@ -629,9 +697,9 @@ inline bool RecordLight(ID3D11DeviceContext* context, DeviceState* device_state,
   for (size_t index = 0u; index < saved_buffers.size(); ++index) {
     saved_buffer_refs[index].Attach(saved_buffers[index]);
   }
-  RecordPasses(context, *device_state, *storage, depth, spotlight_counter, 1u);
+  RecordPasses(context, *device_state, *storage, depth, spotlight_counter, 1u, light_type != 0u);
   context->CSSetShaderResources(0u, 1u, saved_inputs.data());
-  context->CSSetShaderResources(3u, 2u, saved_inputs.data() + 1u);
+  context->CSSetShaderResources(3u, 3u, saved_inputs.data() + 1u);
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(saved_outputs.size()), saved_outputs.data(), nullptr);
   if (ranged) {
     context1->CSSetConstantBuffers1(2u, 1u, saved_buffers.data(), saved_first.data(), saved_counts.data());

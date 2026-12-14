@@ -9,9 +9,11 @@
 
 // Shared declarations for the Bend Studio screen-space (contact) shadow passes.
 // Setup builds one record per light and admits lights into a shared mask
-// atlas; clear resets each admitted light's rectangle; trace sweeps rays from
-// the projected light through the depth buffer and writes the mask that the
-// light shaders read (../screen_space_shadows.hlsli).
+// atlas; clear resets each admitted light's rectangle; classify lists the
+// trace tiles a light can reach a surface in, from the depth ranges of pixel
+// blocks; trace sweeps rays from the projected light through the depth buffer
+// for those tiles and writes the mask that the light shaders read
+// (../screen_space_shadows.hlsli).
 
 // Native distance variants share the same light geometry but use a different
 // attenuation curve. Keep this classification common to setup and tracing.
@@ -34,7 +36,7 @@ bool IsBendDistanceLight(float light_type) {
 //   348 cached PCSS projection (PCSS_PROJECTION_OFFSET)
 //   368 first atlas texel and atlas width (a power of two)
 //   380 and 384 running totals of trace tiles and atlas texels
-// The indirect arguments for clear and trace follow the last record.
+// The indirect arguments for clear and classify follow the last record.
 #define BEND_GROUP_SIZE          64
 // The farthest pixel toward the light a receiver tests, and the casting
 // depths one group keeps to reach it (BendDepthSlot in bend_trace). The last
@@ -56,6 +58,16 @@ bool IsBendDistanceLight(float light_type) {
 #define BEND_ATLAS_OFFSET        368
 #define BEND_TRACE_END_OFFSET    380
 #define BEND_CLEAR_END_OFFSET    384
+// bend_depth_tiles stores the depth range of blocks this many pixels a side,
+// and below their rows that of cells of 8 x 8 blocks. One without a surface
+// has this as its surfaces' lowest depth.
+#define BEND_DEPTH_BLOCK         8
+#define BEND_NO_SURFACE          3.0e38
+// The list of tiles to trace (bend_tiles): the trace's indirect arguments and
+// the number of tiles, then each tile's light and its origin relative to the
+// light's pixel.
+#define BEND_TILE_LIST_OFFSET    16u
+#define BEND_TILE_ENTRY          16u
 
 // A copy of the light draws' native scene constants, with their original offsets.
 cbuffer BendScene : register(b2) {
@@ -66,6 +78,9 @@ cbuffer BendScene : register(b2) {
 #endif
   float4 bend_projection_param : packoffset(c21);
   float4 bend_viewport : packoffset(c22);
+#ifdef MGSV_BEND_SETUP
+  float4 bend_exposure : packoffset(c23);
+#endif
   float4 bend_camera_center : packoffset(c28);
 }
 // Header: integer light count and atlas dimensions, stored as raw float bits.
@@ -104,6 +119,65 @@ bool BendSphereOutsideRays(float3 center, float radius, float2 low_pixel, float2
   const float4 slopes = float4(ray_min.x, ray_max.x, ray_min.y, ray_max.y);
   const float padded_radius = radius + (length(center) + radius) * 0.00002;
   return any(planes < -padded_radius * sqrt(1.0 + slopes * slopes));
+}
+
+// The camera ray through a pixel position: view-space x and y per unit of depth.
+float2 BendViewRay(float2 pixel, float2 inverse_size) {
+  return (pixel * inverse_size * float2(2.0, -2.0) + float2(-1.0, 1.0) - bend_camera_center.xy) * bend_projection_param.xy;
+}
+
+// Whether receivers can be placed in view space to test a local light's reach.
+bool BendReceiverCulling() {
+  return all(isfinite(bend_projection_param)) && bend_projection_param.z > 0.0 && all(isfinite(bend_camera_center.xy));
+}
+
+// A local light's range, or -1 without a finite one. Distance lights cut off
+// at 1-k*d^16 = 0 and cap d^16 at FLT_MAX, so a tiny coefficient gives no
+// range; other local lights at 1/d^2-k*d^2 = 0. Both point variants can offset
+// that distance.
+float BendLocalRange(uint light_index, float light_type) {
+  const bool distance_light = IsBendDistanceLight(light_type);
+  const float attenuation = distance_light ? ReadBendLightParam(light_index, 6u).z : ReadBendLightParam(light_index, 6u).w;
+  if (!isfinite(attenuation) || attenuation <= 0.0 || (distance_light && attenuation < 1.17549435e-38)) return -1.0;
+  const float range = (distance_light ? rsqrt(sqrt(sqrt(sqrt(attenuation)))) : rsqrt(sqrt(attenuation)))
+                      + (IsBendPointLight(light_type) ? abs(ReadBendLightParam(light_index, 6u).x) : 0.0);
+  return isfinite(range) ? range : -1.0;
+}
+
+// What bounds a local light's reach: its range (BendLocalRange) and, for a
+// spot with a usable cone, the cone.
+struct BendReach {
+  float3 position;
+  float range;
+  float3 axis;
+  float cone;
+  bool spot;
+};
+
+BendReach ReadBendReach(uint light_index, float light_type) {
+  const float3 axis = ReadBendLightParam(light_index, 5u).xyz;
+  const float3 cone = ReadBendLightParam(light_index, 7u).xyz;
+  const BendReach reach = {ReadBendLightParam(light_index, 3u).xyz, BendLocalRange(light_index, light_type), axis, cone.x,
+                           !IsBendPointLight(light_type) && all(isfinite(axis)) && all(isfinite(cone)) && all(cone > 0.0)};
+  return reach;
+}
+
+// Whether the native light reaches a view-space position, keeping positions
+// within margin of the boundary.
+bool BendLightReaches(BendReach reach, float3 position, float margin) {
+  const float3 delta = position - reach.position;
+  const float distance = length(delta);
+  margin += distance * 0.00002;
+  return (reach.range <= 0.0 || distance <= reach.range + margin)
+         && (!reach.spot || dot(reach.axis, delta) + length(reach.axis) * margin >= reach.cone * max(0.0, distance - margin));
+}
+
+// A tile's ray: its outer end relative to the light's pixel. A tile's 64 rays
+// end side by side along the square ring around the light that the tile lies on.
+int2 BendRayOrigin(int2 tile_origin, uint ray) {
+  const int2 signs = sign(tile_origin);
+  const bool horizontal = abs(tile_origin.x + signs.y) < abs(tile_origin.y - signs.x);
+  return tile_origin + (horizontal ? int2(signs.y, 0) : int2(0, -signs.x)) * (int)ray;
 }
 
 #ifdef MGSV_BEND_SETUP

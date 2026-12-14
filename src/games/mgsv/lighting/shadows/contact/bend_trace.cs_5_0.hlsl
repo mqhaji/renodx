@@ -7,6 +7,7 @@
 #include "../pcss.hlsli"
 
 Texture2D<float4> bend_depth : register(t0);
+ByteAddressBuffer bend_tiles : register(t5);
 SamplerState bend_border : register(s0);
 
 // Casting depths along the group's ray, toward the light from lane 0's
@@ -164,76 +165,25 @@ float StoreCastingDepth(uint read, uint lane, float2 sample_pixel, float distanc
 
 [numthreads(BEND_GROUP_SIZE, 1, 1)]
 void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
-  // One dispatch traces every admitted light; each group finds its light from
-  // its tile index. A group's 64 lanes are receivers on one shared screen ray
-  // from the light. Each lane tests its receiver against the depths of the
-  // next pixels toward the light, up to Contact Shadow Length.
-  uint tile = group.y + (group.z << BEND_TILE_ROW_BITS);
-  const uint light_count = asuint(bend_lights.Load(0u).x);
-  // Each light stores the running total of trace tiles. Skipped lights repeat
-  // the preceding total, so binary search jumps over them and finds the light
-  // that owns this tile.
-  uint light_index = 0u;
-  uint lights_end = light_count;
-  [loop]
-  while (light_index < lights_end) {
-    const uint middle = light_index + ((lights_end - light_index) >> 1u);
-    if (bend_dispatch.Load(middle * BEND_RECORD_STRIDE + BEND_TRACE_END_OFFSET) <= tile) {
-      light_index = middle + 1u;
-    } else {
-      lights_end = middle;
-    }
-  }
-  if (light_index == light_count) return;
+  // One dispatch traces the listed tiles of every admitted light (bend_classify).
+  // A group's 64 lanes are receivers on one shared screen ray from the light.
+  // Each lane tests its receiver against the depths of the next pixels toward
+  // the light, up to Contact Shadow Length.
+  const uint tile = group.y + (group.z << BEND_TILE_ROW_BITS);
+  if (tile >= bend_tiles.Load(12u)) return;
+  const uint3 entry = bend_tiles.Load3(BEND_TILE_LIST_OFFSET + tile * BEND_TILE_ENTRY);
+  const uint light_index = entry.x;
   const uint record = light_index * BEND_RECORD_STRIDE;
-  const uint first_light_tile = light_index == 0u ? 0u : bend_dispatch.Load(record - BEND_RECORD_STRIDE + BEND_TRACE_END_OFFSET);
-  tile -= first_light_tile;
   const float light_type = float(ReadBendLightKind(light_index).x);
-  const uint4 metadata = bend_dispatch.Load4(record + 32u);
-  if (metadata.z != 1) return;
+  const uint2 output_size = bend_dispatch.Load2(record + 32u);
   const bool directional = light_type < 0.5;
-  const bool spot = !IsBendPointLight(light_type);
-  const bool receiver_culling = !directional
-                                && all(isfinite(bend_projection_param)) && bend_projection_param.z > 0.0
-                                && all(isfinite(bend_camera_center.xy));
-  float local_range = -1.0;
-  if (receiver_culling) {
-    const bool distance_light = IsBendDistanceLight(light_type);
-    const float attenuation = distance_light ? ReadBendLightParam(light_index, 6u).z : ReadBendLightParam(light_index, 6u).w;
-    if (isfinite(attenuation) && attenuation > 0.0
-        && (!distance_light || attenuation >= 1.17549435e-38)) {
-      local_range = (distance_light ? rsqrt(sqrt(sqrt(sqrt(attenuation)))) : rsqrt(sqrt(attenuation)))
-                    + (spot ? 0.0 : abs(ReadBendLightParam(light_index, 6u).x));
-      if (!isfinite(local_range)) {
-        local_range = -1.0;
-      }
-    }
-  }
+  const bool receiver_culling = !directional && BendReceiverCulling();
+  const BendReach light_reach = ReadBendReach(light_index, light_type);
   const int4 bounds = asint(bend_dispatch.Load4(record + 16u));
   const float4 light = asfloat(bend_dispatch.Load4(record));
-  // Recover the original sweep from the cumulative tile counts written by
-  // setup. All sweeps share one indirect call, including very large viewports.
-  uint first_tile = 0;
-  uint sector = 0;
-  [loop]
-  for (; sector < metadata.w; ++sector) {
-    const uint last_tile = bend_dispatch.Load(record + BEND_DISPATCH_HEADER + sector * BEND_DISPATCH_STRIDE + 20);
-    if (tile < last_tile) break;
-    first_tile = last_tile;
-  }
-  if (sector == metadata.w) return;
-  tile -= first_tile;
-  const uint address = record + BEND_DISPATCH_HEADER + sector * BEND_DISPATCH_STRIDE;
-  const uint columns = bend_dispatch.Load(address + 4);
-  group.yz = uint2(tile % columns, tile / columns);
-  const int2 wave_offset = asint(bend_dispatch.Load2(address + 12));
   // Construct a shared ray through this square ring around the light. Neighbor
   // lanes advance one major-axis pixel; reversing lanes handles camera-side sign.
-  int2 relative = int2(group.yz) * BEND_GROUP_SIZE + wave_offset;
-  const int2 signs = sign(relative);
-  const bool horizontal = abs(relative.x + signs.y) < abs(relative.y - signs.x);
-  const int2 axis = horizontal ? int2(signs.y, 0) : int2(0, -signs.x);
-  relative += axis * (int)group.x;
+  const int2 relative = BendRayOrigin(asint(entry.yz), group.x);
   const int2 light_grid = int2(floor(light.xy));
   const precise float2 light_fraction = frac(light.xy) - 0.5;
   const bool major_x = abs(relative.x) > abs(relative.y);
@@ -246,14 +196,14 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
   // The equivalent lerp from the projected light loses pixels near the horizon.
   const precise float2 start = float2(relative + light_grid) + 0.5;
   const precise float2 pixel_step = (float2(relative) - light_fraction) / start_distance;
-  if (local_range > 0.0) {
+  if (receiver_culling && light_reach.range > 0.0) {
     // All receivers lie in this small bundle of camera rays. If the entire
     // light sphere is outside any side, this group cannot illuminate a pixel.
     // The decision is uniform and precedes all shared-memory/depth work.
     const float2 last = start - pixel_step * float(BEND_GROUP_SIZE - 1);
-    if (BendSphereOutsideRays(ReadBendLightParam(light_index, 3u).xyz, local_range,
+    if (BendSphereOutsideRays(light_reach.position, light_reach.range,
                               (min(start, last) - 2.0),
-                              (max(start, last) + 2.0), float2(metadata.xy))) return;
+                              (max(start, last) + 2.0), float2(output_size))) return;
   }
   const uint thread_step = lane ^ (light.w > 0.0 ? 0u : (BEND_GROUP_SIZE - 1u));
   const precise float2 sample_pixel = start - pixel_step * float(thread_step);
@@ -272,7 +222,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
   // Whole divisors keep the four interleaved minima aligned. The thresholds are
   // the geometric midpoints between scales 1, 1/2, and 1/4.
   const uint sample_divisor = render_scale > 0.7071 ? 1u : (render_scale > 0.3536 ? 2u : 4u);
-  const float2 inverse_size = rcp(float2(metadata.xy));
+  const float2 inverse_size = rcp(float2(output_size));
   if (lane == 0u) {
     // A group starts with no receiver to trace for. One of sky alone, or that
     // a local light does not reach, then reads no more depths.
@@ -291,9 +241,7 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
   const float view_depth = bend_projection_param.z / denominator;
   const bool projected = denominator > 0.0 && isfinite(view_depth)
                          && all(isfinite(bend_projection_param.xy)) && all(isfinite(bend_camera_center.xy));
-  const float2 ray = ((float2(output_pixel) + 0.5) * inverse_size * float2(2.0, -2.0) + float2(-1.0, 1.0)
-                      - bend_camera_center.xy)
-                     * bend_projection_param.xy;
+  const float2 ray = BendViewRay(float2(output_pixel) + 0.5, inverse_size);
   const float3 receiver_position = float3(ray * view_depth, view_depth);
   // Contact Shadow Length is a world distance toward the light. The point that far along the
   // light's direction lies, by perspective division, this many render pixels
@@ -327,24 +275,13 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
       reach = (uint)min(float(reach), max(floor(s * abs(pixel_distance)), 0.0));
     }
   }
-  // Whether the native light reaches this receiver at all: within its range
-  // and, for a spot, its cone, keeping uncertain pixels at the boundary. One
-  // it does not reach needs no trace, and its pixel stays as the clear left
-  // it, which the light shader takes as unshadowed.
-  bool lit = true;
-  if (receiver_culling && projected) {
-    const float3 delta = receiver_position - ReadBendLightParam(light_index, 3u).xyz;
-    const float distance = length(delta);
-    const float margin = length(2.0 * bend_projection_param.xy * view_depth * inverse_size)
-                         + view_depth * 0.00001 + distance * 0.00002;
-    lit = local_range <= 0.0 || distance <= local_range + margin;
-    const float3 axis = ReadBendLightParam(light_index, 5u).xyz;
-    const float3 cone = ReadBendLightParam(light_index, 7u).xyz;
-    if (spot && all(isfinite(axis)) && all(isfinite(cone))
-        && cone.x > 0.0 && cone.y > 0.0 && cone.z > 0.0) {
-      lit = lit && dot(axis, delta) + length(axis) * margin >= cone.x * max(0.0, distance - margin);
-    }
-  }
+  // Whether the native light reaches this receiver at all, keeping uncertain
+  // pixels at the boundary. One it does not reach needs no trace, and its
+  // pixel stays as the clear left it, which the light shader takes as
+  // unshadowed. bend_classify drops tiles by the same test and margin.
+  const bool lit = !receiver_culling || !projected
+                   || BendLightReaches(light_reach, receiver_position,
+                                       length(2.0 * bend_projection_param.xy * view_depth * inverse_size) + view_depth * 0.00001);
   if (all(output_pixel >= bounds.xy) && all(output_pixel < bounds.zw) && receiver_depth > 0.0 && lit) {
     InterlockedMax(group_reach, reach);
   }
@@ -377,15 +314,14 @@ void main(uint3 group: SV_GroupID, uint lane: SV_GroupIndex) {
   const precise float2 endpoint_delta = float2(center_grid - relative)
                                         + center_direction * min(extension.x, extension.y);
   if (any(floor(endpoint_delta + 0.5) != 0.0)) return;
+  // Having supplied its depths for the other receivers, one the light does
+  // not reach is done. Its tile may not be traced at all, so it is never written.
+  if (!lit) return;
   // Receivers too close to the light for a trace past its fixture stay lit.
   if (!(receiver_depth > 0.0) || abs(pixel_distance) < 1e-7 || reach < 16u) {
     bend_output[BendMaskPixel(output_pixel, bounds, record)] = float4(1.0, 0.25, 0.0, 0.0);
     return;
   }
-
-  // Having supplied its depths for the other receivers, one the light does
-  // not reach is done.
-  if (!lit) return;
 
   // Units of the reference thickness per difference in nonlinear depth
   // relative to the depth, which is the same share of the view distance:
