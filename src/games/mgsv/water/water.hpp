@@ -38,7 +38,8 @@
 
 // The game draws rivers, ponds, puddles and a helicopter's downwash on water
 // with one shader family (water/river.hlsli). The ports match the game's
-// shaders and replace them in the presented main view only.
+// shaders and replace them in the presented main view only. The Fourier ocean's
+// ports (water/ocean.hlsli) replace the game's in every view.
 namespace mgsv::water {
 
 struct RiverShader {
@@ -70,7 +71,8 @@ inline std::atomic<bool> enhanced = false;
 
 // The pixel shader input slots of the river draws (river.hlsli): the game's
 // cube, scene copy and scene depth, and from DEPTH_PYRAMID_SLOT on the inputs
-// the mod adds on Enhanced, in AddedInput's order.
+// the mod adds on Enhanced, in AddedInput's order. The ocean draws take the
+// sky environment map, its level texels and the clouds' shadow of them.
 inline constexpr UINT CUBE_SLOT = 2u;
 inline constexpr UINT SCENE_COPY_SLOT = 3u;
 inline constexpr UINT SCENE_DEPTH_SLOT = 13u;
@@ -97,7 +99,7 @@ inline constexpr UINT CUBE_SKY_TEXELS = 64u;
 // Texels along a side of the panorama (panorama.hlsli): about 290 per radian.
 inline constexpr UINT PANORAMA_TEXELS = 1024u;
 // The river draws' pixel shader constant buffers that the panorama's update
-// reads too (river_constants.hlsli): b0 to b5.
+// reads too (water_constants.hlsli): b0 to b5.
 inline constexpr UINT PANORAMA_CONSTANT_BUFFERS = 6u;
 // A cube's sky is kept with the cube's texture, so it lives as long.
 inline constexpr GUID CUBE_SKY_GUID = {.Data1 = 0x7c2e9b14, .Data2 = 0x5a3d, .Data3 = 0x4e61, .Data4 = {0x8f, 0x07, 0xb2, 0x4c, 0x91, 0xd6, 0x3a, 0x58}};
@@ -166,9 +168,12 @@ struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> panorama_input;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> flow_steps_input;
+  // The ocean draws' added inputs and the view build they were found for.
+  uint64_t ocean_scene = 0u;
+  AddedInputs ocean_inputs;
 };
 
-// The views the river draw in progress on this thread had from
+// The views the water draw in progress on this thread had from
 // DEPTH_PYRAMID_SLOT on.
 inline thread_local std::optional<AddedInputs> displaced_inputs;
 // Whether that draw bound the surface record.
@@ -245,7 +250,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Water",
               .section = "Water",
-              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds and weather. Fog over water is as smooth as over land.",
+              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds and weather. Fog over water is as smooth as over land. With Sky on Enhanced, the sea takes its color from the sun, the moon and the sky, and mirrors the sky.",
               .labels = {"Vanilla", "Enhanced"},
               .is_enabled = is_enabled,
           },
@@ -262,6 +267,56 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .is_visible = [shader_injection] { return shader_injection->water_mode >= 0.5f; },
           },
       });
+}
+
+// The clouds' shadow and, once filled while the sky draws show the physical
+// sky, the sky environment map with its level texels.
+inline AddedInputs LightInputs() {
+  AddedInputs inputs = {};
+  inputs[CLOUD_SHADOW] = atmosphere::clouds::GetShadowMap();
+  if (engine::sky_state::physical_sky_drawn.load(std::memory_order_acquire)) {
+    const std::unique_lock lock(sky::environment.mutex);
+    if (sky::environment.fills != 0u) {
+      inputs[SKY_ENVIRONMENT] = sky::environment.input;
+      inputs[SKY_LEVEL] = sky::environment.level_input;
+    }
+  }
+  return inputs;
+}
+
+// Binds a water draw's added inputs and keeps the views they displace for
+// OnWaterDrawn.
+inline void BindAddedInputs(ID3D11DeviceContext* context, const AddedInputs& inputs) {
+  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
+  context->PSGetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, previous.data());
+  auto& saved = displaced_inputs.emplace();
+  for (size_t index = 0u; index < previous.size(); ++index) {
+    saved[index].Attach(previous[index]);
+  }
+  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> bound = {};
+  std::ranges::transform(inputs, bound.begin(), [](const auto& view) { return view.Get(); });
+  context->PSSetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, bound.data());
+}
+
+// On Enhanced the ocean ports read the added inputs in every view, so each
+// draw binds them: none outside the presented main view, which keeps the
+// game's sea there (ocean.hlsli), and in it the light's, which a list's first
+// ocean draw for a view build finds for the hundreds that follow.
+inline bool OnOceanDraw(reshade::api::command_list* cmd_list) {
+  if (!enhanced.load(std::memory_order_acquire)) return true;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  auto* list_state = cmd_list->get_private_data<ListState>();
+  const auto owner = engine::views::GetScope().owner;
+  if (list_state == nullptr || !engine::views::IsPresentedMainView(owner)) {
+    BindAddedInputs(context, {});
+    return true;
+  }
+  if (list_state->ocean_scene != owner.scene) {
+    list_state->ocean_scene = owner.scene;
+    list_state->ocean_inputs = LightInputs();
+  }
+  BindAddedInputs(context, list_state->ocean_inputs);
+  return true;
 }
 
 // Logs each hash's first draw: most variants have not been seen drawing, and
@@ -281,17 +336,7 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   if (!enhanced.load(std::memory_order_acquire) || !UsesRiverPort(cmd_list)) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   const bool traces = RIVER_SHADERS[shader].traces;
-  AddedInputs inputs = {};
-  inputs[CLOUD_SHADOW] = atmosphere::clouds::GetShadowMap();
-  // The sky environment map once filled, while the sky draws show the
-  // physical sky.
-  if (engine::sky_state::physical_sky_drawn.load(std::memory_order_acquire)) {
-    const std::unique_lock lock(sky::environment.mutex);
-    if (sky::environment.fills != 0u) {
-      inputs[SKY_ENVIRONMENT] = sky::environment.input;
-      inputs[SKY_LEVEL] = sky::environment.level_input;
-    }
-  }
+  AddedInputs inputs = LightInputs();
   // The cube's sky goes with the map.
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cube;
   if (traces && inputs[SKY_ENVIRONMENT] != nullptr) {
@@ -312,15 +357,7 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
       }
     }
   }
-  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
-  context->PSGetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, previous.data());
-  auto& saved = displaced_inputs.emplace();
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    saved[index].Attach(previous[index]);
-  }
-  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> bound = {};
-  std::ranges::transform(inputs, bound.begin(), [](const auto& view) { return view.Get(); });
-  context->PSSetShaderResources(DEPTH_PYRAMID_SLOT, ADDED_INPUTS, bound.data());
+  BindAddedInputs(context, inputs);
 
   if (!traces) return;
   auto* list_state = cmd_list->get_private_data<ListState>();
@@ -603,7 +640,7 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   context->PSSetShaderResources(DEPTH_PYRAMID_SLOT + PANORAMA, 1u, list_state->panorama_input.GetAddressOf());
 }
 
-inline void OnRiverDrawn(reshade::api::command_list* cmd_list) {
+inline void OnWaterDrawn(reshade::api::command_list* cmd_list) {
   if (!displaced_inputs.has_value()) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};

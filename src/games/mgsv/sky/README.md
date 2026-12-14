@@ -135,7 +135,7 @@ The game lights its clouds for the sky it draws, and the physical sky is not tha
 ## Limits
 
 - The painted cloud layers and the small cloud sprites are not in the map, so reflections and the ambient light do not see them. An overcast sky is mostly painted layers; its level in the map comes from the overcast deck and the far fog.
-- Forward-lit surfaces, particles and the oceans keep the game's ambient light and sky.
+- Forward-lit surfaces and particles keep the game's ambient light and sky. The Fourier ocean keeps the game's fixed colors unless Water is on Enhanced, which lights it from the map's level texels and reflects the map (`water/ocean.hlsli`).
 - With Global Illumination on Vanilla the ambient light is the game's bake, and nothing reads the map's light.
 - The moon is always full, and the moon is always opposite the sun, as the engine places it.
 - The map's ground is flat and one color. Under the horizon the visible sky repeats the horizon.

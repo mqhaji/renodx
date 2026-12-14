@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-#ifndef SRC_GAMES_MGSV_WATER_RIVER_CONSTANTS_HLSLI_
-#define SRC_GAMES_MGSV_WATER_RIVER_CONSTANTS_HLSLI_
+#ifndef SRC_GAMES_MGSV_WATER_WATER_CONSTANTS_HLSLI_
+#define SRC_GAMES_MGSV_WATER_WATER_CONSTANTS_HLSLI_
 
-// The pixel shader constants of the game's river draws (river.hlsli).
+// The pixel shader constants of the game's river and ocean draws (river.hlsli,
+// ocean.hlsli).
 
 // clang-format off
 cbuffer cPSSystem : register(b0) {
@@ -59,4 +60,4 @@ cbuffer cPSObject : register(b5) {
 }
 // clang-format on
 
-#endif  // SRC_GAMES_MGSV_WATER_RIVER_CONSTANTS_HLSLI_
+#endif  // SRC_GAMES_MGSV_WATER_WATER_CONSTANTS_HLSLI_

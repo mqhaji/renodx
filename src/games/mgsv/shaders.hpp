@@ -513,8 +513,18 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                                 .on_draw = [shader, hash_index](auto* cmd_list) {
                                   mgsv::water::OnRiverDraw(cmd_list, shader, hash_index);
                                   return true; },
-                                .on_drawn = &mgsv::water::OnRiverDrawn,
+                                .on_drawn = &mgsv::water::OnWaterDrawn,
                             });
+    }
+  }
+  // The Fourier ocean, each port under its shader's two hashes.
+  for (const auto& [hashes, code] : std::to_array<std::pair<std::array<uint32_t, 2>, std::span<const uint8_t>>>({
+           {{0x1A96649Eu, 0xBA3880D3u}, __0x1A96649E},  // Primitive_TppFourierOceanHQ
+           {{0x42D27394u, 0xE2A104C7u}, __0x42D27394},  // Primitive_TppFourierOceanLQ
+           {{0xEBCBED4Eu, 0xE4387947u}, __0xEBCBED4E},  // Primitive_TppFourierOceanFill
+       })) {
+    for (const uint32_t hash : hashes) {
+      shaders.emplace(hash, renodx::mods::shader::CustomShader{.crc32 = hash, .code = code, .on_draw = &mgsv::water::OnOceanDraw, .on_drawn = &mgsv::water::OnWaterDrawn});
     }
   }
   // The terrain depth and shadow draws (NewTerrain_Depth, NewTerrain_Shadow
@@ -564,9 +574,6 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
   // and bindings under two hashes, and runs one of each pair; which one is not
   // known in advance. A port named by one hash also replaces its twin.
   static constexpr auto TWINS = std::to_array<std::pair<uint32_t, std::span<const uint8_t>>>({
-      {0xBA3880D3, __0x1A96649E},  // Primitive_TppFourierOceanHQ
-      {0xE2A104C7, __0x42D27394},  // Primitive_TppFourierOceanLQ
-      {0xE4387947, __0xEBCBED4E},  // Primitive_TppFourierOceanFill
       {0x51BA0392, __0x52398872},  // Primitive_Tpp24hOcean
       {0x0092C258, __0xC15B18F4},  // Primitive_TppBaseOcean
       {0xCC05FAFC, __0x49CCEBC1},  // Primitive_TppSandWind
