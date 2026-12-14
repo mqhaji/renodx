@@ -25,6 +25,7 @@
 
 #include "../../../utils/settings.hpp"
 #include "../atmosphere/clouds/runtime.hpp"
+#include "../engine/render_targets.hpp"
 #include "../engine/river_scroll.hpp"
 #include "../engine/sky_state.hpp"
 #include "../engine/views.hpp"
@@ -583,7 +584,11 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
           buffer->Release();
         }
       }
-      const std::array<ID3D11ShaderResourceView*, 4> sources = {scene_copy.Get(), scene_depth.Get(), panorama.input.Get(), panorama_center.input.Get()};
+      // The engine draws its object motion image while temporal reconstruction is on (engine/motion_vectors.hpp).
+      const auto object_motion = reconstruction::state::IsEnabled()
+                                     ? engine::render_targets::ReadFrameImages()[static_cast<size_t>(engine::render_targets::FrameTarget::OBJECT_VELOCITY)].shader_view
+                                     : Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>();
+      const std::array<ID3D11ShaderResourceView*, 5> sources = {scene_copy.Get(), scene_depth.Get(), panorama.input.Get(), panorama_center.input.Get(), object_motion.Get()};
       context->CSSetShader(panorama_shader.Get(), nullptr, 0u);
       context->CSSetShaderResources(0u, static_cast<UINT>(sources.size()), sources.data());
       context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);

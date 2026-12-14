@@ -13,13 +13,17 @@ Texture2D<float4> history : register(t2);
 // One texel: the camera's position at the history's update, 1 in alpha.
 // Both are copied from the outputs after each update.
 Texture2D<float4> history_center : register(t3);
+// The engine's object motion image (rendering/motion.hlsli), 1 in red where
+// something that moves drew. Not bound while temporal reconstruction is off.
+Texture2D<float4> object_motion : register(t4);
 RWTexture2D<float4> panorama : register(u0);
 RWTexture2D<float4> center : register(u1);
 
-// The screen nearer than this to the camera adds no surface, only light to a
-// surface the texel already holds: the player and what they hold or ride cover
-// what is behind them, and the panorama is for what the screen no longer
-// shows. What the camera comes close to was seen from farther away first.
+// What moves adds nothing: it would stay where it was seen once it has left,
+// and the player covers what is behind them. Without the object motion image,
+// the screen nearer than this to the camera adds no surface instead, only
+// light to a surface the texel already holds, which keeps the player out on
+// foot. What the camera comes close to was seen from farther away first.
 static const float PANORAMA_NEAR = 7.0;
 // A camera that moved farther than this since the last update went somewhere
 // else, or the rivers were out of view on the way: the few steps below would
@@ -60,9 +64,12 @@ void main(uint3 id: SV_DispatchThreadID) {
     const float raw_depth = scene_depth.Load(int3(position, 0)).x;
     const float distance = g_psScene.m_projectionParam.z / (raw_depth - g_psScene.m_projectionParam.w) / clip.w;
     const bool held = abs(kept.a - distance) <= 0.1 * distance;
+    uint motion_width, motion_height;
+    object_motion.GetDimensions(motion_width, motion_height);
+    const bool moving = object_motion.Load(int3(position, 0)).r > 0.5;
     if (!(raw_depth > 0.0)) {
       kept = float4(0.0, 0.0, 0.0, PANORAMA_SKY);
-    } else if (distance >= PANORAMA_NEAR || held) {
+    } else if (!moving && (motion_width > 0u || distance >= PANORAMA_NEAR || held)) {
       const float3 light = min(renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(position, 0)).rgb)) / PanoramaLight(), 1000.0);
       // Half of the light of a surface the texel held, which smooths the
       // pixels a texel spans over the frames' jitter.
