@@ -299,6 +299,12 @@ static const float WATER_SUBMERGED_BED = 0.58;
 static const float3 PURE_WATER_ABSORPTION = float3(0.465, 0.0565, 0.00635);
 // Depth past which the bed's place and fade no longer change what shows.
 static const float WATER_MAX_DEPTH = 8.0;
+// Caustics: the steepest slope of the ripples (the 99th percentile of the
+// Africa puddle's two taps), how far their reach spans the taps' spacing, and
+// the least area the light's footprint narrows to.
+static const float WATER_RIPPLE_SLOPE = 0.12;
+static const float WATER_CAUSTIC_FOLD = 2.5;
+static const float WATER_CAUSTIC_SOFTNESS = 0.3;
 // The river cubes are captures of clear days with a high sun. The game's sun
 // times its height over its ambient light on an upward surface then, and the
 // physical sky's change of that ambient light (measured at 12:00 clear in
@@ -313,6 +319,54 @@ static const float2 FOOTPRINT_TAPS[4] = { float2(0.25, 0.75), float2(-0.75, 0.25
 // Fresnel's equations for water in Schlick's form.
 float WaterFresnel(float cosine) {
   return 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
+}
+
+// The sun's light on a bed point over what a level surface would send there,
+// approximately: how much the refracted light's footprint shrinks or grows on
+// its way down (Wallace 2016), from four taps of the ripples' slope around
+// the surface point a level surface would send the light from. The taps are
+// the ripples' reach over WATER_CAUSTIC_FOLD apart and read the normals at
+// the level of that spacing, so the pattern widens with depth and fades where
+// a pixel covers it. In the surface's tangent frame: light is the direction
+// to the sun, bed the bed point from the pixel's surface point, uv_per_unit
+// the uv's change along the plane's axes.
+float Caustic(float2 uv, float2x2 uv_per_unit, float4 offset_uv, float2 uv_scale, float3 light, float2 bed, float depth, float footprint) {
+  const float refracted_cosine = sqrt(1.0 - (1.0 - light.z * light.z) / (WATER_INDEX * WATER_INDEX));
+  // To first order a slope turns the refracted ray by 1 - cos i / (n cos t)
+  // of itself. The ray's travel over the depth changes by that across the
+  // sun's azimuth and by that over cos^2 t along it.
+  const float turn = depth * (1.0 - light.z / (WATER_INDEX * refracted_cosine));
+  const float2 travel = turn * float2(1.0 / (refracted_cosine * refracted_cosine), 1.0);
+  uint width, height;
+  normal_texture.GetDimensions(width, height);
+  const float texel = 1.0 / (sqrt(abs(determinant(uv_per_unit))) * uv_scale.x * float(width));
+  const float spacing = max(max(footprint, texel), WATER_RIPPLE_SLOPE * travel.x / WATER_CAUSTIC_FOLD);
+  const float fold = WATER_RIPPLE_SLOPE * travel.x / spacing;
+  // A reach well inside the spacing leaves no pattern.
+  if (fold < 0.1) return 1.0;
+  const float level = log2(spacing / texel);
+  const float sun_side = length(light.xy);
+  const float2 along = sun_side > 1e-4 ? light.xy / sun_side : float2(1.0, 0.0);
+  const float2x2 axes = float2x2(along, float2(-along.y, along.x));
+  const float2 middle_uv = uv + mul(uv_per_unit, bed + (depth / (WATER_INDEX * refracted_cosine)) * light.xy);
+  // The slope's change along the sun's azimuth and across it: the sum of the
+  // two taps' normals stands for twice the surface's slope.
+  float2 changes[2];
+  [unroll]
+  for (int axis = 0; axis < 2; ++axis) {
+    const float2 half_step_uv = mul(uv_per_unit, 0.5 * spacing * axes[axis]);
+    changes[axis] = mul(axes, normal_texture.SampleLevel(g_samplerLinear_Wrap, (middle_uv + half_step_uv) * uv_scale.x + offset_uv.xy, level).ag
+                                  + normal_texture.SampleLevel(g_samplerLinear_Wrap, (middle_uv + half_step_uv) * uv_scale.y * 0.97f + offset_uv.zw, level).ag
+                                  - normal_texture.SampleLevel(g_samplerLinear_Wrap, (middle_uv - half_step_uv) * uv_scale.x + offset_uv.xy, level).ag
+                                  - normal_texture.SampleLevel(g_samplerLinear_Wrap, (middle_uv - half_step_uv) * uv_scale.y * 0.97f + offset_uv.zw, level).ag)
+                    * travel / spacing;
+  }
+  // The footprint's area after over before. Where it folds to nothing the
+  // light is finite all the same: WATER_CAUSTIC_SOFTNESS stands for the
+  // ripples under the spacing, and the last term for the mean that leaves
+  // above 1 (fitted to the Africa puddle's map).
+  const float area = (1.0 - changes[0].x) * (1.0 - changes[1].y) - changes[0].y * changes[1].x;
+  return sqrt((1.0 + WATER_CAUSTIC_SOFTNESS * WATER_CAUSTIC_SOFTNESS) / (area * area + WATER_CAUSTIC_SOFTNESS * WATER_CAUSTIC_SOFTNESS)) / (1.0 + 0.05 * fold * fold);
 }
 
 // At a fraction of a ray's segment, over the screen's nearest pixel: how far
@@ -661,8 +715,9 @@ void main(
 
     // The bed by Snell's law at the ripples' normal: the bed taken as level at
     // the depth under the pixel, then at the depth where the refracted ray
-    // first lands. Something there in front of the surface stands in the
-    // water, and the scene behind the pixel stands in for the bed.
+    // first lands, or at the depth already found where it lands off the
+    // screen. Something there in front of the surface stands in the water, and
+    // the scene behind the pixel stands in for the bed.
     const float3 view_up = normalize(mul(float4(surface_normal, 0.0), g_psScene.m_view).xyz);
     const float3 refracted = refract(normalize(view_position.xyz), normalize(mul(float4(normal, 0.0), g_psScene.m_view).xyz), 1.0 / WATER_INDEX);
     const float refracted_cosine = max(-dot(refracted, view_up), 0.2);
@@ -675,7 +730,9 @@ void main(
       const float3 landing_point = view_position.xyz + refracted * (clamp(dot(view_position.xyz - bed, view_up), 0.0, WATER_MAX_DEPTH) / refracted_cosine);
       const float4 landing_clip = mul(float4(landing_point, 1.0), g_psScene.m_projection);
       bed_pixel = (landing_clip.xy / landing_clip.w * float2(0.5, -0.5) + 0.5) * g_psSystem.m_renderInfo.xy;
-      bed_z = g_psScene.m_projectionParam.z / (depth_texture.Load(int3(clamp(int2(bed_pixel), 0, int2(g_psSystem.m_renderInfo.xy) - 1), 0)).x - g_psScene.m_projectionParam.w);
+      bed_z = all(bed_pixel >= 0.0) && all(bed_pixel < g_psSystem.m_renderInfo.xy)
+                  ? g_psScene.m_projectionParam.z / (depth_texture.Load(int3(int2(bed_pixel), 0)).x - g_psScene.m_projectionParam.w)
+                  : landing_clip.w;
       bed = landing_point * (bed_z / landing_clip.w);
     }
     float2 bed_uv = bed_pixel * g_psSystem.m_renderBuffer.zw;
@@ -701,7 +758,8 @@ void main(
     const float water_transparency = g_psMaterial.m_materials[1].x;
     const float water_depth_scale = g_psMaterial.m_materials[1].y;
     const float sun_cosine = saturate(dot(sun_direction, surface_normal));
-    const float path = clamp(dot(view_position.xyz - bed, view_up), 0.0, WATER_MAX_DEPTH)
+    const float depth = clamp(dot(view_position.xyz - bed, view_up), 0.0, WATER_MAX_DEPTH);
+    const float path = depth
                        * (rsqrt(1.0 - (1.0 - sun_cosine * sun_cosine) / (WATER_INDEX * WATER_INDEX)) + 1.0 / refracted_cosine);
     // The authored transparency is the bed's share where the game's ramp to it
     // ends, seen at a cosine of 0.4 under a sun 26 degrees high: 2.73 times that
@@ -718,7 +776,8 @@ void main(
     const float3 kappa = particles * min(backscatter.g / backscatter, 8.0) + PURE_WATER_ABSORPTION;
     // Depth means nothing on steep water: the game's mix there.
     const float game_bed_share = 1.0 - (1.0 - water_transparency) * saturate((scene_z - base_position.z) * water_depth_scale);
-    const float3 bed_share = lerp(game_bed_share, exp(-kappa * path), smoothstep(0.6, 0.8, surface_normal.y));
+    const float level_water = smoothstep(0.6, 0.8, surface_normal.y);
+    const float3 bed_share = lerp(game_bed_share, exp(-kappa * path), level_water);
     // The light that enters: the sun's or moon's through water's Fresnel, the
     // sky's through its mean over the hemisphere, 0.066.
     const float sun_entering = saturate(dot(normal, sun_direction));
@@ -729,7 +788,38 @@ void main(
     // fog's in-scattering it keeps the fog's loss, and the surface's fog adds
     // the in-scattering once.
     const float4 fog = FogAt(pixel, base_position.z, CUSTOM_MGSV_ENHANCED_WATER);
-    const float3 seen_bed = (1.0 - reflectance) * WATER_SUBMERGED_BED * bed_share * max(Refraction(bed_uv) - fog.rgb, 0.0) * body_oil;
+    // Caustics: the ripples focus the sun's share of the bed's light, taken
+    // as an upward surface's under the sun's shadow at the pixel. The bed
+    // point and the uv's change along the tangent plane come from the screen's
+    // derivatives of the view position, which stay precise far from the
+    // world's origin.
+    const float2 uv_dx = ddx(uv);
+    const float2 uv_dy = ddy(uv);
+    const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z * sky_change;
+    const float3 tangent = normalize(tangent_to_world[0]);
+    const float3 bitangent = normalize(tangent_to_world[1]);
+    const float2x3 plane = float2x3(mul(float4(tangent, 0.0), g_psScene.m_view).xyz, mul(float4(bitangent, 0.0), g_psScene.m_view).xyz);
+    const float2 plane_dx = mul(plane, ddx(view_position.xyz));
+    const float2 plane_dy = mul(plane, ddy(view_position.xyz));
+    const float pixel_area = plane_dx.x * plane_dy.y - plane_dy.x * plane_dx.y;
+    const float bed_shadow = CascadeShadow(shadow_position, base_position.z);
+    const float3 light = float3(dot(sun_direction, tangent), dot(sun_direction, bitangent), dot(sun_direction, surface_normal));
+    const float3 bed_sun = sun_light * (saturate(sun_direction.y) * bed_shadow);
+    // The share of the bed's light the caustics change, skipped where what
+    // shows of it through the surface, the water and the foam is under a
+    // hundredth.
+    const float3 caustic_share = CUSTOM_MGSV_WATER_CAUSTICS * level_water * bed_sun / max(bed_sun + upward_ambient, 1e-6);
+    const float3 caustic_seen = caustic_share * bed_share * ((1.0 - reflectance) * (1.0 - foam));
+    float focus = 1.0;
+    [branch]
+    if ((max(caustic_seen.r, max(caustic_seen.g, caustic_seen.b)) > 0.01 || CUSTOM_MGSV_WATER_DEBUG_VIEW >= 2.5) && depth * light.z > 0.0 && abs(pixel_area) > 1e-12) {
+      const float2x2 uv_per_unit = float2x2(uv_dx.x * plane_dy.y - uv_dy.x * plane_dx.y, uv_dy.x * plane_dx.x - uv_dx.x * plane_dy.x,
+                                            uv_dx.y * plane_dy.y - uv_dy.y * plane_dx.y, uv_dy.y * plane_dx.x - uv_dx.y * plane_dy.x)
+                                   / pixel_area;
+      focus = Caustic(uv, uv_per_unit, normal_offset_uv, normal_uv_scale, light, mul(plane, bed - view_position.xyz), depth, sqrt(abs(pixel_area)));
+    }
+    const float3 caustic = 1.0 + caustic_share * (focus - 1.0);
+    const float3 seen_bed = (1.0 - reflectance) * WATER_SUBMERGED_BED * bed_share * caustic * max(Refraction(bed_uv) - fog.rgb, 0.0) * body_oil;
 
     // Specular antialiasing (Tokuyoshi and Kaplanyan 2019): how far the
     // ripples' normal turns across the pixel widens the reflection's lobe, in
@@ -737,8 +827,6 @@ void main(
     const float3 normal_dx = ddx(normal);
     const float3 normal_dy = ddy(normal);
     const float lobe = sqrt(min(0.5 * (dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy)), 0.18));
-    const float2 uv_dx = ddx(uv);
-    const float2 uv_dy = ddy(uv);
 
     // The mirror ray, kept above the surface's plane: a ray the ripples turn
     // below it would meet the bed in the trace and the ground in the cube.
@@ -760,7 +848,6 @@ void main(
     // The cube's surroundings were lit by the capture's sun and sky, and its
     // own sky gives the sky's part: they take the live light on an upward
     // surface over the capture's.
-    const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z * sky_change;
     const float3 capture_light = 1.0 + CAPTURE_SUN_OVER_AMBIENT / (ambient_follows_sky ? CAPTURE_SKY_CHANGE : float3(1.0, 1.0, 1.0));
     const float3 surroundings = DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, mirror).xyz) * (upward_ambient + sun_light * saturate(sun_direction.y))
                                 * cube_sky_mean.a / (max(cube_sky_mean.rgb, 1e-4) * capture_light);
@@ -864,11 +951,14 @@ void main(
       // ended behind a surface, blue where they missed and the sky stands in,
       // dark blue where the cube does. Panorama: what the panorama alone
       // holds for every ray, red where it holds no answer, blue for the sky.
+      // Caustics: a quarter of the ripples' focusing of the sun on the bed,
+      // in shade too.
       const float stand_in = stretched ? 1.0 : panorama_share;
       const float3 met = (1.0 - 0.5 * stand_in) * hit_light + 0.5 * float3(panorama_share, stand_in, 0.0);
       const float3 unmet = blocked ? float3(1, 0, 0) : float3(0, 0, (cube_sky_mean.a > 0.0) ? 0.25 + 0.75 * sky : 0.25);
       color = float4(hit_weight * met + (1.0 - hit_weight) * unmet, 1.0);
       if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 1.5) color.rgb = remembered ? panorama_light : float3(open ? 0.0 : 1.0, 0.0, open ? 1.0 : 0.0);
+      if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 2.5) color.rgb = 0.25 * focus;
       edge = 1.0;
       edge_second = 1.0;
     }

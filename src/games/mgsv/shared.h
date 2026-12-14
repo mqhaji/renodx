@@ -82,8 +82,9 @@ struct ShaderInjectData {
   float sky_mode;             // 0 = Vanilla, 1 = Enhanced.
   float sky_debug_view;       // 0 = Off, 1 = Environment Map. Read by the sky draw.
   float water_mode;           // 0 = Vanilla, 1 = Enhanced.
-  float water_debug_view;     // 0 = Off, 1 = Reflections, 2 = Panorama.
+  float water_debug_view;     // 0 = Off, 1 = Reflections, 2 = Panorama, 3 = Caustics.
   float sun_beam_share;       // The share of the sun's or moon's light surfaces get (engine/sky_state.hpp), set once per Present.
+  float water_caustics;       // 0 to 1.
 };
 
 #ifndef __cplusplus
@@ -134,6 +135,7 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_MGSV_ENHANCED_WATER   (shader_injection.water_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0)
 #define CUSTOM_MGSV_WATER_DEBUG_VIEW shader_injection.water_debug_view
 #define CUSTOM_MGSV_SUN_BEAM_SHARE   shader_injection.sun_beam_share
+#define CUSTOM_MGSV_WATER_CAUSTICS   shader_injection.water_caustics
 
 // The vanilla tone curve runs inside deferred composition, before the late reflection pass could
 // swap in linear light, so Enhanced needs the RenoDX tone mapper. NRD denoises the diffuse light and
