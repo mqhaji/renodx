@@ -255,7 +255,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 0.f,
               .label = "Water Debug View",
               .section = "Water (Advanced)",
-              .tooltip = "Reflections shows what rivers, ponds and puddles reflect: the scene where a ray met it, tinted yellow where the screen no longer shows it and what it showed earlier is used, green where a ray left the screen or ran behind something and what shows beside it stands in, red where a ray ended behind something and the sky or the game's reflection stands in, blue where a ray missed and the sky stands in, and dark blue where the game's reflection stands in. Panorama shows only what the screen showed earlier, for every ray: red where nothing is known, blue for the sky.",
+              .tooltip = "Reflections shows what rivers, ponds and puddles reflect: the scene where a ray met it, tinted yellow where the screen no longer shows it and what it showed earlier is used, green where a ray ran behind something and what shows beside it stands in, red where a ray ended behind something and the sky or the game's reflection stands in, blue where a ray missed and the sky stands in, and dark blue where the game's reflection stands in. Panorama shows only what the screen showed earlier, for every ray: red where nothing is known, blue for the sky.",
               .labels = {"Off", "Reflections", "Panorama"},
               .is_enabled = is_enabled,
               .is_visible = [shader_injection] { return shader_injection->water_mode >= 0.5f; },
