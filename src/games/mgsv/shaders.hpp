@@ -105,9 +105,9 @@ inline bool IsTemporalReconstructionOn(reshade::api::command_list* /*cmd_list*/)
 inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shader_injection) {
   mgsv::lighting::material_inputs::controls = shader_injection;
   mgsv::shadows::batch::controls = shader_injection;
-  // Copy the settings once for the added shadow work. Bind the shared PCSS noise
-  // (t20) only for lights with a shadow map; screen_space::End puts back every
-  // pixel shader input it displaced.
+  // Copy the settings once for the added shadow work. Bind the shared IS-FAST
+  // noise (t20) that PCSS and the contact shadow's wide filter read;
+  // screen_space::End puts back every pixel shader input it displaced.
   const auto begin_shadows = [shader_injection](reshade::api::command_list* cmd_list, uint32_t light_type,
                                                 bool has_shadow_map = true) {
     ShaderInjectData constants = {};
@@ -117,15 +117,13 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       constants = *shader_injection;
     }
     mgsv::shadows::screen_space::Begin(cmd_list, constants, light_type, has_shadow_map);
-    if (has_shadow_map) {
-      auto* state = cmd_list->get_private_data<mgsv::shadows::screen_space::DrawState>();
-      if (state != nullptr && state->replacement_safe) {
-        const auto noise = mgsv::lighting::GetNoiseView(cmd_list->get_device());
-        auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-        context->PSGetShaderResources(20u, 1u, state->displaced_pcss_noise.ReleaseAndGetAddressOf());
-        context->PSSetShaderResources(20u, 1u, noise.GetAddressOf());
-        state->pcss_noise_active = true;
-      }
+    auto* state = cmd_list->get_private_data<mgsv::shadows::screen_space::DrawState>();
+    if (state != nullptr && state->replacement_safe) {
+      const auto noise = mgsv::lighting::GetNoiseView(cmd_list->get_device());
+      auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+      context->PSGetShaderResources(20u, 1u, state->displaced_pcss_noise.ReleaseAndGetAddressOf());
+      context->PSSetShaderResources(20u, 1u, noise.GetAddressOf());
+      state->pcss_noise_active = true;
     }
   };
   const auto capture_environment = [](reshade::api::command_list* cmd_list) {

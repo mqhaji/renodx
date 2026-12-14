@@ -137,23 +137,22 @@ BendShadow ReadBendShadow(float2 pixel, uint light_type, Texture2D<float4> depth
       float visibility_sum = 0.0;
       float weight_sum = 0.0;
       if (wide) {
-        // Eight taps over a disk of the pixel's radius, turned by a different
-        // angle at each pixel and frame so temporal reconstruction fills the
-        // disk in. The Gaussian is the same as below (sigma = radius / 2).
+        // Eight taps over a disk of the pixel's radius, placed by the IS-FAST
+        // noise half a tile from PCSS's; the Gaussian is the one below.
         // The filter runs on shadowed pixels only, so the soft edge lies
         // inside the shadow: where lit taps hold half the weight, the pixel is
         // lit. A shadow narrower than its soft edge is mostly lost.
-        const float angle = 6.28318530718 * frac(52.9829189 * frac(dot(pixel + 5.588238 * CUSTOM_SHADOW_NOISE_FRAME, float2(0.06711056, 0.00583715))));
-        const float2 turn = float2(cos(angle), sin(angle));
+        const float2 noise = PcssNoise(pixel + 64.0);
+        float2 turn;
+        sincos(noise.x * 6.28318530718, turn.y, turn.x);
+        const float radial_jitter = clamp(noise.y, 0.001, 0.999);
         const float falloff = 2.88539008178 / (wide_radius * wide_radius);  // 2 / ln(2), for exp2.
         visibility_sum = sample.x;
         weight_sum = 1.0;
         float lit_sum = 0.0;
         [unroll]
         for (uint tap = 0u; tap < 8u; ++tap) {
-          const float2 direction = PCSS_DIRECTIONS[tap];
-          const int2 offset = int2(round(float2(direction.x * turn.x - direction.y * turn.y, direction.x * turn.y + direction.y * turn.x)
-                                         * (wide_radius * sqrt((float(tap) + 0.5) / 8.0))));
+          const int2 offset = int2(round(PcssDisk(tap, 8u, turn, radial_jitter) * wide_radius));
           const int2 neighbor = int2(position) + offset;
           // A tap rounded onto the center would count it twice.
           if (all(offset == 0) || any(neighbor < int2(bounds.xy)) || any(neighbor >= int2(bounds.zw))) continue;

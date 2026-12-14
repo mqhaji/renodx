@@ -51,7 +51,7 @@ struct ShaderInjectData {
   float terrain_shadow_debug_view;  // 0 = Off, 1 = the terrain's sun shadow in place of the sun's direct light.
   // Set by the host, not by the menu.
   float contact_shadow_render_scale;  // Render pixels per output pixel along each axis; 1 without upscaling.
-  float shadow_noise_frame;           // IS-FAST layer (0 to 31) for shadow-map filtering, advanced once per Present.
+  float shadow_noise_frame;           // IS-FAST layer (0 to 31) for shadow filtering, advanced once per Present.
 
   // Indirect Lighting.
   float indirect_lighting_mode;       // 0 = Vanilla, 1 = Enhanced diffuse AO/GI and reflections together.
