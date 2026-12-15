@@ -19,6 +19,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -28,6 +29,7 @@
 
 #include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
+#include "../presentation/scene.hpp"
 #include "../rendering/d3d11_state.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/d3d12_timing.hpp"
@@ -277,6 +279,20 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
     ResetTemporalState("native camera matrix commit failed");
     logging::Warn("temporal native camera matrix commit failed");
     state::frame_state.reconstruction_completed = true;
+  }
+  // Frame generation reads the scene's depth and motion at the Present that
+  // shows it.
+  {
+    const std::unique_lock lock(presentation::scene_state.mutex);
+    if (presentation::scene_state.wanted) {
+      presentation::scene_state.scene = presentation::Scene{
+          .depth = dx12::runtime.depth.shared.resource,
+          .motion = dx12::runtime.motion.shared.resource,
+          .width = inputs.render_width,
+          .height = inputs.render_height,
+          .camera = inputs.camera,
+      };
+    }
   }
   return true;
 }

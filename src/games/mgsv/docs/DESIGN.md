@@ -229,15 +229,15 @@ All three providers generate and pace frames on a D3D12 swap chain that their SD
 
 The route is a stand-in swap chain behind ReShade: the game is handed a stand-in whose back buffer is the shared texture, while ReShade and RenoDX keep working on the swap chain the game sees, and the provider's D3D12 swap chain presents. ReShade keeps the factory order this needs (read in its source). The stand-in answers the frame-latency calls itself (Streamline forbids forwarding them) and chooses the sync interval per provider. The first experiment confirms the route against the overlay, HDR10 output and pacing. Fallbacks in order: FSR and DLSS also document running the generator alone and leaving presentation to the application, so the generator can be dispatched into a D3D12 swap chain the mod owns; then an output window over the game's.
 
-Order of providers: FSR first, because it needs no latency SDK and a complete open example exists; then DLSS Frame Generation through Streamline on the D3D12 device, which requires Reflex markers and its sleep call in the engine's main loop. XeSS Frame Generation is lowest priority: Intel's latency library is mandatory and cannot run beside Reflex, its headers are not under Intel's open license, and FSR already serves Intel GPUs. Frame generation is supported in the game's borderless mode; the windowed modes only need to work.
+Order of providers: FSR first, because it needs no latency SDK and a complete open example exists; then DLSS Frame Generation through Streamline on the D3D12 device, which requires Reflex markers and its sleep call in the engine's main loop. XeSS Frame Generation is lowest priority: Intel's latency library is mandatory and cannot run beside Reflex, its headers are not under Intel's open license, and FSR already serves Intel GPUs. Frame generation is supported in the game's borderless mode; the windowed modes only need to work. As built, both FSR and DLSS run, and Reflex's markers and sleep sit at the stand-in's Present instead of the engine's main loop.
 
 Inputs, produced once for every provider:
 
-- **The image without the HUD**, taken before the engine's 2D list. The HUD and the camera filters are objects in that one list, sorted by priority, and the HUD clears the scene's depth part-way, so a separate HUD layer with alpha is not available cheaply. Whether each provider works from the HUD-free image and the finished frame alone is checked in its documentation first.
+- **The image without the HUD**, from the game's last pass. The mod draws the game's UI into a layer of the finished image (`output/ui_layer.hpp`) instead of into the image, and the layer is blended over the image at Present as the game blended, on encoded values. UI is the interface the 2D renderer draws into the finished image after the tone map: the UI model's menus, HUD, iDroid, subtitles and binoculars, splash screens and the loading icon. A hook on the 2D renderer (`engine/draw_2d.hpp`) gives each draw its object, so only the renderer's own draws can be UI. Nothing drawn before the tone map is UI. Screen fades, camera filters (damage, sleep, reflex, grenade shock) and weather on the lens are part of the scene, including those drawn after the tone map. The last pass writes the image without the layer, encoded as the back buffer is, and beside it the layer's color and the share of the image it leaves. At Present, before ReShade's overlay and with frame generation on or off, the mod runs ReShade's effects on that image, keeps a copy as the image without the HUD and blends the UI over it (`output/ui_compose.hpp`). ReShade's effects are therefore scene, which the generator reads, and its overlay is UI. FSR works from the image without the HUD and the finished frame. DLSS also takes the UI's color and opacity, made after ReShade's overlay so that NVIDIA's blend of it over the image without the HUD gives the finished frame, and puts that UI over each generated frame (NVIDIA's UI recomposition).
 - **Depth and dense motion vectors.** Forward-drawn surfaces have no motion today: water and the ocean get it from their surface record; particles and glass rely on the provider's optical flow.
 - **Camera data** latched once per frame at a known engine point: unjittered matrices, jitter, near and far planes, a reset flag on camera cuts, and a frame number that rises by exactly one. The decompile shows no setter of the engine's cut flag outside cutscene code, so cuts for aiming, binoculars, field-of-view changes and teleports come from the mod's camera records. The engine's states mark the rest: every map change passes through a held fade (a black frame) with the loading flag set and no active camera for part of it, and the pause word, the title flag and the active camera pointer are readable each frame (all logged in game on 2026-12-10). The same states reset the reconstruction and denoiser histories.
 
-Conditions and limits: HDR output must be HDR10 (two providers refuse scRGB), which the add-on already uses; borderless only, which the add-on already forces; generation is off in menus, pause and loading; every history length in the lighting uses the real frame rate, not the presented one.
+Conditions and limits: HDR output must be HDR10 (two providers refuse scRGB), which the add-on already uses; borderless only, which the add-on already forces; generation is off on frames without a reconstructed scene, such as loading (as built for FSR it continues under the pause menu and the iDroid, where the scene still renders and the UI is separate); every history length in the lighting uses the real frame rate, not the presented one.
 
 Known traps from the published implementation: stale references and newer swap-chain interfaces on a stand-in swap chain, resizing with a buffer count of zero, a camera latched from the wrong pass (which shows as stutter), and several rounds of pacing fixes.
 
@@ -349,9 +349,10 @@ Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 |---|---|---|---|
 | Temporal Reconstruction Mode | `FxTemporalReconstructionMode` (existing) | Off, Analytical TAA, FSR, DLSS, and DLSS Ray Reconstruction (new) | unchanged |
 | Upscaling Quality, DLSS Model | existing keys | unchanged | unchanged |
-| Frame Generation | `FrameGenerationMode` | Off, DLSS, FSR | Off |
-| Generated Frames | `FrameGenerationFrames` | 2x, 3x, 4x where the provider and GPU allow | 2x |
-| Low Latency | `FrameGenerationLowLatency` | Off, On, On + Boost (Reflex with DLSS, a frame limiter with FSR) | On with frame generation |
+| Frame Generation | `FrameGenerationMode` (built) | Off, AMD FSR, NVIDIA DLSS | Off |
+| Debug View | `FrameGenerationDebugView` (built) | Off and the provider's debug marks and views | Off |
+| Generated Frames | `FrameGenerationFrames` (built for DLSS) | 2x to 6x where the provider and GPU allow | 2x |
+| Low Latency | `FrameGenerationLowLatency` | Off, On, On + Boost (Reflex with DLSS, a frame limiter with FSR). As built there is no control: Reflex is on while DLSS generates | On with frame generation |
 
 DLSS Ray Reconstruction is selectable under the Ray Traced method and forced under Path Traced.
 
@@ -373,7 +374,7 @@ The game still receives small updates: the executable the mod supports was built
 
 | The mod relies on | Today | Breaks when |
 |---|---|---|
-| Code addresses: functions, call sites, return addresses | Most of the 102 entries in `engine/build.hpp`; the rest are the addresses below, a few values read from the game's data (depth-of-field constants, the spherical-harmonic volume vertex counts), and functions that are only read to check structure fields. Before the table, about 60 numbers sat in seven files, half of them unnamed | The executable is rebuilt at all: everything after a changed function shifts |
+| Code addresses: functions, call sites, return addresses | Most of the 106 entries in `engine/build.hpp`; the rest are the addresses below, a few values read from the game's data (depth-of-field constants, the spherical-harmonic volume vertex counts), and functions that are only read to check structure fields. Before the table, about 60 numbers sat in seven files, half of them unnamed | The executable is rebuilt at all: everything after a changed function shifts |
 | Structure fields: offsets, strides, shifts, masks and flag bits | 77, named in the same table, each checked at startup in one instruction of a verified entry that uses it. Before the table, about 70 numbers sat in five files, most of them unnamed | Not expected: the renderer's structures do not change |
 | Global and virtual-table addresses | In the same table | The executable is rebuilt |
 | Shader CRC32s | Every ported shader, in its file name, and the draws we recognize | Not expected: the shaders do not change, so a CRC32 is a permanent name |
@@ -474,4 +475,5 @@ The stage 1 moves were one change with no behavior change: the moved shaders com
 - **Read in NVIDIA's guides in `external/DLSS/doc` during the reconstruction work:** that preset F is marked deprecated.
 - **The owner's account:** what the latest game update changed.
 - **Counted in the mod's source and the executable:** the numbers of addresses, offsets and checks in section 13; the executable's build date from the timestamp the mod checks.
-- **Still to be established:** everything in section 15, and which frame generation presentation path works inside ReShade.
+- **Run by us in the game (2026-12-15):** the stand-in swap chain behind ReShade with AMD's and Streamline's swap chains on HDR10 output, and DLSS Frame Generation's depth, motion and camera in Streamline's buffer views.
+- **Still to be established:** everything in section 15.

@@ -16,6 +16,7 @@ RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color gradin
 | [Clouds](atmosphere/clouds/README.md) | The linear-light cloud blend and the cloud shadows |
 | [Fog](atmosphere/fog/README.md) | The enlarged fog volume, shadows and local lights in the fog, controls, and limits |
 | [Bloom](postprocess/bloom/README.md) | Vanilla and Enhanced bloom, color handling, and testing |
+| [Frame generation](presentation/README.md) | AMD FSR and NVIDIA DLSS Frame Generation, installation, settings, how frames reach the screen, and limits |
 | [Engine table](engine/README.md) | What the mod relies on in the game executable, and how to move it to a new game build |
 | [Rendering architecture](docs/ARCHITECTURE.md) | File ownership, frame order, shared layouts, and submission rules |
 | [Roadmap](ROADMAP.md) | Planned work in order: hardening, atmosphere, water, raster lighting and materials, the physical sky, frame generation, the scene on D3D12, ray-traced lighting, path tracing |
@@ -28,6 +29,10 @@ RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color gradin
 All three reconstruction methods run on a shared D3D12 backend before bloom and DoF. Input preparation decodes scene color while writing shared textures; output encoding preserves the game's scene format and alpha. Native game rendering remains on D3D11.
 
 Reconstruction stays independent of RenoDX presets. Off restores the original camera projection and FXAA. Rain flashes and some special-view issues remain unresolved; see the [current limitations](reconstruction/README.md#known-limitations-and-validation-status).
+
+## Frame generation
+
+**Frame Generation** selects Off, AMD FSR or NVIDIA DLSS, with Off selected by default. Either shows generated frames between the game's frames, and the HUD and menus stay sharp. NVIDIA DLSS can show up to six frames for each of the game's where the GPU allows, and turns on NVIDIA Reflex. Frame generation needs temporal reconstruction (Analytical TAA, FSR or DLSS) and the provider's DLLs beside the game executable: AMD's matching `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_framegeneration_dx12.dll`, or NVIDIA's Streamline DLLs with `nvngx_dlssg.dll`. Restart the game after turning it on or changing the provider; after that it can be turned off and on while playing. See the [frame generation guide](presentation/README.md).
 
 ## Indirect lighting
 

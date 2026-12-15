@@ -1,6 +1,6 @@
-// Port of the native FXAA pass, which also applies the mod's film grain. With
-// reconstruction enabled, the mod skips FXAA and applies only the film grain.
-#include "antialiasing.hlsli"
+// Port of the native FXAA pass. With reconstruction enabled, the mod skips FXAA
+// and the pass copies its input.
+#include "../common.hlsli"
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:29 2026
 
 // clang-format off
@@ -40,20 +40,16 @@ void main(
   r0.y = r0.y;
 
   if (CUSTOM_RECONSTRUCTION_MODE > 0.f) {
-    o0.rgb = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r0.xy, 0).xyz;
-
-    o0.rgb = renodx::effects::ApplyFilmGrain(o0.rgb, r0.xy, CUSTOM_FILM_GRAIN_RANDOM, CUSTOM_FILM_GRAIN_STRENGTH * 0.03f, 1.f);
-
-    o0.rgb = renodx_game::antialiasing::ApplySceneScale(o0.rgb);
+    o0.rgb = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r0.xy, 0).rgb;
     o0.w = 0;
 
     return;
   }
 
-  r1.xyz = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r0.xy, 0).xyz;
-  r2.xyz = renodx_game::antialiasing::GatherScene(g_Image, g_samplerLinear_Clamp_s, r0.xy).xyz;
+  r1.xyz = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r0.xy, 0).xyz;
+  r2.xyz = g_Image.Gather(g_samplerLinear_Clamp_s, r0.xy).xyz;
   r2.xyz = r2.xyz;
-  r3.xyz = renodx_game::antialiasing::GatherScene(g_Image, g_samplerLinear_Clamp_s, r0.xy, int2(-1, -1)).zxw;
+  r3.xyz = g_Image.Gather(g_samplerLinear_Clamp_s, r0.xy, int2(-1, -1)).zxw;
   r3.xyz = r3.xyz;
   r1.w = max(r2.x, r1.y);
   r2.w = min(r2.x, r1.y);
@@ -72,10 +68,10 @@ void main(
     r4.xyz = r1.xyz;
   }
   if (r2.w == 0) {
-    r1.x = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r0.xy, 0, int2(1, -1)).y;
+    r1.x = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r0.xy, 0, int2(1, -1)).y;
     r1.x = r1.x;
     r1.x = r1.x;
-    r1.z = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r0.xy, 0, int2(-1, 1)).y;
+    r1.z = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r0.xy, 0, int2(-1, 1)).y;
     r1.z = r1.z;
     r1.z = r1.z;
     r2.w = r3.x + r2.x;
@@ -173,12 +169,12 @@ void main(
     r5.w = r3.y + r3.w;
     r1.w = -2 * r1.z;
     r1.w = 3 + r1.w;
-    r2.y = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.xy, 0).y;
+    r2.y = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.xy, 0).y;
     r2.y = r2.y;
     r2.y = r2.y;
     r2.y = r2.y;
     r1.z = r1.z * r1.z;
-    r3.y = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.zw, 0).y;
+    r3.y = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.zw, 0).y;
     r3.y = r3.y;
     r3.y = r3.y;
     if (r3.z == 0) {
@@ -222,12 +218,12 @@ void main(
     }
     if (r3.x != 0) {
       if (r1.w == 0) {
-        r6.x = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.xy, 0).y;
+        r6.x = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.xy, 0).y;
         r6.x = r6.x;
         r6.x = r6.x;
       }
       if (r2.y == 0) {
-        r6.y = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.zw, 0).y;
+        r6.y = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.zw, 0).y;
         r6.y = r6.y;
         r6.y = r6.y;
       }
@@ -266,12 +262,12 @@ void main(
       }
       if (r3.x != 0) {
         if (r1.w == 0) {
-          r6.x = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.xy, 0).y;
+          r6.x = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.xy, 0).y;
           r6.x = r6.x;
           r6.x = r6.x;
         }
         if (r2.y == 0) {
-          r6.y = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.zw, 0).y;
+          r6.y = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.zw, 0).y;
           r6.y = r6.y;
           r6.y = r6.y;
         }
@@ -310,12 +306,12 @@ void main(
         }
         if (r3.x != 0) {
           if (r1.w == 0) {
-            r6.x = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.xy, 0).y;
+            r6.x = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.xy, 0).y;
             r6.x = r6.x;
             r6.x = r6.x;
           }
           if (r2.y == 0) {
-            r6.y = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r5.zw, 0).y;
+            r6.y = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r5.zw, 0).y;
             r6.y = r6.y;
             r6.y = r6.y;
           }
@@ -388,12 +384,10 @@ void main(
       r0.z = r0.z * r2.w;
       r0.y = r0.y + r0.z;
     }
-    r4.xyz = renodx_game::antialiasing::SampleLevelScene(g_Image, g_samplerLinear_Clamp_s, r0.xy, 0).xyz;
+    r4.xyz = g_Image.SampleLevel(g_samplerLinear_Clamp_s, r0.xy, 0).xyz;
   }
 
-  r4.xyz = renodx::effects::ApplyFilmGrain(r4.xyz, r0.xy, CUSTOM_FILM_GRAIN_RANDOM, CUSTOM_FILM_GRAIN_STRENGTH * 0.03f, 1.f);
-
-  o0.xyz = renodx_game::antialiasing::ApplySceneScale(r4.xyz);
+  o0.xyz = r4.xyz;
   o0.w = 0;
   return;
 }

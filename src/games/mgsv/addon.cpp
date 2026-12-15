@@ -47,6 +47,7 @@
 #include "atmosphere/clouds/runtime.hpp"
 #include "atmosphere/fog/volume.hpp"
 #include "engine/build.hpp"
+#include "engine/draw_2d.hpp"
 #include "engine/image.hpp"
 #include "engine/local_lights.hpp"
 #include "engine/motion_vectors.hpp"
@@ -68,8 +69,13 @@
 #include "lighting/shadows/terrain_shadows.hpp"
 #include "materials/capture.hpp"
 #include "output/output.hpp"
+#include "output/ui_compose.hpp"
+#include "output/ui_layer.hpp"
 #include "postprocess/bloom/bloom.hpp"
 #include "postprocess/depth_of_field/depth_of_field.hpp"
+#include "presentation/generation.hpp"
+#include "presentation/settings.hpp"
+#include "presentation/stand_in.hpp"
 #include "reconstruction/d3d12.hpp"
 #include "reconstruction/dispatch.hpp"
 #include "reconstruction/input_capture.hpp"
@@ -101,6 +107,7 @@ namespace {
 ShaderInjectData shader_injection = {};
 mgsv::output::State output_state;
 mgsv::reconstruction::settings::State reconstruction_settings;
+mgsv::presentation::Settings presentation_settings;
 mgsv::shadows::State shadow_settings;
 renodx::utils::settings::Settings settings;
 renodx::mods::shader::CustomShaders custom_shaders = mgsv::game::CreateShaders(&shader_injection);
@@ -371,6 +378,7 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
     mgsv::engine::views::SetPresentation(reinterpret_cast<IDXGISwapChain*>(swapchain->get_native()));  // NOLINT(performance-no-int-to-ptr)
     mgsv::engine::post_filter::Install(mgsv::reconstruction::OnPostFilterStart);
     mgsv::engine::motion_vectors::Install(mgsv::reconstruction::OnCameraVelocityRecorded);
+    mgsv::engine::draw_2d::Install();
     mgsv::reconstruction::logging::Info("native view ownership ready for selected presentation");
   } else {
     mgsv::reconstruction::logging::Warn("native view ownership unavailable: ", mgsv::engine::views::installation_status);
@@ -553,6 +561,7 @@ void OnPresent(
   (void)dirty_rect_count;
   (void)dirty_rects;
 
+  mgsv::presentation::ApplySettings(presentation_settings);
   mgsv::output::SyncOutputMode(&shader_injection, output_state);
   const auto output_color_space = (mgsv::output::IsHDROutputSelected(output_state)
                                        ? reshade::api::color_space::hdr10_st2084
@@ -560,6 +569,8 @@ void OnPresent(
   if (swapchain->get_color_space() != output_color_space) {
     renodx::utils::swapchain::ChangeColorSpace(swapchain, output_color_space);
   }
+
+  mgsv::output::ui_compose::OnPresent(queue, swapchain);
 }
 
 void OnDestroyDevice(reshade::api::device* device) {
@@ -571,6 +582,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   // inside them can be waiting for that lock.
   mgsv::engine::post_filter::Detach();
   mgsv::engine::motion_vectors::Detach();
+  mgsv::engine::draw_2d::Detach();
   const mgsv::rendering::submission::ExecutionGuard execution_guard;
   mgsv::engine::views::Shutdown();
   mgsv::lighting::reflections::Destroy();
@@ -609,6 +621,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::bloom::AppendSettings(&settings, &shader_injection);
       mgsv::shadows::AppendSettings(&settings, &shader_injection, &shadow_settings);
       mgsv::reconstruction::settings::AppendSettings(&settings, &shader_injection, &reconstruction_settings);
+      mgsv::presentation::AppendSettings(&settings, &presentation_settings);
       mgsv::lighting::AppendSettings(&settings, &shader_injection);
       mgsv::atmosphere::fog::AppendSettings(&settings, &shader_injection);
       mgsv::sky::AppendSettings(&settings, &shader_injection);
@@ -622,6 +635,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::views::REQUIREMENT,
                  mgsv::engine::render_targets::REQUIREMENT,
                  mgsv::engine::motion_vectors::REQUIREMENT,
+                 mgsv::engine::draw_2d::REQUIREMENT,
                  mgsv::engine::post_filter::REQUIREMENT,
                  mgsv::reconstruction::projection_jitter::REQUIREMENT,
                  mgsv::reconstruction::resolution::REQUIREMENT,
@@ -674,6 +688,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         renodx::utils::settings::default_open_sections = {
             "Game Version",
             "Temporal Anti-Aliasing",
+            "Frame Generation",
             "Presets",
             "Output",
             "Tone Mapping",
@@ -692,6 +707,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       }
 
       // Swapchain selection, Present and device teardown for the whole mod.
+      // The UI layer sees a copy before output_size repeats it on its textures.
+      reshade::register_event<reshade::addon_event::copy_resource>(mgsv::output::ui_layer::OnCopyResource);
+      reshade::register_event<reshade::addon_event::copy_texture_region>(mgsv::output::ui_layer::OnCopyTextureRegion);
       reshade::register_event<reshade::addon_event::copy_resource>(mgsv::reconstruction::output_size::OnCopyResource);
       reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       reshade::register_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
@@ -705,9 +723,12 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::engine::sun_steps::Detach();
       mgsv::engine::post_filter::Detach();
       mgsv::engine::motion_vectors::Detach();
+      mgsv::engine::draw_2d::Detach();
       mgsv::engine::views::Shutdown();
       reshade::unregister_overlay(nullptr, ADDON_SETTINGS);
       reshade::unregister_event<reshade::addon_event::copy_resource>(mgsv::reconstruction::output_size::OnCopyResource);
+      reshade::unregister_event<reshade::addon_event::copy_texture_region>(mgsv::output::ui_layer::OnCopyTextureRegion);
+      reshade::unregister_event<reshade::addon_event::copy_resource>(mgsv::output::ui_layer::OnCopyResource);
       reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
       reshade::unregister_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
       reshade::unregister_event<reshade::addon_event::present>(OnPresent);
@@ -721,6 +742,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::utils::settings::Use(fdw_reason, &settings, &OnPresetOff);
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     mgsv::output::SyncOutputMode(&shader_injection, output_state);
+    // The game creates its swap chain for the mode saved at startup.
+    mgsv::presentation::startup_mode.store(static_cast<uint32_t>(presentation_settings.mode), std::memory_order_release);
     // The engine creates the fog volume before the first Present.
     mgsv::engine::render_targets::enlarge_fog_volume.store(shader_injection.fog_mode >= 0.5f, std::memory_order_release);
   }
@@ -757,6 +780,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           // Not a saved setting: 0 hides the game's UI, as the UI Visibility control does.
           if (key == "UIVisibility") {
             reconstruction::output_size::ui_visible.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
+          // Not a saved setting: 0 draws the game's UI into the image, as the game does.
+          if (key == "UiLayer") {
+            mgsv::output::ui_layer::enabled.store(value >= 0.5f, std::memory_order_relaxed);
             return true;
           }
           if (key != "FxTemporalReconstructionMode") return false;
@@ -869,14 +897,19 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   renodx::utils::random::Use(fdw_reason, {&shader_injection.film_grain_random});
 
   renodx::mods::swapchain::v2::Use(fdw_reason, &shader_injection);
+  mgsv::presentation::Use(fdw_reason);
 
   if (fdw_reason == DLL_PROCESS_DETACH) {
     mgsv::depth_of_field::Use(fdw_reason);
+    mgsv::output::ui_compose::Use(fdw_reason);
+    mgsv::output::ui_layer::Use(fdw_reason);
     mgsv::reconstruction::output_size::Use(fdw_reason);
   }
   renodx::mods::shader::Use(fdw_reason, custom_shaders, &shader_injection);
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     mgsv::reconstruction::output_size::Use(fdw_reason);
+    mgsv::output::ui_layer::Use(fdw_reason);
+    mgsv::output::ui_compose::Use(fdw_reason);
     mgsv::depth_of_field::Use(fdw_reason);
   }
 

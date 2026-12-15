@@ -1,5 +1,5 @@
-// Port of the native final tonemap pass: bloom, color LUT, and output. The mod adds
-// the enhanced bloom mode and carries the SDR LUT's grade to HDR for RenoDX tone mapping.
+// Port of the native final tonemap pass: bloom and color LUT. The mod adds the enhanced
+// bloom mode and carries the SDR LUT's grade to HDR; GammaControl applies the final tone map.
 #include "../postprocess/bloom/bloom.hlsli"
 #include "tonemap.hlsli"
 
@@ -69,7 +69,8 @@ void main(
     scene = lerp(scene, lerp(scene, 1.f, min(0.5f, bloom)), CUSTOM_BLOOM_STRENGTH) / scale;
   }
 
-  r0.rgb = ApplyFinalTonemap(Sample2DLUTWithScaling(scene, inColorLUT, g_samplerLinear_Clamp_s));
+  // Stays sRGB-encoded and untonemapped: GammaControl tone maps the finished image.
+  r0.rgb = Sample2DLUTWithScaling(scene, inColorLUT, g_samplerLinear_Clamp_s);
 
   o0.w = dot(r0.xyz, float3(0.298999995, 0.587000012, 0.114));
   o0.xyz = r0.xyz;

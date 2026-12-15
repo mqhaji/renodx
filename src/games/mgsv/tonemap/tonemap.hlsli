@@ -237,17 +237,14 @@ float3 ApplyAnchoredSaturationGrading(
       * anchor_lms);
 }
 
-// Final output: decode the sRGB-encoded scene; RenoDX tone mapping grades it and rolls it off per channel toward the
-// peak in the custom primaries, then grades saturation in BT.2020. Tone mapping off clamps to SDR. Then scales diffuse
-// white to graphics white and encodes for the swap chain.
+// The final tone map, run by GammaControl on the linear scene. RenoDX tone mapping grades it and rolls it off per
+// channel toward the peak in the custom primaries, then grades saturation in BT.2020; tone mapping off clamps to SDR.
+// With gamma correction the result is linear light for a gamma 2.2 display.
 float3 ApplyFinalTonemap(float3 untonemapped) {
-  float3 r0 = renodx::color::srgb::DecodeSafe(untonemapped);
-
   [branch]
   if (RENODX_TONE_MAP_TYPE != 0.f) {
-    const float3 exposed = r0.rgb * RENODX_TONE_MAP_EXPOSURE;
+    const float3 exposed = untonemapped * RENODX_TONE_MAP_EXPOSURE;
     float3 working = mul(BT709_TO_CUSTOM_PRIMARIES_MAT, exposed);
-    // The 2.2 encode below and the output pass's sRGB decode undo this in BT.709 before the output pass emulates again.
     [branch]
     if (RENODX_GAMMA_CORRECTION != 0.f) {
       working = renodx::color::correct::GammaSafe(working);
@@ -262,25 +259,13 @@ float3 ApplyFinalTonemap(float3 untonemapped) {
     const float3 bt2020 = ApplyAnchoredSaturationGrading(
         mul(CUSTOM_PRIMARIES_TO_BT2020_MAT, working), renodx::color::bt2020::from::BT709(exposed), 0.18f,
         RENODX_TONE_MAP_SATURATION, RENODX_TONE_MAP_HIGHLIGHT_SATURATION, RENODX_TONE_MAP_DECHROMA);
-    r0.rgb = renodx::color::bt709::from::BT2020(max(bt2020, 0.f));
-  } else {
-    [branch]
-    if (RENODX_GAMMA_CORRECTION != 0.f) {
-      r0.rgb = renodx::color::correct::GammaSafe(r0.rgb);
-    }
-    r0.rgb = saturate(r0.rgb);
+    return renodx::color::bt709::from::BT2020(max(bt2020, 0.f));
   }
-
-  r0.rgb *= RENODX_DIFFUSE_WHITE_NITS / RENODX_GRAPHICS_WHITE_NITS;
-
   [branch]
   if (RENODX_GAMMA_CORRECTION != 0.f) {
-    r0.rgb = renodx::color::gamma::EncodeSafe(r0.rgb);
-  } else {
-    r0.rgb = renodx::color::srgb::EncodeSafe(r0.rgb);
+    return saturate(renodx::color::correct::GammaSafe(untonemapped));
   }
-
-  return r0.rgb;
+  return saturate(untonemapped);
 }
 
 // Native 16x16x16 color LUT stored as a 256x16 strip of blue slices. Input is linear SDR color; the game indexes the

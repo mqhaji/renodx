@@ -37,6 +37,7 @@
 
 #include "../../../../utils/command_action.hpp"
 #include "../../../../utils/hash.hpp"
+#include "../../engine/draw_2d.hpp"
 #include "../../engine/render_targets.hpp"
 #include "../../engine/shader_names.hpp"
 #include "../../rendering/submission.hpp"
@@ -134,6 +135,8 @@ struct DrawBindings {
 struct __declspec(uuid("9b2bb264-b9a8-4c77-b7e3-d72a281b1460")) DrawState {
   bool draw_2d = false;
   bool ui_draw = false;
+  // A target marker routes as interface but is a mesh drawn on the scene.
+  bool target_marker = false;
   bool flare_sprite = false;
   // Tie the DoF chain to one native call, even if several calls share a frame.
   uint64_t dof_token = 0u;
@@ -265,9 +268,16 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
   if (name == "Draw2D_BlendNormal_vs.hlsl" || name == "Draw2D_BlendNormal_ln_vs.hlsl"
       || name == "Draw2D_EncodeNormal_vs.hlsl" || name == "Draw2D_BlendRoughness_vs.hlsl") return;
   auto* vertex = reinterpret_cast<ID3D11VertexShader*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
-  // Plain Draw2D and Ui variants draw the native interface. Other Draw2D
-  // variants include scene effects and still need a qualified scene route.
-  const uint32_t draw_2d = (target_marker || name == "Draw2D_vs.hlsl" || name.starts_with("Draw2D_Ui") ? 2u : 1u);
+  // Plain Draw2D, the Ui variants and Border draw the interface: the UI model's
+  // menus, HUD, iDroid, subtitles and binoculars, splash screens and the
+  // loading icon. Camera filters (reflex, grenade shock, damage direction) use
+  // their own Draw2D_Tpp programs and draw into the scene.
+  uint32_t draw_2d = 1u;
+  if (target_marker) {
+    draw_2d = 3u;
+  } else if (name == "Draw2D_vs.hlsl" || name.starts_with("Draw2D_Ui") || name == "Draw2D_Border_vs.hlsl") {
+    draw_2d = 2u;
+  }
   vertex->SetPrivateData(DRAW_2D_SHADER_GUID, sizeof(draw_2d), &draw_2d);
 }
 
@@ -289,14 +299,22 @@ inline void OnBindPipeline(reshade::api::command_list* command_list, reshade::ap
   if ((static_cast<uint32_t>(stages) & static_cast<uint32_t>(reshade::api::pipeline_stage::vertex_shader)) == 0u) return;
   draw->draw_2d = false;
   draw->ui_draw = false;
+  draw->target_marker = false;
   if (pipeline.handle == 0u || stages != reshade::api::pipeline_stage::vertex_shader) return;
   auto* vertex = reinterpret_cast<ID3D11VertexShader*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
   uint32_t kind = 0u;
   UINT size = sizeof(kind);
   if (SUCCEEDED(vertex->GetPrivateData(DRAW_2D_SHADER_GUID, &size, &kind))) {
-    draw->draw_2d = kind == 1u || kind == 2u;
-    draw->ui_draw = kind == 2u;
+    draw->draw_2d = kind >= 1u && kind <= 3u;
+    draw->ui_draw = kind == 2u || kind == 3u;
+    draw->target_marker = kind == 3u;
   }
+}
+
+// UI is what the 2D renderer draws with a UI program after the tone map. The
+// screen fade uses plain Draw2D but covers the scene, so it is scene too.
+inline bool IsInterfaceDraw(const DrawState& draw) {
+  return draw.ui_draw && !draw.target_marker && engine::draw_2d::Current() == engine::draw_2d::Source::OBJECT;
 }
 
 inline void OnResetCommandList(reshade::api::command_list* command_list) {
@@ -305,6 +323,7 @@ inline void OnResetCommandList(reshade::api::command_list* command_list) {
   if (auto* draw = command_list->get_private_data<DrawState>(); draw != nullptr) {
     draw->draw_2d = false;
     draw->ui_draw = false;
+    draw->target_marker = false;
     draw->flare_sprite = false;
     draw->dof_active = false;
   }
@@ -1403,7 +1422,7 @@ inline constexpr auto DRAW_CALLBACK = [](auto& command) {
   auto* draw = command.cmd_list->template get_private_data<DrawState>();
   if (pass.shader_hash == 0u && (draw == nullptr || !draw->draw_2d || draw->flare_sprite)) return renodx::utils::command_action::CallbackResult<Context>{};
   if (pass.shader_hash == 0u && resolution::active_dof.IsScaled()) return renodx::utils::command_action::CallbackResult<Context>{};
-  if (pass.shader_hash == 0u && draw->ui_draw && !ui_visible.load(std::memory_order_relaxed)) {
+  if (pass.shader_hash == 0u && (IsInterfaceDraw(*draw) || draw->target_marker) && !ui_visible.load(std::memory_order_relaxed)) {
     // Hide the game's UI before any binding changes; DoF and flare sprites were excluded above. The rain cover
     // capture fills its image with the same 2D shaders in its own view, so only main-view or view-less draws are skipped.
     const auto owner = engine::views::GetScope().owner;

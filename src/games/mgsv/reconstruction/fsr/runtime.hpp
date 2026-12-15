@@ -58,14 +58,16 @@ inline const char* UnavailableReason() {
   return REASON;
 }
 
-// Device teardown unloads these DLLs explicitly. A static destructor would run
-// under Windows' loader lock, where FreeLibrary is unsafe. If cleanup cannot
-// finish, keep the references and let Windows reclaim them at process exit.
+// AMD's loader and one effect DLL it serves. An owner unloads them explicitly:
+// a static destructor would run under Windows' loader lock, where FreeLibrary
+// is unsafe. If cleanup cannot finish, keep the references and let Windows
+// reclaim them at process exit.
 struct Library {
-  HMODULE upscaler = nullptr;
+  HMODULE effect = nullptr;
   HMODULE module = nullptr;
   PfnFfxCreateContext create = nullptr;
   PfnFfxDestroyContext destroy = nullptr;
+  PfnFfxConfigure configure = nullptr;
   PfnFfxDispatch dispatch = nullptr;
   PfnFfxQuery query = nullptr;
 
@@ -75,20 +77,54 @@ struct Library {
   Library(Library&&) = delete;
   Library& operator=(Library&&) = delete;
 
+  // Loads the effect DLL beside mgsvtpp.exe, then the loader. Throws with the
+  // entry points unset when either is missing or incomplete.
+  void Load(const wchar_t* effect_file) {
+    if (create != nullptr) return;
+    if (effect == nullptr) {
+      // Load the effect ourselves before the loader finds it. This gives us a
+      // balanced LoadLibrary/FreeLibrary pair instead of a process-long load
+      // owned by the loader, which has no public unload operation.
+      effect = LoadLibraryExW((GetDllDirectory() / effect_file).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+      if (effect == nullptr) {
+        throw std::runtime_error("Load " + std::filesystem::path(effect_file).string() + ": Windows error " + std::to_string(GetLastError()));
+      }
+    }
+    if (module == nullptr) {
+      module = LoadLibraryExW((GetDllDirectory() / L"amd_fidelityfx_loader_dx12.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+      if (module == nullptr) {
+        throw std::runtime_error("Load AMD FSR loader: Windows error " + std::to_string(GetLastError()));
+      }
+    }
+    // Resolve the complete interface before publishing a usable entry point.
+    const auto loaded_create = reinterpret_cast<PfnFfxCreateContext>(GetProcAddress(module, "ffxCreateContext"));
+    destroy = reinterpret_cast<PfnFfxDestroyContext>(GetProcAddress(module, "ffxDestroyContext"));
+    configure = reinterpret_cast<PfnFfxConfigure>(GetProcAddress(module, "ffxConfigure"));
+    dispatch = reinterpret_cast<PfnFfxDispatch>(GetProcAddress(module, "ffxDispatch"));
+    query = reinterpret_cast<PfnFfxQuery>(GetProcAddress(module, "ffxQuery"));
+    if (loaded_create == nullptr || destroy == nullptr || configure == nullptr || dispatch == nullptr || query == nullptr) {
+      throw std::runtime_error("AMD FSR loader is missing required API exports. Install the matching SDK DLLs.");
+    }
+    create = loaded_create;
+  }
+
   void Reset() {
     // The loader borrows an already loaded effect DLL. Release the loader first
-    // so its cached entry points cannot outlive our reference to the upscaler.
+    // so its cached entry points cannot outlive our reference to the effect.
     if (module != nullptr) {
       FreeLibrary(module);
       module = nullptr;
     }
     create = nullptr;
     destroy = nullptr;
+    configure = nullptr;
     dispatch = nullptr;
     query = nullptr;
-    if (upscaler != nullptr) {
-      FreeLibrary(upscaler);
-      upscaler = nullptr;
+    // Another owner can keep the loader loaded, and with it the loader's entry
+    // points into this effect DLL; then the effect stays loaded for the next Load.
+    if (effect != nullptr && GetModuleHandleW(L"amd_fidelityfx_loader_dx12.dll") == nullptr) {
+      FreeLibrary(effect);
+      effect = nullptr;
     }
   }
 };
@@ -123,7 +159,7 @@ inline void ReleaseContext() {
 }
 
 inline void Destroy() {
-  if (library.module == nullptr && library.upscaler == nullptr) return;
+  if (library.module == nullptr && library.effect == nullptr) return;
   ReleaseContext();
   library.Reset();
   logging::Info("released FSR context, output, and DLL references");
@@ -133,38 +169,32 @@ inline void InvalidateHistory() {
   resources.initialized = false;
 }
 
+// The camera distances and vertical field of view AMD's dispatches take,
+// recovered from MGSV's reverse-Z projection.
+struct Lens {
+  float near_distance = 0.1f;
+  float far_distance = 4000.f;
+  float vertical_fov = 0.f;
+};
+
+inline Lens GetLens(const camera_state::CameraFrame& camera) {
+  Lens lens = {.vertical_fov = 2.f * std::atan(std::abs(camera.device_to_view_depth[3]))};
+  const float depth_x = camera.device_to_view_depth[0];
+  const float depth_y = camera.device_to_view_depth[1];
+  const float near_distance = depth_y / (1.f - depth_x);
+  const float far_distance = -depth_y / depth_x;
+  if (std::isfinite(near_distance) && std::isfinite(far_distance) && near_distance > 0.f && far_distance > near_distance) {
+    lens.near_distance = near_distance;
+    lens.far_distance = far_distance;
+  }
+  return lens;
+}
+
 // Runs once per reconstructed scene. Loads the DLLs on first use, then records
 // FSR and the shared encoder into the scene's single D3D12 submission.
 inline bool Dispatch(const ValidatedFrameInputs& inputs) {
   if (const char* reason = UnavailableReason(); reason != nullptr) throw std::runtime_error(reason);
-  if (library.create == nullptr) {
-    if (library.upscaler == nullptr) {
-      // Load the effect ourselves before the loader finds it. This gives us a
-      // balanced LoadLibrary/FreeLibrary pair instead of a process-long load
-      // owned by the loader, which has no public unload operation.
-      library.upscaler = LoadLibraryExW((GetDllDirectory() / L"amd_fidelityfx_upscaler_dx12.dll").c_str(), nullptr,
-                                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-      if (library.upscaler == nullptr) {
-        throw std::runtime_error("Load AMD FSR upscaler: Windows error " + std::to_string(GetLastError()));
-      }
-    }
-    if (library.module == nullptr) {
-      library.module = LoadLibraryExW((GetDllDirectory() / L"amd_fidelityfx_loader_dx12.dll").c_str(), nullptr,
-                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-      if (library.module == nullptr) {
-        throw std::runtime_error("Load AMD FSR loader: Windows error " + std::to_string(GetLastError()));
-      }
-    }
-    // Resolve the complete interface before publishing a usable entry point.
-    const auto create = reinterpret_cast<PfnFfxCreateContext>(GetProcAddress(library.module, "ffxCreateContext"));
-    library.destroy = reinterpret_cast<PfnFfxDestroyContext>(GetProcAddress(library.module, "ffxDestroyContext"));
-    library.dispatch = reinterpret_cast<PfnFfxDispatch>(GetProcAddress(library.module, "ffxDispatch"));
-    library.query = reinterpret_cast<PfnFfxQuery>(GetProcAddress(library.module, "ffxQuery"));
-    if (create == nullptr || library.destroy == nullptr || library.dispatch == nullptr || library.query == nullptr) {
-      throw std::runtime_error("AMD FSR loader is missing required API exports. Install the matching SDK DLLs.");
-    }
-    library.create = create;
-  }
+  library.Load(L"amd_fidelityfx_upscaler_dx12.dll");
 
   const bool succeeded = dx12::Execute(inputs, !resources.initialized, [&](const dx12::Evaluation& evaluation) {
     if (resources.context == nullptr || resources.recording_failed
@@ -204,15 +234,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     const float frame_ms = (reset ? 1000.f / 60.f : std::clamp(std::chrono::duration<float, std::milli>(now - resources.previous_dispatch_time).count(), 1.f, 1000.f));
     resources.previous_dispatch_time = now;
 
-    // Recover physical camera distances from MGSV's reverse-Z projection.
-    const float depth_x = inputs.camera.device_to_view_depth[0];
-    const float depth_y = inputs.camera.device_to_view_depth[1];
-    float camera_near = depth_y / (1.f - depth_x);
-    float camera_far = -depth_y / depth_x;
-    if (!std::isfinite(camera_near) || !std::isfinite(camera_far) || camera_near <= 0.f || camera_far <= camera_near) {
-      camera_near = 0.1f;
-      camera_far = 4000.f;
-    }
+    const auto lens = GetLens(inputs.camera);
 
     // Preparation already supplied linear HDR, unjittered UV motion, and depth
     // in shared textures. The DLL records on our existing list and queue.
@@ -230,9 +252,9 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
         .frameTimeDelta = frame_ms,
         .preExposure = 1.f,
         .reset = reset,
-        .cameraNear = camera_near,
-        .cameraFar = camera_far,
-        .cameraFovAngleVertical = 2.f * std::atan(std::abs(inputs.camera.device_to_view_depth[3])),
+        .cameraNear = lens.near_distance,
+        .cameraFar = lens.far_distance,
+        .cameraFovAngleVertical = lens.vertical_fov,
         .viewSpaceToMetersFactor = 1.f,
     };
     CheckFsr(library.dispatch(&resources.context, &dispatch.header), "Evaluate FSR");

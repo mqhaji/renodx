@@ -146,6 +146,10 @@ enum class Entry : uint8_t {
   TERRAIN_DECAL_SET_INPUT_RETURN,
   // The scroll of the river materials' textures (engine/river_scroll.hpp).
   RIVER_SCROLL_UPDATE,
+  // The 2D object being drawn and the screen fade's object (engine/draw_2d.hpp).
+  DRAW_2D_RENDERER_DRAW_OBJECT,
+  FADE_IO_GET_INSTANCE,
+  FADE_IO_SINGLETON,
 
   // Read only to verify structure fields; never hooked.
   SHADOW_CONSTANT_REGISTER_DUPLICATE,
@@ -155,6 +159,7 @@ enum class Entry : uint8_t {
   LIGHT_HAS_CLIPPING_BOUND,
   LIGHT_SET_CLIPPING_BOUND,
   SEND_LOCATION_AND_MISSION_CODE,
+  FADE_IO_DESTRUCTOR,
 
   COUNT,
 };
@@ -289,6 +294,9 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT, .name = "fox::gr::dg::BuildTerrainDecalJob::SetInputBuildParameters", .rva = 0x2D18D0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48"},
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob: return from SetInputBuildParameters", .rva = 0x2755CAu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
     {.entry = Entry::RIVER_SCROLL_UPDATE, .name = "tpp::ef::PrimRiverModelUvScrollParam::Update", .rva = 0x6E9110u, .bytes = "40 53 48 83 EC 40 0F 28 C1 0F 29 74 24 30 F3 0F 10 35 ?? ?? ?? ?? 48 8B D9 F3 0F 59 41 10"},
+    {.entry = Entry::DRAW_2D_RENDERER_DRAW_OBJECT, .name = "fox::gr::dg::plugins::Draw2DRenderer::DrawObject", .rva = 0x2E6BE0u, .bytes = "48 89 5C 24 10 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B 5B 40 48 8B 5B 10"},
+    {.entry = Entry::FADE_IO_GET_INSTANCE, .name = "fox::gk::FadeIo::GetInstance", .rva = 0x458570u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
+    {.entry = Entry::FADE_IO_SINGLETON, .name = "fox::gk::FadeIo::m_singleton", .rva = 0x2BA33A0u},
 
     // Read only to verify structure fields; never hooked.
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_DUPLICATE, .name = "fox::gr::dg::ShadowConstantRegister::Duplicate", .rva = 0x2C5790u, .bytes = "40 55 56 57 48 81 EC A0 00 00 00 48 C7 44 24 28 FE FF FF FF"},
@@ -298,6 +306,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::LIGHT_HAS_CLIPPING_BOUND, .name = "fox::gr::LightSource::HasClippingBound", .rva = 0x2619B0u, .bytes = "48 8B 41 40 8B 40 54 C1 E8 02 83 E0 01 C3"},
     {.entry = Entry::LIGHT_SET_CLIPPING_BOUND, .name = "fox::gr::LightSource::SetClippingBound", .rva = 0x261D90u, .bytes = "0F 28 02 48 8B 41 40 0F 29 00 0F 28 4A 10 0F 29 48 10 0F 28 42 20 0F 29 40 20 C3"},
     {.entry = Entry::SEND_LOCATION_AND_MISSION_CODE, .name = "tpp::gm::GameSequenceSendLocationAndMissionCode", .rva = 0x993F60u, .bytes = "40 53 48 83 EC 20 48 8B 1D ?? ?? ?? ?? 48 85 DB 74 19 E8 ?? ?? ?? ?? 0F B7 48 12 0F B7 40 10"},
+    {.entry = Entry::FADE_IO_DESTRUCTOR, .name = "fox::gk::FadeIo::~FadeIo", .rva = 0x457A00u, .bytes = "48 89 4C 24 08 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 50 48 89 74 24 58 48 8B F9 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8D 71 38"},
 }};
 
 // An instruction in one entry's code that refers to another entry: a call
@@ -342,6 +351,7 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::TERRAIN_DECAL_SET_INPUT},
     Reference{.source = Entry::POINT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
     Reference{.source = Entry::SPOT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
+    Reference{.source = Entry::FADE_IO_GET_INSTANCE, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::FADE_IO_SINGLETON},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight
@@ -484,6 +494,9 @@ enum class Field : uint8_t {
 
   SCRIPT_VARS_LOCATION,
 
+  // fox::gk::FadeIo.
+  FADE_IO_DRAW_OBJECT,
+
   COUNT,
 };
 inline constexpr size_t FIELD_COUNT = static_cast<size_t>(Field::COUNT);
@@ -612,6 +625,9 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
 
     // tpp::gm::ScriptVars.
     {.field = Field::SCRIPT_VARS_LOCATION, .name = "tpp::gm::ScriptVars: 16-bit location code (TppDefine.LOCATION_ID)", .value = 0x10u, .source = Entry::SEND_LOCATION_AND_MISSION_CODE, .instruction = 0x1Bu, .position = 3u, .size = 1u},
+
+    // fox::gk::FadeIo.
+    {.field = Field::FADE_IO_DRAW_OBJECT, .name = "fox::gk::FadeIo: the Draw2D object that draws the fade", .value = 0x38u, .source = Entry::FADE_IO_DESTRUCTOR, .instruction = 0x2Au, .position = 3u, .size = 1u},
 }};
 
 inline constexpr bool FIELDS_WELL_FORMED = [] {
