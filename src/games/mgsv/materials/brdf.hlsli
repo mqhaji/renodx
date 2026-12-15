@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: ../lighting/indirect/README.md#credits-and-license.
 
-// Specular BRDF shared by the reflection passes: material parameters from the
-// native palette, GGX visible-normal sampling, and the energy-compensated response.
+// Specular BRDF shared by the reflection passes: GGX visible-normal sampling and
+// the energy-compensated response. Materials come from material_record.hlsli.
 #ifndef MGSV_SPECULAR_BRDF_HLSLI_
 #define MGSV_SPECULAR_BRDF_HLSLI_
 
@@ -10,13 +10,6 @@ static const float SPECULAR_BRDF_PI = 3.14159265358979323846;
 static const uint SPECULAR_BRDF_SIZE = 128u;
 static const uint SPECULAR_BRDF_SAMPLES = 2048u;
 static const float SPECULAR_MIN_ALPHA = 1e-4;
-
-struct SpecularMaterial {
-  float3 f0;
-  float roughness;  // Perceptual GGX roughness; alpha = roughness squared.
-  float rate;       // Native reflection multiplier, separate from F0.
-  bool valid;
-};
 
 // Read the integration table with linear-clamp filtering without depending on
 // the caller's sampler bindings. All three energy channels use the same weights.
@@ -32,40 +25,6 @@ float4 SampleSpecularTable(Texture2D<float4> table, float2 uv) {
   const float4 c = table.Load(int3(clamp(base + int2(0, 1), 0, last), 0));
   const float4 d = table.Load(int3(clamp(base + 1, 0, last), 0));
   return lerp(lerp(a, b, fraction.x), lerp(c, d, fraction.x), fraction.y);
-}
-
-SpecularMaterial LoadSpecularMaterial(Texture2D<float4> palette, float4 packed) {
-  SpecularMaterial result;
-  result.f0 = 0.0;
-  result.roughness = 0.0;
-  result.rate = 0.0;
-  result.valid = false;
-  uint width, height;
-  palette.GetDimensions(width, height);
-  if (width != 256u || height != 2u || !all(isfinite(packed))) return result;
-  const uint index = (uint)round(saturate(packed.b) * 255.0);
-  const float4 tint = palette.Load(int3(index, 0, 0));
-  const float4 parameters = palette.Load(int3(index, 1, 0));
-  if (!all(isfinite(tint)) || !all(isfinite(parameters))) return result;
-  // The native shader annotations name row 1 red as F0. The game's Fresnel table
-  // is Schlick on an endpoint grid, and reading it as a texture adds 8-bit and
-  // interpolation error. Use the authored reflectance directly instead.
-  result.f0 = saturate(tint.rgb * parameters.r);
-  // The captured native power table matches this exponent, including row 1
-  // alpha (ANISO_ROUGHNESS), which changes lobe width and gain even though no
-  // tangent direction is supplied. Normalize that power lobe, then match its
-  // peak to GGX: alpha^2 = 2 / (power + 2). This keeps the native width but not
-  // the native gain. The two distributions have different tails, so this is an
-  // isotropic approximation, not recovered physical surface data. See README.md
-  // for the evidence and the limits on special materials.
-  const float native_roughness = max(saturate(packed.r), saturate(parameters.a));
-  const float power = exp2(12.0 - 11.0 * native_roughness);
-  result.roughness = pow(2.0 / (power + 2.0), 0.25);
-  // Zero reflectance has no interface in this model. In particular, a black
-  // native specular tint must not acquire Schlick's white grazing response.
-  result.rate = any(result.f0 > 0.0) ? saturate(packed.g) : 0.0;
-  result.valid = true;
-  return result;
 }
 
 // Heitz (2018), visible GGX normals. The caller supplies an orthonormal tangent

@@ -24,7 +24,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `rendering/d3d11_state.hpp`, `rendering/geometry.hlsli`, `rendering/depth_trace.hlsli` | D3D11 state preservation, copies of a draw's bound constants for later passes, native geometry reconstruction, and the depth-pyramid ray march that the reflection trace and water share |
 | `rendering/terrain.hpp`, `rendering/terrain.hlsli` | The terrain's tile map, height atlas and constants kept from the game's terrain draws, the mark of each main view build that drew terrain, and the height lookup; the fog and the terrain's sun shadow read them |
 | `materials/capture.hpp`, `materials/native/` | Records for the 59 materials that bake a cube map into albedo, their ports, the two rain ports, and the registration inventory |
-| `materials/brdf.hlsli`, `lighting/reflections/sssr_brdf.cs_6_8.hlsl` | Native material decoding, reciprocal GGX response, and one-time integration table; [material contracts](../materials/README.md) describe producers, palette fields, and conversion limits |
+| `materials/material_record.hlsli`, `materials/brdf.hlsli`, `lighting/reflections/sssr_brdf.cs_6_8.hlsl` | The material record (one decode of the G-buffer and palette), reciprocal GGX response, and one-time integration table; [material contracts](../materials/README.md) describe producers, palette fields, and conversion limits |
 | `lighting/native/` | Native direct/environment light ports: one source for the local lights and one for the sun and moon, with a file per shader that defines its variant |
 | `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, the CPU light constants the shadow batch reads, and the light draw hooks that give each light's clipping box |
 | `engine/sun_steps.hpp` | The hook on the sun and moon direction update that moves them continuously instead of in steps |
@@ -32,7 +32,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, the terrain's sun shadow past the cascades, and controls |
 | `lighting/indirect/runtime.hpp` | Combined resources, controls, input checks, scheduling, and dispatches |
 | `lighting/indirect/ambient_diffuse.hpp` | Native ambient snapshots and diffuse-copy observation |
-| `lighting/indirect/source_preparation.hpp`, `source_radiance.hlsli` | Shared outgoing diffuse radiance beside the native diffuse copy |
+| `lighting/indirect/source_preparation.hpp`, `CopyBuffer_0xD71E843E.ps_5_0.hlsl` | Shared outgoing diffuse radiance beside the native diffuse copy |
 | `lighting/environment_specular.hpp` | Shared environment capture, material lookup tables, and scoped composition inputs |
 | `lighting/indirect/trace/`, `compose/` | Diffuse estimator and its application |
 | `lighting/reflections/` | GGX screen/environment estimation, NRD history and native reflection-chain bypass |
@@ -48,7 +48,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `tonemap/` | Two named late Tonemap/1DLUT shaders and shared curve/grading helpers |
 | `output/`, `ui/` | Display state, SDR/HDR encoding, and native UI compatibility |
 
-Feature headers are included at file scope and do not depend on hidden addon globals. Existing `mgsv::ao`, `mgsv::il`, and `mgsv::lighting::temporal_inputs` namespaces remain in use. Submission is `rendering/submission.hpp`; reconstruction's evaluation of the selected backend is its own job (`reconstruction/dispatch.hpp`). Native material decoding and GGX remain together in `materials/brdf.hlsli`; indirect resources, controls, and orchestration remain together in `runtime.hpp`.
+Feature headers are included at file scope and do not depend on hidden addon globals. Existing `mgsv::ao`, `mgsv::il`, and `mgsv::lighting::temporal_inputs` namespaces remain in use. Submission is `rendering/submission.hpp`; reconstruction's evaluation of the selected backend is its own job (`reconstruction/dispatch.hpp`). Native material decoding is the material record in `materials/material_record.hlsli`, and GGX is in `materials/brdf.hlsli`; indirect resources, controls, and orchestration remain together in `runtime.hpp`.
 
 ## Frame order
 

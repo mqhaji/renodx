@@ -3,7 +3,7 @@
 #ifndef MGSV_MATERIAL_CAPTURE_HLSLI_
 #define MGSV_MATERIAL_CAPTURE_HLSLI_
 
-#include "material_source.hlsli"
+#include "material_record.hlsli"
 
 Texture2D<uint> material_capture_parameters : register(t20);
 

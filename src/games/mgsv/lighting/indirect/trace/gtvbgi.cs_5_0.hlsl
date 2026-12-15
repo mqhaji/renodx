@@ -20,6 +20,7 @@
 // averages GI and AO over frames and NRD denoises them; the application pass
 // (gtvbgi_add) applies AO only to native ambient and adds GI.
 
+#include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"

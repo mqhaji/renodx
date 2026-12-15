@@ -1,6 +1,6 @@
-// The engine's geometry constants (bound at b0 for the skin-scatter passes),
-// view depth and position reconstruction, and packed-normal decoding, shared by
-// the screen-space lighting trace and its filters.
+// The engine's geometry constants (bound at b0 for the skin-scatter passes) and
+// view depth and position reconstruction, shared by the screen-space lighting
+// trace and its filters. Normals decode in materials/material_record.hlsli.
 
 #pragma once
 
@@ -32,14 +32,4 @@ float3 ViewPos(float2 pixel, float z) {
   return float3((float2(ndc.x, -ndc.y) - camera_center_offset.xy)
                     * projection_parameters.xy * z,
                 z);
-}
-
-// The engine packs view-space normals as UNORM: enc.xy = normal.xy * 0.5 + 0.5
-// and enc.z = sqrt(normal.z * 0.5 + 0.5). Rebuild XY with the game decoder's
-// epsilon, then normalize as the second skin-scatter pass does for comparisons.
-float3 DecodeNormal(float3 enc) {
-  const float2 xy = enc.xy * 2.0 - 1.0;
-  const float nz = 2.0 * enc.z * enc.z - 1.0;
-  const float w = 1.0 - nz * nz;
-  return normalize(float3(xy * w * rsqrt(w * dot(xy, xy) + 1e-7), nz));
 }

@@ -8,7 +8,7 @@ GT-VBGI supplies ambient occlusion and diffuse light bounced from camera-visible
 |---|---|
 | [runtime.hpp](runtime.hpp) | Settings, input checks, resource reuse, scheduling, dispatches, and state restoration; start at ApplyLightPasses, then follow ao::Apply |
 | [ambient_diffuse.hpp](ambient_diffuse.hpp) | Native ambient snapshots, identification of the original diffuse source, and the light probe volumes' direction target |
-| [source_preparation.hpp](source_preparation.hpp), [source_radiance.hlsli](source_radiance.hlsli) | Linear source radiance prepared beside the native diffuse copy |
+| [source_preparation.hpp](source_preparation.hpp), [CopyBuffer_0xD71E843E.ps_5_0.hlsl](CopyBuffer_0xD71E843E.ps_5_0.hlsl) | Linear source radiance prepared beside the native diffuse copy |
 | [trace/gtvbgi_source.cs_5_0.hlsl](trace/gtvbgi_source.cs_5_0.hlsl) | The trace's source radiance with the previous frame's indirect light (Multiple Bounces), and the hand-off to D3D12: depth with the foliage mark in its lowest bit, each lighting pixel's normal and motion, the geometry constants, and the reflections' material and motion images |
 | [trace/gtvbgi.cs_5_0.hlsl](trace/gtvbgi.cs_5_0.hlsl) | Shared visibility-bitmask search for diffuse AO and GI, on D3D11, where it runs faster than the same shader on D3D12 |
 | [trace/gtvbgi_temporal.cs_6_8.hlsl](trace/gtvbgi_temporal.cs_6_8.hlsl) | The trace result averaged over frames |

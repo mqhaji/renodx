@@ -3,7 +3,7 @@
 #ifndef MGSV_RAIN_MATERIAL_CAPTURE_HLSLI_
 #define MGSV_RAIN_MATERIAL_CAPTURE_HLSLI_
 
-#include "material_source.hlsli"
+#include "material_record.hlsli"
 
 // Copies of the records as they were before this draw. The draw writes the
 // same record images, so it cannot read them directly.

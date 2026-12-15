@@ -1,7 +1,7 @@
 // Port of the game's CopyBuffer, which copies diffuse light for the two
 // skin-scattering passes and marks skin in alpha. The mod adds target 1: FP32
 // source radiance that the GT-VBGI trace reads.
-#include "source_radiance.hlsli"
+#include "../../materials/material_record.hlsli"
 
 cbuffer cPSSystem : register(b0) {
   struct {
@@ -30,13 +30,15 @@ void main(float4 position : SV_Position0, out float4 native_copy : SV_Target0,
   native_copy = float4(inLightBuffer.Sample(g_samplerPoint_Clamp_s, uv).rgb,
                        material_id == 10 || material_id == 110 ? 1.0 : 0.0);
 
-  // 2. Added output: source radiance computed once per pixel (see
-  // source_radiance.hlsli), so the GT-VBGI trace does not repeat the
-  // cube-material lookup for every sample.
+  // 2. Added output: source radiance computed once per pixel, so the GT-VBGI
+  // trace does not repeat the cube-material lookup for every sample: material
+  // color times diffuse light, linear and pre-exposed. Alpha is 0 where native
+  // albedo stands in for an unknown cube-free color.
   uint width, height;
   source_albedo.GetDimensions(width, height);
   const int2 pixel = int2(position.xy);
-  source_radiance = LoadSourceRadiance(inLightBuffer, source_albedo, inMaterialIDBuffer,
-                                       clean_material, material_owner, pixel, uint2(width, height),
-                                       source_normal.Load(int3(pixel, 0)), source_depth.Load(int3(pixel, 0)), true);
+  const MaterialRecord material = LoadMaterialRecord(clean_material, material_owner, pixel, uint2(width, height),
+                                                     source_albedo.Load(int3(pixel, 0)).rgb, source_normal.Load(int3(pixel, 0)),
+                                                     inMaterialIDBuffer.Load(int3(pixel, 0)), source_depth.Load(int3(pixel, 0)));
+  source_radiance = float4(material.albedo * inLightBuffer.Load(int3(pixel, 0)).rgb, material.albedo_known ? 1.0 : 0.0);
 }

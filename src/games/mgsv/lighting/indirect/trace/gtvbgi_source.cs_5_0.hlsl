@@ -23,11 +23,10 @@
 // exposure adapts, the light beyond the first bounce lags it by a frame. The
 // host binds the record only when it can be used.
 
-#include "../../../materials/brdf.hlsli"
+#include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../reprojection.hlsli"
-#include "../source_radiance.hlsli"
 
 Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> normal_buffer : register(t1);
@@ -74,9 +73,10 @@ RWTexture2D<float4> motion_output : register(u7);
   const float depth = depth_buffer.Load(int3(pixel, 0)).x;
   const float4 normal = normal_buffer.Load(int3(pixel, 0));
   const float4 object_motion = object_velocity_buffer.Load(int3(pixel, 0));
-  const float4 packed_material = native_material.Load(int3(pixel, 0));
+  const MaterialRecord material = LoadMaterialRecord(clean_material, material_owner, pixel, size, source_albedo.Load(int3(pixel, 0)).rgb,
+                                                     normal, native_material.Load(int3(pixel, 0)), depth);
   // Background stays exactly zero.
-  depth_output[pixel] = depth > 0.0 ? asfloat((asuint(depth) & ~1u) | ((uint)round(saturate(packed_material.b) * 255.0) == 43u ? 1u : 0u)) : depth;
+  depth_output[pixel] = depth > 0.0 ? asfloat((asuint(depth) & ~1u) | (material.id == MATERIAL_ID_FOLIAGE ? 1u : 0u)) : depth;
   // The trace places lighting pixel p's receiver at floor((p + 0.5) * scale).
   const uint scale = (uint)max(CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR, 1.0);
   const uint2 lighting_pixel = uint2(pixel) / scale;
@@ -89,14 +89,12 @@ RWTexture2D<float4> motion_output : register(u7);
   // no reflection. A pixel that cannot receive can still be hit by other rays,
   // so it keeps its normal for their backface test; a zero normal marks
   // invalid geometry, which that test rejects.
-  const SpecularMaterial material = LoadSpecularMaterial(material_palette, packed_material);
-  const float3 view_normal = DecodeNormal(normal.xyz);
-  const bool normal_valid = all(isfinite(view_normal));
-  const bool receiver = depth > 0.0 && material.valid && normal_valid && captured_environment.Load(int3(pixel, 0)).a >= 0.5
-                        && LoadCleanMaterial(clean_material, material_owner, pixel, size, source_albedo.Load(int3(pixel, 0)).rgb,
-                                             normal, packed_material, depth).a >= 0.0;
-  reflection_normal_output[pixel] = float4(normal_valid ? view_normal : 0.0, receiver ? material.roughness : -1.0);
-  reflection_material_output[pixel] = float4(material.f0, material.rate);
+  const SpecularMaterial specular = LoadSpecularMaterial(material_palette, material);
+  const bool normal_valid = all(isfinite(material.normal));
+  const bool receiver = depth > 0.0 && specular.valid && normal_valid && captured_environment.Load(int3(pixel, 0)).a >= 0.5
+                        && material.albedo_known;
+  reflection_normal_output[pixel] = float4(normal_valid ? material.normal : 0.0, receiver ? specular.roughness : -1.0);
+  reflection_material_output[pixel] = float4(specular.f0, specular.rate);
 
   // Where this surface was in the previous frame. Static pixels follow the
   // camera; pixels in the object mask follow the object image's motion.
@@ -113,8 +111,7 @@ RWTexture2D<float4> motion_output : register(u7);
   prepared_source.GetDimensions(prepared_width, prepared_height);
   float4 source = (prepared_width == buffer_width && prepared_height == buffer_height
                        ? prepared_source.Load(int3(pixel, 0))
-                       : LoadSourceRadiance(source_diffuse, source_albedo, native_material, clean_material,
-                                            material_owner, pixel, size, normal, depth, true));
+                       : float4(material.albedo * source_diffuse.Load(int3(pixel, 0)).rgb, material.albedo_known ? 1.0 : 0.0));
   uint change_width, change_height;
   previous_change.GetDimensions(change_width, change_height);
   if (!(depth > 0.0 && z > 0.0 && z < 1.0e6) || !previous_known || change_width != buffer_width || change_height != buffer_height) {
@@ -139,10 +136,6 @@ RWTexture2D<float4> motion_output : register(u7);
     accepted += bilinear.x * bilinear.y;
   }
   // The output is RGBA16F, so the sum is kept within its range.
-  if (accepted > 0.25 && all(isfinite(change))) {
-    const float4 color = LoadSourceColor(source_albedo, native_material, clean_material, material_owner, pixel, size,
-                                         normal, depth, true);
-    source.rgb = clamp(source.rgb + color.rgb * change / accepted, 0.0, 65504.0);
-  }
+  if (accepted > 0.25 && all(isfinite(change))) source.rgb = clamp(source.rgb + material.albedo * change / accepted, 0.0, 65504.0);
   source_output[pixel] = source;
 }

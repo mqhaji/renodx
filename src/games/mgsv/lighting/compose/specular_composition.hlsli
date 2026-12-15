@@ -2,7 +2,7 @@
 #ifndef MGSV_SPECULAR_COMPOSITION_HLSLI_
 #define MGSV_SPECULAR_COMPOSITION_HLSLI_
 
-#include "../../materials/material_source.hlsli"
+#include "../../materials/material_record.hlsli"
 #include "../../shared.h"
 // Mod additions to the game's six deferred composition shaders for enhanced
 // indirect lighting. captured_environment is the environment specular the
@@ -51,14 +51,14 @@ float3 GetEnvironmentSpecularCorrection(float2 uv, Texture2D<float4> scene_depth
   const float3 rounding = max(abs(environment.rgb), abs(native_specular)) * (2.0 / 1024.0) + 1.2e-7;
   if (any(environment.rgb > native_specular + rounding)) return 0.0;
   const float3 direct = max(native_specular - environment.rgb, 0.0);
-  const float4 material = LoadCleanMaterial(resolved_material_color, resolved_material_owner, pixel, uint2(width, height),
-                                           native_albedo, resolved_normal.Load(int3(pixel, 0)),
-                                           resolved_material.Load(int3(pixel, 0)), scene_depth.Load(int3(pixel, 0)).x);
-  if (material.a >= 0.0) {
+  const MaterialRecord material = LoadMaterialRecord(resolved_material_color, resolved_material_owner, pixel, uint2(width, height),
+                                                     native_albedo, resolved_normal.Load(int3(pixel, 0)),
+                                                     resolved_material.Load(int3(pixel, 0)), scene_depth.Load(int3(pixel, 0)).x);
+  if (material.albedo_known) {
     // A material cube is packed into albedo, while rain contributes another
     // cube after the lighting sum. Both are already present in scene color.
     // Diffuse light carries no native AO here; GT-VBGI already applied its own.
-    const float3 material_cube = max(native_albedo - material.rgb, 0.0) * diffuse;
+    const float3 material_cube = max(native_albedo - material.albedo, 0.0) * diffuse;
     environment_output = float4(native_visibility * environment.rgb + material_cube + wet_environment, 1.0);
   }
   return (1.0 - native_visibility) * direct;

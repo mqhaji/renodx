@@ -9,6 +9,7 @@
 // pass scales it when it clamps its history. Pixels NRD skipped keep the
 // temporal pass's output, which is the trace result there.
 
+#include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"

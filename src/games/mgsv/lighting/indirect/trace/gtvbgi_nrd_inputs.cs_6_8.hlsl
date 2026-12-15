@@ -13,6 +13,7 @@
 // with facing (indirect_diffuse.hlsli) as REBLUR's spherical harmonics: one
 // diffuse denoiser filters all three.
 
+#include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"

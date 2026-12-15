@@ -23,6 +23,7 @@
 // it records nothing. And it measures the ground's color for the physical
 // sky's light.
 
+#include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"
