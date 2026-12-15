@@ -258,10 +258,10 @@ struct Generator {
           .viewSpaceToMetersFactor = 1.f,
           .depth = ffxApiGetResourceDX12(scene->depth.Get()),
           .motionVectors = ffxApiGetResourceDX12(scene->motion.Get()),
-          .cameraPosition = {step.position[0], step.position[1], step.position[2]},
-          .cameraUp = {step.up[0], step.up[1], step.up[2]},
-          .cameraRight = {step.right[0], step.right[1], step.right[2]},
-          .cameraForward = {step.forward[0], step.forward[1], step.forward[2]},
+          .cameraPosition = {step.pose.position[0], step.pose.position[1], step.pose.position[2]},
+          .cameraUp = {step.pose.up[0], step.pose.up[1], step.pose.up[2]},
+          .cameraRight = {step.pose.right[0], step.pose.right[1], step.pose.right[2]},
+          .cameraForward = {step.pose.forward[0], step.pose.forward[1], step.pose.forward[2]},
       };
       for (auto* input : {scene->depth.Get(), scene->motion.Get()}) {
         rendering::d3d12_compute::Transition(commands, input, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

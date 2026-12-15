@@ -197,8 +197,8 @@ class StandIn final : public IDXGISwapChain4 {
       reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: presenting through D3D12 failed; frames are shown through D3D11 and frame generation is off until the game restarts: ") + reason).c_str());
       unavailable_reason.store(STOPPED, std::memory_order_release);
       try {
-        // The window takes another swap chain, and Streamline shuts down, only
-        // after the last reference to this one is released.
+        // The window takes another swap chain, and frame generation releases
+        // Streamline, only after the last reference to this one is released.
         shown.Reset();
         ReleaseOutput();
         CreateOutput(false);
@@ -692,7 +692,8 @@ class StandIn final : public IDXGISwapChain4 {
     ui12.Reset();
     output.Reset();
     output_d3d12 = false;
-    // Streamline shuts down after its swap chain and before the device.
+    // Frame generation releases Streamline after its swap chain and before the
+    // device.
     dlss_generator.Shutdown();
     // D3D11 destroys its flip swap chain only at a flush, and the window takes
     // another swap chain only after that.

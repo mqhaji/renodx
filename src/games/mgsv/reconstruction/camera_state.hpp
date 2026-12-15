@@ -186,6 +186,36 @@ inline bool Invert(const Matrix4d& input, Matrix4d& output) {
   return true;
 }
 
+// The camera's axes and place in world space.
+struct Pose {
+  std::array<float, 3> right = {};
+  std::array<float, 3> up = {};
+  std::array<float, 3> forward = {};
+  std::array<float, 3> position = {};
+};
+
+inline Pose GetPose(const CameraFrame& camera) {
+  // camera.view is the engine's world-to-view matrix, column-major. The rows
+  // of its rotation are the camera's axes in world space, and the
+  // projection's signs say which way each axis points on screen (MGSV mirrors
+  // X in its projection).
+  const auto& view = camera.view;
+  const auto axis = [&view](uint32_t row, float direction) {
+    const float sign = (direction < 0.f ? -1.f : 1.f);
+    return std::array<float, 3>{sign * view[row], sign * view[4u + row], sign * view[8u + row]};
+  };
+  Pose pose = {
+      .right = axis(0u, camera.projection[0]),
+      .up = axis(1u, camera.projection[5]),
+      .forward = axis(2u, camera.projection[11]),
+  };
+  for (uint32_t component = 0u; component < 3u; ++component) {
+    // Minus the rotation's transpose times the translation.
+    pose.position[component] = -((view[component * 4u] * view[12]) + (view[(component * 4u) + 1u] * view[13]) + (view[(component * 4u) + 2u] * view[14]));
+  }
+  return pose;
+}
+
 inline std::array<float, 16> ToRowMajorFloatArray(const Matrix4d& matrix) {
   std::array<float, 16> result = {};
   for (uint32_t row = 0u; row < 4u; ++row) {

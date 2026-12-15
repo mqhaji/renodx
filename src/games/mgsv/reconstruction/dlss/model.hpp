@@ -6,15 +6,9 @@
 
 namespace mgsv::reconstruction::dlss {
 
-// These values match NVSDK_NGX_DLSS_Hint_Render_Preset. The public SDK header
-// does not name A-D, but compatible feature DLLs still accept their numeric
-// values.
+// These values match sl::DLSSPreset. Streamline no longer offers presets A-D.
 enum class Model : uint8_t {
   DEFAULT = 0u,
-  A = 1u,
-  B = 2u,
-  C = 3u,
-  D = 4u,
   E = 5u,
   F = 6u,
   J = 10u,
@@ -31,10 +25,6 @@ struct ModelOption {
 
 inline constexpr std::array MODEL_OPTIONS = {
     ModelOption{.model = Model::DEFAULT, .label = "DLL Default", .description = "Uses the model selected by the feature DLL."},
-    ModelOption{.model = Model::A, .label = "Preset A", .description = "History-conservative CNN; soft and prone to ghosting."},
-    ModelOption{.model = Model::B, .label = "Preset B", .description = "CNN tuned for extremely low input resolution."},
-    ModelOption{.model = Model::C, .label = "Preset C", .description = "Current-frame-biased CNN; sharper motion with more shimmer."},
-    ModelOption{.model = Model::D, .label = "Preset D", .description = "History-heavy CNN; stable but more prone to ghosting."},
     ModelOption{.model = Model::E, .label = "Preset E", .description = "Balanced CNN model."},
     ModelOption{.model = Model::F, .label = "Preset F", .description = "Conservative, consistent CNN; the default selection."},
     ModelOption{.model = Model::J, .label = "Preset J", .description = "Sharp first-generation transformer with more flicker than K."},

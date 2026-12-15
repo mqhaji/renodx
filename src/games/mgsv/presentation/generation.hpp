@@ -37,10 +37,7 @@ inline constexpr const char* STOPPED = "Frame generation stopped after an error.
 // A scene's camera in world space, and whether the generator's history
 // continues into the scene.
 struct Step {
-  std::array<float, 3> right = {};
-  std::array<float, 3> up = {};
-  std::array<float, 3> forward = {};
-  std::array<float, 3> position = {};
+  reconstruction::camera_state::Pose pose;
   // Since the scene before, when this scene follows it.
   float frame_ms = 1000.f / 60.f;
   // Why the history starts again at this scene; nullptr when it continues.
@@ -62,27 +59,13 @@ struct History {
 
   // Once for each present that shows a scene, after counting it in `frame`.
   Step Advance(const reconstruction::camera_state::CameraFrame& camera, float vertical_fov) {
-    // camera.view is the engine's world-to-view matrix, column-major. The
-    // rows of its rotation are the camera's axes in world space, and the
-    // projection's signs say which way each axis points on screen (MGSV
-    // mirrors X in its projection).
-    const auto& view = camera.view;
-    const auto axis = [&view](uint32_t row, float direction) {
-      const float sign = (direction < 0.f ? -1.f : 1.f);
-      return std::array<float, 3>{sign * view[row], sign * view[4u + row], sign * view[8u + row]};
-    };
-    Step step = {
-        .right = axis(0u, camera.projection[0]),
-        .up = axis(1u, camera.projection[5]),
-        .forward = axis(2u, camera.projection[11]),
-    };
+    Step step = {.pose = reconstruction::camera_state::GetPose(camera)};
+    const auto& pose = step.pose;
     float turn = 0.f;
     float moved = 0.f;
     for (uint32_t component = 0u; component < 3u; ++component) {
-      // Minus the rotation's transpose times the translation.
-      step.position[component] = -((view[component * 4u] * view[12]) + (view[(component * 4u) + 1u] * view[13]) + (view[(component * 4u) + 2u] * view[14]));
-      turn += step.forward[component] * scene_forward[component];
-      moved += (step.position[component] - scene_position[component]) * (step.position[component] - scene_position[component]);
+      turn += pose.forward[component] * scene_forward[component];
+      moved += (pose.position[component] - scene_position[component]) * (pose.position[component] - scene_position[component]);
     }
     const auto now = std::chrono::steady_clock::now();
     if (!prepared) {
@@ -104,8 +87,8 @@ struct History {
     prepared = true;
     scene_frame = frame;
     scene_time = now;
-    scene_forward = step.forward;
-    scene_position = step.position;
+    scene_forward = pose.forward;
+    scene_position = pose.position;
     return step;
   }
 };

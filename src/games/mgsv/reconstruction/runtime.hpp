@@ -378,7 +378,6 @@ inline void OnPresent(
     const reshade::api::rect* dest_rect,
     uint32_t dirty_rect_count,
     const reshade::api::rect* dirty_rects) {
-  (void)swapchain;
   (void)source_rect;
   (void)dest_rect;
   (void)dirty_rect_count;
@@ -390,6 +389,9 @@ inline void OnPresent(
     if (!inputs::IsSelectedDevice(device)) return;
     if (!dispatch::BindRuntimeDevice(device)) return;
     dlss::CheckAdapter(device);
+  }
+  if (swapchain != nullptr) {
+    dlss::streamline::Present(reinterpret_cast<IDXGISwapChain*>(swapchain->get_native()));  // NOLINT(performance-no-int-to-ptr)
   }
   if (dlss::ConsumeFatalFailure()
       && state::GetTemporalMode() == state::TemporalMode::NVIDIA_DLSS) {
@@ -486,24 +488,13 @@ inline void OnPresent(
     if (previous_plan.output == plan.output && previous_plan.quality == plan.quality && previous_plan.mode == mode) {
       plan.render = previous_plan.render;
     } else if (dlss::runtime_ready.load(std::memory_order_acquire)) {
-      NVSDK_NGX_Parameter* capabilities = nullptr;
-      uint32_t minimum_width = 0u;
-      uint32_t minimum_height = 0u;
-      uint32_t maximum_width = 0u;
-      uint32_t maximum_height = 0u;
-      float sharpness = 0.f;
-      const bool queried = NVSDK_NGX_SUCCEED(NVSDK_NGX_D3D12_GetCapabilityParameters(&capabilities))
-                           && capabilities != nullptr
-                           && NVSDK_NGX_SUCCEED(NGX_DLSS_GET_OPTIMAL_SETTINGS(
-                               capabilities, plan.output.width, plan.output.height, dlss::GetPerformanceQuality(plan.quality),
-                               &plan.render.width, &plan.render.height, &maximum_width, &maximum_height,
-                               &minimum_width, &minimum_height, &sharpness));
-      if (capabilities != nullptr) {
-        NVSDK_NGX_D3D12_DestroyParameters(capabilities);
-      }
-      plan.render.width = std::min((plan.render.width + 1u) & ~1u, maximum_width & ~1u);
-      plan.render.height = std::min((plan.render.height + 1u) & ~1u, maximum_height & ~1u);
-      if (!queried || plan.render.width < minimum_width || plan.render.height < minimum_height
+      sl::DLSSOptimalSettings optimal;
+      const bool queried = dlss::resources.get_optimal_settings(dlss::MakeOptions(plan.quality, plan.output.width, plan.output.height, dlss::GetModel()), optimal) == sl::Result::eOk;
+      // Streamline creates the feature for the optimal size, the largest it
+      // then takes; an even size rounds down.
+      plan.render.width = optimal.optimalRenderWidth & ~1u;
+      plan.render.height = optimal.optimalRenderHeight & ~1u;
+      if (!queried || plan.render.width < optimal.renderWidthMin || plan.render.height < optimal.renderHeightMin
           || plan.render.width == 0u || plan.render.height == 0u
           || plan.render.width > plan.output.width || plan.render.height > plan.output.height) {
         resolution::Fail("DLSS did not provide a supported render size");
@@ -637,7 +628,7 @@ inline void Use(DWORD fdw_reason, const settings::State& settings_state) {
       logging::Info("initial temporal state enabled=", logging::Bool{state::IsEnabled()},
                     " mode=", option == nullptr ? "unknown" : option->label,
                     " jitter_pattern=halton_2_3");
-      logging::Info("DLSS startup=vendor-only; DLL inspection, NGX and hooks are selection-driven");
+      logging::Info("DLSS startup=vendor-only; DLL inspection, Streamline and hooks are selection-driven");
       projection_jitter::Use(fdw_reason);
       resolution::Use(fdw_reason);
       mip_bias::Use(fdw_reason);
