@@ -8,6 +8,11 @@
 // and mask LUT blends, the tone-map LUT). Then vignette, night shift, screen
 // overlay and dither. Alpha is the frame's luminance.
 //
+// The SDR and RenoDX tone mappers run the effects after the tone-map LUT on
+// SDR's values, BT.709 encoded at gamma 2.4 with 1 at Game Brightness, and
+// write the frame back in linear AP1 nits, which the float targets hold more
+// finely. The SDR tone mapper clamps to 0..1 first, as SDR's unorm target does.
+//
 // Each variant sets:
 //   COMPOSITE_NMB: 1 composites the NMB layer (premultiplied) over the scene.
 //   COMPOSITE_NOISE: 1 adds the texture grain and the procedural film grain.
@@ -280,6 +285,11 @@ float4 main(
     color = tonemap_lut.SampleLevel(s1, LutCoordinate(tonemap_code, lut_params.z), 0.f).rgb;
   }
 
+  bool sdr_effects = use_luts && RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA;
+  if (sdr_effects) {
+    color = renodx::color::gamma::EncodeSafe(mul(renodx::color::AP1_TO_BT709_MAT, color) / RENODX_DIFFUSE_WHITE_NITS, 2.4f);
+  }
+
   // --- Vignette: an ellipse into a 1D ramp, blended toward a color ---
   // With a white above 1 the blend runs on x / (white + x).
   float4 vignette = params.Float4(544);  // xyz: color, w: strength
@@ -330,8 +340,9 @@ float4 main(
         film_grain = mad(bt709 * bt709 * (-0.5f * film_grain), bt709, film_grain);
       }
       if (asint(film.z) != 0) {
-        float3 dark = color * mad(1.f - 2.f * film_grain, color, 2.f * film_grain);
-        float3 light = mad(sqrt(color), 2.f * film_grain - 1.f, color * (2.f * (1.f - film_grain)));
+        // Odd around 0, so channels outside BT.709 keep their sign.
+        float3 dark = color * mad(1.f - 2.f * film_grain, abs(color), 2.f * film_grain);
+        float3 light = mad(renodx::math::SignSqrt(color), 2.f * film_grain - 1.f, color * (2.f * (1.f - film_grain)));
         color = mad(film_blend.x, (film_grain < 0.5f ? dark : light) - color, color);
       } else if (asint(film.w) != 0) {
         float3 dark = color * (2.f * film_grain);
@@ -367,6 +378,11 @@ float4 main(
     float2 overlay_uv = mad(overlay.z * (uv - 0.5f), 1.f / divisor.yx, 0.5f - overlay.xy);
     Texture2D<float4> overlay_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1056u)];
     color = mad(overlay.w, overlay_texture.Sample(s1, overlay_uv).rgb - color, color);
+  }
+
+  if (sdr_effects) {
+    if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) color = saturate(color);
+    color = mul(renodx::color::BT709_TO_AP1_MAT, renodx::color::gamma::DecodeSafe(color, 2.4f) * RENODX_DIFFUSE_WHITE_NITS);
   }
 
   // --- Dither ---

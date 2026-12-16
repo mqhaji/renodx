@@ -83,15 +83,17 @@ float SegmentedSplineC5Fwd(float x) {
 // ACES 1.0 ODT tone scale for 48-nit cinema (segmented_spline_c9_fwd with
 // ODT_48nits), the one every SDR preset uses. The end points are the RRT tone
 // scale of 0.18 * 2^-6.5, 0.18 and 0.18 * 2^6.5.
-float SegmentedSplineC9Fwd48Nits(float x) {
+static const float C9_48_NITS_COEFS_HIGH[10] = { 0.5154386965f, 0.8470437783f, 1.1358000000f, 1.3802000000f, 1.5197000000f,
+                                                 1.5985000000f, 1.6467000000f, 1.6746091357f, 1.6878733390f, 1.6878733390f };
+static const float C9_48_NITS_LOG_MAX_X = log10(SegmentedSplineC5Fwd(0.18f * exp2(6.5f)));
+static const float C9_48_NITS_SLOPE_HIGH = 0.04f;  // the low slope is 0
+
+// Vanilla+ passes its own high half; the max point's y is where the last knot lands.
+float SegmentedSplineC9Fwd48Nits(float x, float coefs_high[10], float log_max_x, float slope_high) {
   static const float COEFS_LOW[10] = { -1.6989700043f, -1.6989700043f, -1.4779000000f, -1.2291000000f, -0.8648000000f,
                                        -0.4480000000f, 0.0051800000f, 0.4511080334f, 0.9113744414f, 0.9113744414f };
-  static const float COEFS_HIGH[10] = { 0.5154386965f, 0.8470437783f, 1.1358000000f, 1.3802000000f, 1.5197000000f,
-                                        1.5985000000f, 1.6467000000f, 1.6746091357f, 1.6878733390f, 1.6878733390f };
-  static const float SLOPE_HIGH = 0.04f;  // the low slope is 0
   float log_min_x = log10(SegmentedSplineC5Fwd(0.18f * exp2(-6.5f)));
   float log_mid_x = log10(SegmentedSplineC5Fwd(0.18f));
-  float log_max_x = log10(SegmentedSplineC5Fwd(0.18f * exp2(6.5f)));
 
   float log_x = AcesLog10(x);
   float log_y;
@@ -104,10 +106,10 @@ float SegmentedSplineC9Fwd48Nits(float x) {
     int j = int(knot_coord);
     float t = knot_coord - j;
     float3 cf = low ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
-                    : float3(COEFS_HIGH[j], COEFS_HIGH[j + 1], COEFS_HIGH[j + 2]);
+                    : float3(coefs_high[j], coefs_high[j + 1], coefs_high[j + 2]);
     log_y = dot(float3(t * t, t, 1.f), mul(renodx::tonemap::aces::M, cf));
   } else {
-    log_y = SLOPE_HIGH * log_x + (log10(48.f) - SLOPE_HIGH * log_max_x);
+    log_y = slope_high * (log_x - log_max_x) + 0.5f * (coefs_high[7] + coefs_high[8]);
   }
   return pow(10.f, log_y);
 }

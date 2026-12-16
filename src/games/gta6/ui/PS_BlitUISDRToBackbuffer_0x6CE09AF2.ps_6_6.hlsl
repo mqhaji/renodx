@@ -21,29 +21,30 @@ float4 main(
 
   float4 ui = ui_texture.SampleLevel(s0, TEXCOORD, 0.f);
 
-  // With the SDR tone mapper the frame stays display-encoded until the output
-  // pass, so the UI blends onto it as is, as in SDR.
-  if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) return ui;
-
   // --- SDR UI -> linear BT.709 -> AP1 ---
   float3 linear_bt709 = draw.Uint(DRAW_USE_SRGB_DECODE) != 0
                             ? renodx::color::srgb::Decode(ui.rgb)
                             : pow(ui.rgb, 2.2f);
   float3 ap1 = mul(renodx::color::AP0_TO_AP1_MAT, ap0::from::BT709(linear_bt709));
 
-  // --- Inverse of the output pass's brightness mapping ---
-  // The UI's target brightness blends from the low to the high scale as its
-  // luminance rises past the transition start. The output pass maps x to
-  // pivot + output_scale * (input_scale * x - pivot), so solve for x.
-  float y = renodx::color::y::from::AP1(ap1);
-  float transition = smoothstep(hdr.Float(HDR_TRANSITION_START), 1.f, y);
-  float luminance_scale = lerp(hdr.Float(HDR_LOW_LUMINANCE_SCALE), hdr.Float(HDR_HIGH_LUMINANCE_SCALE), transition);
+  if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
+    // The output pass shows the mod's tone mappers' frames as is.
+    ap1 *= RENODX_GRAPHICS_WHITE_NITS;
+  } else {
+    // --- Inverse of the output pass's brightness mapping ---
+    // The UI's target brightness blends from the low to the high scale as its
+    // luminance rises past the transition start. The output pass maps x to
+    // pivot + output_scale * (input_scale * x - pivot), so solve for x.
+    float y = renodx::color::y::from::AP1(ap1);
+    float transition = smoothstep(hdr.Float(HDR_TRANSITION_START), 1.f, y);
+    float luminance_scale = lerp(hdr.Float(HDR_LOW_LUMINANCE_SCALE), hdr.Float(HDR_HIGH_LUMINANCE_SCALE), transition);
 
-  float pivot = hdr.Float(HDR_CURVE_PIVOT);
-  float output_scale = max(hdr.Float(HDR_OUTPUT_LUMINANCE_SCALE), 1e-6f);
-  float input_scale = max(hdr.Float(HDR_INPUT_LUMINANCE_SCALE), 1e-6f);
-  float mapped = pivot + (luminance_scale * y - pivot) / output_scale;
-  ap1 *= mapped / (max(y, 1e-6f) * input_scale);
+    float pivot = hdr.Float(HDR_CURVE_PIVOT);
+    float output_scale = max(hdr.Float(HDR_OUTPUT_LUMINANCE_SCALE), 1e-6f);
+    float input_scale = max(hdr.Float(HDR_INPUT_LUMINANCE_SCALE), 1e-6f);
+    float mapped = pivot + (luminance_scale * y - pivot) / output_scale;
+    ap1 *= mapped / (max(y, 1e-6f) * input_scale);
+  }
 
   ap1 = ApplyDither(ap1, uint2(SV_Position.xy), draw, noise_texture);
 

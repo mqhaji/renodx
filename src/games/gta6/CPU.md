@@ -99,6 +99,9 @@ settings, 0x149188cd0 + `index * 0x11e50`.
   `+0x11c14` (chroma boost, ranges), `+0x134` from `rdi + 0x11d50`,
   `+0x13C` from byte `rdi + 0x11d5c`, `+0x11C` from `rdi + 0x11d60`,
   `+0x168` (chroma reference nits) = HDR ? mid grey : 4.8.
+- 0x14162ddb0 fills those render-settings fields each frame from the
+  globals 0x14ab49b0c-0x14ab49b3c (ODT saturation 0x14ab49b20), with no
+  mode index. The globals are in `.bss`; their writer wasn't found.
 
 ## Settings menu
 

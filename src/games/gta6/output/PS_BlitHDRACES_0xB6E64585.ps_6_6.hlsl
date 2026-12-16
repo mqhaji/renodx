@@ -21,31 +21,27 @@ float4 main(
 
   float4 frame = frame_texture.SampleLevel(s0, TEXCOORD, 0.f);
 
-  if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) {
-    // The frame is the game's SDR image (ToneMapForOutput), shown as on a
-    // gamma 2.4 display with white at Game Brightness.
-    float3 bt2020 = mul(renodx::color::BT709_TO_BT2020_MAT, pow(saturate(frame.rgb), 2.4f));
-    float3 pq = renodx::color::pq::Encode(bt2020, RENODX_DIFFUSE_WHITE_NITS);
-    return float4(ApplyDither(pq, uint2(SV_Position.xy), draw, noise_texture), frame.a);
+  // The mod's tone mappers write the frame in the nits it should show.
+  float3 ap1 = max(0.f, frame.rgb);
+  if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) {
+    // --- Brightness mapping (the UI blit applies its inverse) ---
+    // The game's values make this black + ratio * (x - black): paper white
+    // scales the tone-mapped frame, so the peak only lands at paper white 50.
+    float pivot = hdr.Float(HDR_CURVE_PIVOT);
+    float input_scale = hdr.Float(HDR_INPUT_LUMINANCE_SCALE);
+    float output_scale = hdr.Float(HDR_OUTPUT_LUMINANCE_SCALE);
+    ap1 = max(0.f, pivot + output_scale * (input_scale * frame.rgb - pivot));
+
+    // --- Highlight shoulder on AP1 luminance ---
+    // Linear up to the start, then excess / (1 + excess / range * strength).
+    float peak = hdr.Float(HDR_SHOULDER_PEAK);
+    float start = peak * hdr.Float(HDR_SHOULDER_START);
+    float strength = hdr.Float(HDR_SHOULDER_STRENGTH);
+    float y = renodx::color::y::from::AP1(ap1);
+    float excess = max(0.f, y - start);
+    float shoulder = min(y, start) + excess / (1.f + excess / max(1e-6f, peak - start) * strength);
+    ap1 *= shoulder / max(1e-6f, y);
   }
-
-  // --- Brightness mapping (the UI blit applies its inverse) ---
-  // The game's values make this black + ratio * (x - black): paper white
-  // scales the tone-mapped frame, so the peak only lands at paper white 50.
-  float pivot = hdr.Float(HDR_CURVE_PIVOT);
-  float input_scale = hdr.Float(HDR_INPUT_LUMINANCE_SCALE);
-  float output_scale = hdr.Float(HDR_OUTPUT_LUMINANCE_SCALE);
-  float3 ap1 = max(0.f, pivot + output_scale * (input_scale * frame.rgb - pivot));
-
-  // --- Highlight shoulder on AP1 luminance ---
-  // Linear up to the start, then excess / (1 + excess / range * strength).
-  float peak = hdr.Float(HDR_SHOULDER_PEAK);
-  float start = peak * hdr.Float(HDR_SHOULDER_START);
-  float strength = hdr.Float(HDR_SHOULDER_STRENGTH);
-  float y = renodx::color::y::from::AP1(ap1);
-  float excess = max(0.f, y - start);
-  float shoulder = min(y, start) + excess / (1.f + excess / max(1e-6f, peak - start) * strength);
-  ap1 *= shoulder / max(1e-6f, y);
 
   float3 output = EncodeForDisplay(ap1, display, 0u, OUTPUT_ENCODING);
   output = ApplyDither(output, uint2(SV_Position.xy), draw, noise_texture);

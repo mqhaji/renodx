@@ -23,8 +23,11 @@ HDR is off, and no menu setting or timecycle variable changes these values:
 
 After building the preset, the per-frame code copies a few fields from the
 render settings: ODT saturation, luminance mode and blend, red modifier,
-glow, and the chroma boost with its ranges. The captures showed the ACES
-values for these (saturation 0.93, red modifier and glow 1).
+glow, and the chroma boost with its ranges. They come from one set of
+globals in both modes, so HDR's parameters hold SDR's values. The captures
+showed the ACES values for these (saturation 0.93, red modifier and glow 1).
+Only dim surround (off in HDR) and the chroma-boost reference (mid grey in
+HDR) differ by mode.
 
 ### Brightness
 

@@ -111,7 +111,7 @@ one file per variant.
 | `grading/tonal/` | Tonal adjustment blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite, 4 variants of `composite.hlsli` |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`) and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass and the buffers it shares with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT and the HDR UI blit |
@@ -394,8 +394,7 @@ four are probably loaded from the game's files rather than created in code.
 ## Mod
 
 `addon.cpp` replaces every shader in this folder and binds the settings to
-`b0, space50`. Every shader includes them through `common.hlsli`. Vanilla
-and SDR are built; the RenoDX tone mappers still give the game's image.
+`b0, space50`. Every shader includes them through `common.hlsli`.
 
 The mod runs with the game in HDR.
 
@@ -404,36 +403,53 @@ The mod runs with the game in HDR.
 | Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Customized), RenoDX (PsychoV), SDR |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
-| UI Brightness | UI white in nits. Not used by Vanilla and SDR |
-| Exposure to Flare | RenoDX grading. Not used by Vanilla and SDR |
-| Color Grading | Strength of the game's grading LUTs. Not used by Vanilla and SDR |
+| UI Brightness | UI white in nits. Not used by Vanilla |
+| Exposure to Flare | RenoDX grading. Not built yet |
+| Color Grading | Strength of the game's grading LUTs. Not built yet |
 
-**SDR** shows the game's SDR image as a gamma 2.4 display with white at
-Game Brightness would:
+SDR, Vanilla+, Customized and PsychoV all run the SDR tone map and keep
+the frame linear between passes, which the float targets hold more finely
+than encoded values:
 
 1. The HDR tone-map LUT builders and the calibration page
    (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) run the SDR tone map
-   instead of the HDR one: the 48-nit ODT, dark → dim surround, the chroma
-   boost around 4.8 nits, then BT.709 primaries and a gamma 2.4 encode.
-   The encode doesn't follow the SDR brightness slider: HDR's tone-map
-   parameters hold its gamma, but the calibration page's don't
-   ([CPU.md](CPU.md)).
-2. The composite's last effects and the blur behind menus then work on the
-   encoded values, as in SDR.
-3. The UI blit passes the UI through unchanged, so it blends onto the
-   encoded frame, as SDR draws it onto the back buffer.
-4. The output pass decodes with `pow(x, 2.4)`, scales white to Game
-   Brightness and encodes BT.2020 PQ, without the brightness mapping and
+   instead of the HDR one: the 48-nit ODT, dark → dim surround and the
+   chroma boost around 4.8 nits. They write linear AP1 nits with white at
+   Game Brightness.
+2. The composite runs its last effects (vignette, film grain, night shift,
+   overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
+   then returns to linear AP1 nits before the dither. The blur behind menus
+   and PS_LateComposite run on the linear frame, as in the game's HDR.
+3. The UI blit scales the UI to UI Brightness. The GPU blends it onto the
+   linear frame with the game's alpha power, so see-through UI blends in
+   linear, as in the game's HDR.
+4. The output pass encodes BT.2020 PQ without the brightness mapping and
    the shoulder.
 
-The frame passes through `r11g11b10_float` targets while encoded, which
-hold about 7 bits near white against SDR's 8 to 10.
+**SDR** shows the game's SDR image as a gamma 2.4 display with white at
+Game Brightness would, apart from see-through UI. Its tone map clips to
+BT.709 as SDR's display encode does, and the composite clamps to 0..1
+before its effects return to linear, as SDR's unorm target does. A gamma
+2.4 encode and decode cancel, so the SDR brightness slider's gamma isn't
+used.
 
-Planned: **Vanilla+**, the SDR tone curve (ACES 1.0 RRT + 48-nit ODT),
-matching SDR up to mid grey and rising to Peak Brightness above it. The
-peak is set so the output lands on Peak Brightness after the dark → dim
-surround power and the output pass, and black lands at 0.0001 nits after
-paper-white scaling.
+**Vanilla+** (`tonemap/vanilla_plus.hlsli`) is the SDR tone map without its
+black crush and with its top at Peak Brightness:
+
+- Shadows follow SDR down to -4.5 stops, then keep SDR's slope there (1.726
+  in log-log) and ease onto 0.0001 nits after the dark → dim surround power.
+  SDR subtracts its 0.02-nit black, which takes it to 0 by -6.5 stops.
+- The peak sits at the stop stock ACES 1.1 gives it (48 to 10000 nits over
+  6.5 to 18 stops), capped at the tone-map LUT's input top (+8.14 stops) so
+  the peak is reached. The cap applies past about 2.1 times Game Brightness.
+- The high coefficients are rebuilt the way ACES 1.0 builds its tables: end
+  pairs from mid grey (SDR's contrast) and the top, SDR's shape between. When
+  capped, the top keeps the slope the uncapped curve has at the LUT top, so
+  upper midtones rise with peak about as in ACES; otherwise it flattens into
+  the peak. If SDR's shape can't keep its mid-grey contrast in the stops
+  available, it blends toward a straight ramp.
+
+Customized and PsychoV run Vanilla+ for now.
 
 ## Calibration menu
 
@@ -481,11 +497,14 @@ compared:
   the black point differ by rounding in a few texels.
 - The local exposure grid: bit-exact over 12 random parameter sets, run on
   the GPU (the game's shader needs 32-lane waves, which WARP lacks).
-- SDR tone mapper: the HDR builders in SDR mode against the game's SDR
-  builders, with SDR's values: the tone curve agrees within 1e-4. With the
-  chroma boost on, a few dark texels differ by up to 0.007 (encoded),
-  the same kind of difference the Vanilla builders show there.
-
+- SDR tone mapper, checked while it still wrote the encoded image: the HDR
+  builders in SDR mode against the game's SDR builders agree within 1e-4.
+  With the chroma boost on, a few dark texels differ by up to 0.007, the
+  same kind of difference the Vanilla builders show there.
+- Vanilla+: its tone scale on WARP matches a model of the construction
+  within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
+  model's slope only falls above mid grey and doesn't jump at mid grey or
+  the toe.
 - The composites: bit-exact on WARP, each over 32 random sets of
   textures, LUTs and parameters that toggle every branch. On a GPU, one
   channel of one pixel in one set differed by 1e-4 for the NMB variants,
@@ -507,5 +526,6 @@ To check the mod:
    Vanilla the image and the HDR calibration menu look the same as without
    the mod.
 4. Pick SDR and compare with the game's SDR output (HDR off) on a gamma
-   2.4 display, at a paused scene with UI on screen. Also look for banding
-   in bright gradients such as the sky.
+   2.4 display, at a paused scene with UI on screen.
+5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
+   highlights up to Peak Brightness.
