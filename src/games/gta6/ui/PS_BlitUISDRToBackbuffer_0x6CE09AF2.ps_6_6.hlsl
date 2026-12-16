@@ -21,6 +21,10 @@ float4 main(
 
   float4 ui = ui_texture.SampleLevel(s0, TEXCOORD, 0.f);
 
+  // With the SDR tone mapper the frame stays display-encoded until the output
+  // pass, so the UI blends onto it as is, as in SDR.
+  if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) return ui;
+
   // --- SDR UI -> linear BT.709 -> AP1 ---
   float3 linear_bt709 = draw.Uint(DRAW_USE_SRGB_DECODE) != 0
                             ? renodx::color::srgb::Decode(ui.rgb)

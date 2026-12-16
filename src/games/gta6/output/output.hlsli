@@ -29,11 +29,7 @@ float3 ApplyDither(float3 color, uint2 position, SlotBuffer draw, Texture2DArray
   if (dither.x == 0) return color;
 
   uint slice = dither.y != 0 ? (draw.Uint(DRAW_DITHER_FRAME) & 31u) : 31u;
-  float noise = noise_texture.Load(int4(position & 63u, slice, 0)).x * 2.f - 1.f;
-  if (dither.z != 0) {
-    noise = sign(noise) * (1.f - sqrt(1.f - abs(noise)));
-  }
-  return color + asfloat(dither.w) * noise;
+  return color + asfloat(dither.w) * BlueNoise(noise_texture, position, slice, dither.z != 0);
 }
 
 #endif  // SRC_GAMES_GTA6_OUTPUT_OUTPUT_HLSLI_

@@ -80,4 +80,36 @@ float SegmentedSplineC5Fwd(float x) {
   return pow(10.f, log_y);
 }
 
+// ACES 1.0 ODT tone scale for 48-nit cinema (segmented_spline_c9_fwd with
+// ODT_48nits), the one every SDR preset uses. The end points are the RRT tone
+// scale of 0.18 * 2^-6.5, 0.18 and 0.18 * 2^6.5.
+float SegmentedSplineC9Fwd48Nits(float x) {
+  static const float COEFS_LOW[10] = { -1.6989700043f, -1.6989700043f, -1.4779000000f, -1.2291000000f, -0.8648000000f,
+                                       -0.4480000000f, 0.0051800000f, 0.4511080334f, 0.9113744414f, 0.9113744414f };
+  static const float COEFS_HIGH[10] = { 0.5154386965f, 0.8470437783f, 1.1358000000f, 1.3802000000f, 1.5197000000f,
+                                        1.5985000000f, 1.6467000000f, 1.6746091357f, 1.6878733390f, 1.6878733390f };
+  static const float SLOPE_HIGH = 0.04f;  // the low slope is 0
+  float log_min_x = log10(SegmentedSplineC5Fwd(0.18f * exp2(-6.5f)));
+  float log_mid_x = log10(SegmentedSplineC5Fwd(0.18f));
+  float log_max_x = log10(SegmentedSplineC5Fwd(0.18f * exp2(6.5f)));
+
+  float log_x = AcesLog10(x);
+  float log_y;
+  if (log_x <= log_min_x) {
+    log_y = log10(0.02f);
+  } else if (log_x < log_max_x) {
+    bool low = log_x < log_mid_x;
+    float knot_coord = low ? 7.f * (log_x - log_min_x) / (log_mid_x - log_min_x)
+                           : 7.f * (log_x - log_mid_x) / (log_max_x - log_mid_x);
+    int j = int(knot_coord);
+    float t = knot_coord - j;
+    float3 cf = low ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
+                    : float3(COEFS_HIGH[j], COEFS_HIGH[j + 1], COEFS_HIGH[j + 2]);
+    log_y = dot(float3(t * t, t, 1.f), mul(renodx::tonemap::aces::M, cf));
+  } else {
+    log_y = SLOPE_HIGH * log_x + (log10(48.f) - SLOPE_HIGH * log_max_x);
+  }
+  return pow(10.f, log_y);
+}
+
 #endif  // SRC_GAMES_GTA6_TONEMAP_ACES_HLSLI_

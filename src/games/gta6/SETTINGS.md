@@ -54,6 +54,12 @@ engine accepts 1 to 10000). It is also the output pass's shoulder peak.
 value is the tone curve's minimum in nits and the output pass's brightness
 pivot. The default 50 is 0.04 nits.
 
+In the calibration menu the slider does nothing at paper white 50. The
+page's tone map uses a fixed minimum of 4.39e-5 nits instead of the black
+level ([CPU.md](CPU.md)), and the output pass's mapping
+`black + ratio * (x - black)` is `x` when the paper-white ratio is 1. At
+other paper whites the black level moves the image through that mapping.
+
 | Slider | 0 | 5 | 10 | 15 | 20 | 25 | 30 | 35 | 40 | 45 | 50 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Nits | 0 | 0.0005 | 0.001 | 0.002 | 0.005 | 0.0075 | 0.01 | 0.015 | 0.02 | 0.03 | 0.04 |
@@ -163,7 +169,7 @@ not traced.
 | `PS_BlitHDRACES` | Encoding other than PQ | Fixed: PQ with D60 → D65 |
 | `PS_BlitHDRACES` | Input scale other than 1 | Fixed: constant 1 |
 | `PS_BlitUISDRToBackbuffer` | Low/high luminance blend | Fixed: both scales are paper-white nits, so the blend has no effect |
-| Post shader 0xA3630520 | Filmic (Hable) branch | Never seen |
+| Composite (`composite/`) | Legacy branch (Hable-style filmic) | Never seen |
 
 ## Visual settings file
 
@@ -172,7 +178,7 @@ the output:
 
 - **`Tonemapping.*`**: Hable filmic values (bright: A 0.22, B 0.3, C 0.10,
   D 0.2, E 0.01, F 0.3, W 11.2, exposure -5; dark: E 0, exposure -2.5).
-  Unused: the post shader's filmic branch never runs.
+  Unused: the composite's legacy filmic branch never runs.
 - **`HDR.*`**: `OverridePaperWhiteBrightness` 0, `MinPaperWhiteBrightness`
   50, `MaxPaperWhiteBrightness` 1000, `DefaultPaperWhiteBrightness` 300,
   `sRGBTransformEnabled` 0, `UseCustomWhitePointParams` 1,

@@ -21,6 +21,14 @@ float4 main(
 
   float4 frame = frame_texture.SampleLevel(s0, TEXCOORD, 0.f);
 
+  if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) {
+    // The frame is the game's SDR image (ToneMapForOutput), shown as on a
+    // gamma 2.4 display with white at Game Brightness.
+    float3 bt2020 = mul(renodx::color::BT709_TO_BT2020_MAT, pow(saturate(frame.rgb), 2.4f));
+    float3 pq = renodx::color::pq::Encode(bt2020, RENODX_DIFFUSE_WHITE_NITS);
+    return float4(ApplyDither(pq, uint2(SV_Position.xy), draw, noise_texture), frame.a);
+  }
+
   // --- Brightness mapping (the UI blit applies its inverse) ---
   // The game's values make this black + ratio * (x - black): paper white
   // scales the tone-mapped frame, so the peak only lands at paper white 50.

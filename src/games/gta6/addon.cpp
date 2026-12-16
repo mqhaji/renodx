@@ -27,9 +27,9 @@ renodx::utils::settings::Setting* tone_map_peak_nits_setting = nullptr;
 
 renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
 
-// Vanilla and SDR keep the game's curve, so the grading sliders don't apply.
+// Vanilla and SDR keep the game's image, so the RenoDX sliders don't apply.
 const auto is_renodx_tone_map = []() {
-  return shader_injection.tone_map_type != 0.f && shader_injection.tone_map_type != 4.f;
+  return shader_injection.tone_map_type != 0.f && shader_injection.tone_map_type != TONE_MAP_TYPE_SDR;
 };
 
 renodx::utils::settings::Settings settings = {
@@ -66,7 +66,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Sets the brightness of UI and HUD elements in nits",
         .min = 48.f,
         .max = 500.f,
-        .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+        .is_enabled = is_renodx_tone_map,
     },
     new renodx::utils::settings::Setting{
         .key = "ToneMapType",
@@ -189,7 +189,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Controls the strength of the game's color grading LUTs.",
         .max = 100.f,
-        .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{

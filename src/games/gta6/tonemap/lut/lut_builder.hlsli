@@ -3,7 +3,7 @@
 //   LUT_SHAPER: how a texel's coordinates decode to linear BT.709 (LUT_SHAPER_*).
 //   LUT_GAMUT_COMPRESSION: 1 runs ACES reference gamut compression first.
 //   LUT_DISPLAY_OUTPUT: 1 encodes for the display (ACES 1.0 splines only);
-//     0 writes linear AP1 nits for the post shader and the output pass.
+//     0 writes ToneMapForOutput for the post shader and the output pass.
 
 #include "../../quasilog.hlsli"
 #include "../tonemap.hlsli"
@@ -50,13 +50,9 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
 #if LUT_DISPLAY_OUTPUT
   // --- ACES 1.0 ODT: tone scale, black..white -> 0..1, surround, saturation ---
   // The chroma boost reads the 48-nit cinema range as 100 nits.
-  float3 tonemapped = ApplyToneMap(aces, false, 100.f / 48.f, params);
-  float black = params.Float(PARAM_OUTPUT_BLACK);
-  float white = params.Float(PARAM_OUTPUT_WHITE);
-  float3 linear_cv = ApplyOdtSurroundAndSaturation((tonemapped - black) / (white - black), params);
-
+  float3 linear_cv = ToneMapToLinearCv(aces, LoadToneMapConfig(params, ODT_C9, 100.f / 48.f), params);
   output[SV_DispatchThreadID] = float4(EncodeForDisplay(linear_cv, params, PARAM_DISPLAY, PARAM_ENCODING), 1.f);
 #else
-  output[SV_DispatchThreadID] = float4(ToneMapToAp1(aces, params), 1.f);
+  output[SV_DispatchThreadID] = float4(ToneMapForOutput(aces, params), 1.f);
 #endif
 }

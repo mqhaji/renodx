@@ -62,6 +62,9 @@ struct SlotBuffer {
   float3 Float3(uint offset) {
     return asfloat(data.Load3(base + offset));
   }
+  float4 Float4(uint offset) {
+    return asfloat(data.Load4(base + offset));
+  }
   float3x3 Float3x3(uint offset) {
     return float3x3(Float3(offset), Float3(offset + 12), Float3(offset + 24));
   }
@@ -80,6 +83,13 @@ SlotBuffer LoadParamBuffer(uint slot) {
   int index = asint(t252_space1.Load((slot >> 5) << 2));
   if (index >= 0) buffer.base = t253_space1.Load(min((uint)index, PARAM_BASE_COUNT - 1u) << 2);
   return buffer;
+}
+
+// The engine's blue noise (64x64, 32 slices) at a pixel, mapped to -1..1.
+// Triangular reshapes it to a triangular distribution.
+float BlueNoise(Texture2DArray<float4> noise_texture, uint2 position, uint slice, bool triangular) {
+  float noise = noise_texture.Load(int4(position & 63u, slice, 0)).x * 2.f - 1.f;
+  return triangular ? sign(noise) * (1.f - sqrt(1.f - abs(noise))) : noise;
 }
 
 #endif  // SRC_GAMES_GTA6_COMMON_HLSLI_

@@ -33,20 +33,20 @@ instruction from the code offset at 0xC0 of the payload (size at 0xC8) to
 | 0x9622FE76, 0x06870112 | CS_BakeLUT_2DBezier_2Segment_{LinearShaper, LogShaper} |
 | 0x440E9EC6, 0x3186CC38 | CS_BakeLUT_2DBezier_3Segment_{LinearShaper, LogShaper} |
 | 0xE03110C2, 0xD09D4200 | CS_BakeLUT_2DBezier_4Segment_{LinearShaper, LogShaper} |
-| 0xA3630520 | PS_CompositeNMB |
-| 0x5F2BE434 | PS_CompositeNoise |
-| 0x29A5A2EE | PS_CompositeNMBNoise |
 | 0xFF78D0BF | PS_CompositeIndirectDrawBlend |
 | 0xC3272533 | PS_CopyDithering |
-| 0xDFCB7CEA | CS_ComputeLuminanceBilateralGrid |
 | 0xE8926056 | CS_CopyWindFieldToCpuReadableResource |
 | 0xA89A1D53 | LuminanceFromHDRBinkCS |
+| 0x17BAEC4E | PS_LateComposite |
+| 0x7730C892 | PS_BlitHDRBlackLevelCalibration (4 of 5 literals) |
 
 The table lists shaders the mod doesn't replace. The mod's shader files
-carry their names, each matched the same way. 0xB8B71365 has PS_Composite's code without the local exposure and mask
-parts, and no archived program matches it exactly. 0x6AAA06F4 (a copy) and
-the UI sprite shaders have no literals and too few instructions to tell
-apart.
+carry their names, each matched the same way, except 0xB8B71365: no
+archived program matches it exactly, and its name, PS_Composite, comes from
+its code. It computes the same image as PS_CompositeNMB without the NMB
+layer (the mod's rewrite of both is bit-exact against each), and it reads
+its slots from a fixed root row. 0x6AAA06F4 (a copy) and the UI sprite
+shaders have no literals and too few instructions to tell apart.
 
 ## Tone-map LUT builders (`postfx_aces`)
 

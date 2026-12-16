@@ -45,11 +45,17 @@ static const uint PARAM_INTENSITY_FLOOR = 364;  // fraction of the reference's I
 //     coefsLow[6] @148, coefsHigh[6] @172.
 // Both are quadratic B-splines in log10 space with linear extensions past the
 // end points; c9 has 7 segments per side, the SSTS has 3.
-float OdtToneScale(float x, bool use_ssts, SlotBuffer params) {
+static const uint ODT_C9 = 0;          // ACES 1.0 c9 from the parameters
+static const uint ODT_SSTS = 1;        // ACES 1.1 SSTS from the parameters
+static const uint ODT_C9_48_NITS = 2;  // the stock 48-nit c9 of the SDR presets
+
+float OdtToneScale(float x, uint odt, SlotBuffer params) {
+  if (odt == ODT_C9_48_NITS) return SegmentedSplineC9Fwd48Nits(x);
+
   float2 min_point, max_point, slopes;
   float mid_x, segments;
   uint coefs_low, coefs_high;
-  if (use_ssts) {
+  if (odt == ODT_SSTS) {
     float3 min_pt = params.Float3(112);
     float3 max_pt = params.Float3(136);
     min_point = min_pt.xy, max_point = max_pt.xy, slopes = float2(min_pt.z, max_pt.z);
@@ -85,10 +91,31 @@ float OdtToneScale(float x, bool use_ssts, SlotBuffer params) {
   return pow(10.f, log_y);
 }
 
+// The tone map's values that depend on the display rather than the grade.
+struct ToneMapConfig {
+  uint odt;                 // ODT_*
+  float black;              // nits at 0 (ACES Y_2_linCV)
+  float white;              // nits at 1
+  float reference_nits;     // the chroma boost's mid grey
+  float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
+  bool use_dim_surround;
+};
+
+// The game's values, from the tone-map parameters.
+ToneMapConfig LoadToneMapConfig(SlotBuffer params, uint odt, float chroma_nits_scale) {
+  ToneMapConfig config;
+  config.odt = odt;
+  config.black = params.Float(PARAM_OUTPUT_BLACK);
+  config.white = params.Float(PARAM_OUTPUT_WHITE);
+  config.reference_nits = params.Float(PARAM_REFERENCE_NITS);
+  config.chroma_nits_scale = chroma_nits_scale;
+  config.use_dim_surround = params.Uint(PARAM_USE_DIM_SURROUND) != 0;
+  return config;
+}
+
 // ACES RRT and ODT tone scale with the game's glow, red modifier, luminance
-// mode and chroma boost. AP0 in, AP1 nits out. `chroma_nits_scale` converts the
-// tone scale's nits to the nits the chroma boost works in.
-float3 ApplyToneMap(float3 aces, bool use_ssts, float chroma_nits_scale, SlotBuffer params) {
+// mode and chroma boost. AP0 in, AP1 nits out.
+float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   // ACES 1.0 RRT constants.
   static const float RRT_GLOW_GAIN = 0.05f;
   static const float RRT_GLOW_MID = 0.08f;
@@ -113,7 +140,7 @@ float3 ApplyToneMap(float3 aces, bool use_ssts, float chroma_nits_scale, SlotBuf
   rgb = mul(renodx::tonemap::aces::RRT_SAT_MAT, rgb);
 
   // ACES 1.0 applies the RRT tone scale here; ACES 1.1 leaves it to the SSTS.
-  if (!use_ssts) {
+  if (config.odt != ODT_SSTS) {
     rgb = float3(SegmentedSplineC5Fwd(rgb.r), SegmentedSplineC5Fwd(rgb.g), SegmentedSplineC5Fwd(rgb.b));
   }
   // RRT output (OCES) is AP0; the ODT converts it back to AP1.
@@ -121,15 +148,15 @@ float3 ApplyToneMap(float3 aces, bool use_ssts, float chroma_nits_scale, SlotBuf
 
   // --- ODT tone scale, per channel or blended toward a luminance tone scale ---
   float3 tonemapped = float3(
-      OdtToneScale(rgb.r, use_ssts, params),
-      OdtToneScale(rgb.g, use_ssts, params),
-      OdtToneScale(rgb.b, use_ssts, params));
+      OdtToneScale(rgb.r, config.odt, params),
+      OdtToneScale(rgb.g, config.odt, params),
+      OdtToneScale(rgb.b, config.odt, params));
 
   if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
     float y = renodx::color::y::from::AP1(rgb);
-    float3 luminance_scaled = rgb * (OdtToneScale(y, use_ssts, params) / y);
+    float3 luminance_scaled = rgb * (OdtToneScale(y, config.odt, params) / y);
     tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
-    tonemapped = max(params.Float(PARAM_OUTPUT_BLACK), tonemapped);
+    tonemapped = max(config.black, tonemapped);
   }
 
   // --- Chroma boost in ICtCp (BT.2020, PQ), masked by luminance and chroma ---
@@ -138,7 +165,8 @@ float3 ApplyToneMap(float3 aces, bool use_ssts, float chroma_nits_scale, SlotBuf
     float2 chroma_range = params.Float2(PARAM_CHROMA_RANGE);
     float2 shadow_range = params.Float2(PARAM_SHADOW_RANGE);
     float2 highlight_range = params.Float2(PARAM_HIGHLIGHT_RANGE);
-    float reference_nits = params.Float(PARAM_REFERENCE_NITS);
+    float reference_nits = config.reference_nits;
+    float chroma_nits_scale = config.chroma_nits_scale;
 
     float3 lms = max(0.f, mul(BT2020_TO_ICTCP_LMS_MAT, mul(renodx::color::AP1_TO_BT2020_MAT, tonemapped)) * chroma_nits_scale);
     float3 ictcp = mul(PQ_LMS_TO_ICTCP_MAT, renodx::color::pq::Encode(lms, 1.f));
@@ -164,8 +192,8 @@ float3 ApplyToneMap(float3 aces, bool use_ssts, float chroma_nits_scale, SlotBuf
 
 // The ACES ODT steps after the tone scale, with the game's values: dark -> dim
 // surround (a power on Y in xyY), then the ODT desaturation around AP1 luminance.
-float3 ApplyOdtSurroundAndSaturation(float3 rgb, SlotBuffer params) {
-  if (params.Uint(PARAM_USE_DIM_SURROUND) != 0) {
+float3 ApplyOdtSurroundAndSaturation(float3 rgb, ToneMapConfig config, SlotBuffer params) {
+  if (config.use_dim_surround) {
     float3 xy_y = renodx::tonemap::aces::XYZToXyY(mul(renodx::color::AP1_TO_XYZ_MAT, rgb));
     xy_y.z = pow(max(0.f, xy_y.z), params.Float(PARAM_SURROUND_GAMMA));
     rgb = mul(renodx::color::XYZ_TO_AP1_MAT, renodx::tonemap::aces::XyYToXYZ(xy_y));
@@ -173,11 +201,35 @@ float3 ApplyOdtSurroundAndSaturation(float3 rgb, SlotBuffer params) {
   return lerp(renodx::color::y::from::AP1(rgb).xxx, rgb, params.Float(PARAM_ODT_SATURATION));
 }
 
-// The tone map as the calibration menu shader and the AP1 LUT builders run it:
-// linear AP1 nits, times the output scale, for the output pass.
-float3 ToneMapToAp1(float3 aces, SlotBuffer params) {
-  float3 tonemapped = ApplyToneMap(aces, params.Uint(PARAM_USE_SSTS) != 0, 1.f, params);
-  return ApplyOdtSurroundAndSaturation(tonemapped * params.Float(PARAM_OUTPUT_SCALE), params);
+// The display-referred tone map of the SDR LUT builders: tone scale, then
+// black..white -> 0..1 (ACES Y_2_linCV), surround and saturation.
+float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
+  float3 tonemapped = ApplyToneMap(aces, config, params);
+  return ApplyOdtSurroundAndSaturation((tonemapped - config.black) / (config.white - config.black), config, params);
+}
+
+// What the TonemapOnly LUT builders and the calibration page write for the
+// output pass: linear AP1 nits, times the output scale.
+// The SDR tone mapper writes the game's SDR image instead, encoded at gamma
+// 2.4 as the composite and UI expect it; the calibration page's parameters
+// lack the SDR brightness gamma, so it is fixed.
+float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
+  if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) {
+    ToneMapConfig sdr;
+    sdr.odt = ODT_C9_48_NITS;
+    sdr.black = 0.02f;
+    sdr.white = 48.f;
+    sdr.reference_nits = 4.8f;
+    sdr.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
+    sdr.use_dim_surround = true;
+    float3 xyz = mul(renodx::color::D60_TO_D65_MAT, mul(renodx::color::AP1_TO_XYZ_MAT, ToneMapToLinearCv(aces, sdr, params)));
+    float3 bt709 = mul(params.Float3x3(PARAM_DISPLAY + DISPLAY_XYZ_TO_DISPLAY), xyz);
+    return pow(saturate(bt709), 1.f / 2.4f);
+  }
+
+  ToneMapConfig config = LoadToneMapConfig(params, params.Uint(PARAM_USE_SSTS) != 0 ? ODT_SSTS : ODT_C9, 1.f);
+  float3 tonemapped = ApplyToneMap(aces, config, params);
+  return ApplyOdtSurroundAndSaturation(tonemapped * params.Float(PARAM_OUTPUT_SCALE), config, params);
 }
 
 #endif  // SRC_GAMES_GTA6_TONEMAP_TONEMAP_HLSLI_
