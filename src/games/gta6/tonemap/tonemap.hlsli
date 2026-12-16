@@ -52,7 +52,7 @@ static const uint ODT_C9 = 0;            // ACES 1.0 c9 from the parameters
 static const uint ODT_SSTS = 1;          // ACES 1.1 SSTS from the parameters
 static const uint ODT_C9_48_NITS = 2;    // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;  // RenoDX: SDR's c9 to Peak Brightness, without the black crush
-static const uint ODT_PRISM = 4;         // RenoDX: Prism, shaped after Vanilla+
+static const uint ODT_PRISM = 4;         // RenoDX: Prism on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;       // RenoDX: PsychoV on the scene, with Prism's settings
 
 // The tone map's values that depend on the display rather than the grade.
@@ -65,7 +65,6 @@ struct ToneMapConfig {
   bool use_dim_surround;
   vanilla_plus::Curve vanilla_plus_curve;       // ODT_VANILLA_PLUS only
   renodx::tonemap::prism::Config prism_config;  // ODT_PRISM and ODT_PSYCHOV
-  float psychov_peak;                           // ODT_PSYCHOV only: Peak over Game Brightness
 };
 
 float ApplyOdtToneScale(float x, ToneMapConfig config, SlotBuffer params) {
@@ -125,8 +124,8 @@ ToneMapConfig LoadToneMapConfig(SlotBuffer params, uint odt, float chroma_nits_s
 }
 
 // ACES RRT and ODT tone scale with the game's glow, red modifier, luminance
-// mode and chroma boost; PsychoV replaces the RRT and tone scale. AP0 in, AP1
-// nits out.
+// mode and chroma boost; Prism and PsychoV replace the RRT and tone scale. AP0
+// in, AP1 nits out.
 float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   // ACES 1.0 RRT constants.
   static const float RRT_GLOW_GAIN = 0.05f;
@@ -137,12 +136,12 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   static const float RRT_RED_WIDTH = 135.f;
 
   float3 tonemapped;
-  if (config.odt == ODT_PSYCHOV) {
-    tonemapped = mul(renodx::color::BT709_TO_AP1_MAT,
-                     vanilla_plus::SDR_WHITE
-                         * psychov::ApplyToneMap(
-                             mul(renodx::color::AP1_TO_BT709_MAT, mul(renodx::color::AP0_TO_AP1_MAT, aces)),
-                             config.prism_config, config.psychov_peak, params.Float(PARAM_SURROUND_GAMMA)));
+  if (config.odt == ODT_PRISM || config.odt == ODT_PSYCHOV) {
+    float3 ap1 = mul(renodx::color::AP0_TO_AP1_MAT, aces);
+    tonemapped = config.odt == ODT_PRISM
+                     ? mul(prism::PRISM_TO_AP1_MAT, renodx::tonemap::prism::ApplyWithShoulder(mul(prism::AP1_TO_PRISM_MAT, ap1), config.prism_config))
+                     : mul(renodx::color::BT709_TO_AP1_MAT,
+                           vanilla_plus::SDR_WHITE * psychov::ApplyToneMap(mul(renodx::color::AP1_TO_BT709_MAT, ap1), config.prism_config));
   } else {
     // --- ACES 1.0 RRT: glow, red modifier, AP1, RRT saturation ---
     // The game scales the glow and red modifier (1 = ACES).
@@ -167,22 +166,16 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
     rgb = mul(renodx::color::AP0_TO_AP1_MAT, mul(renodx::color::AP1_TO_AP0_MAT, rgb));
 
     // --- ODT tone scale, per channel or blended toward a luminance tone scale ---
-    // Prism limits the saturation its per-channel curve adds itself.
-    if (config.odt == ODT_PRISM) {
-      float3 formation = mul(prism::AP1_TO_PRISM_MAT, rgb);
-      tonemapped = mul(prism::PRISM_TO_AP1_MAT, renodx::tonemap::prism::ApplyWithShoulder(formation, config.prism_config));
-    } else {
-      tonemapped = float3(
-          ApplyOdtToneScale(rgb.r, config, params),
-          ApplyOdtToneScale(rgb.g, config, params),
-          ApplyOdtToneScale(rgb.b, config, params));
+    tonemapped = float3(
+        ApplyOdtToneScale(rgb.r, config, params),
+        ApplyOdtToneScale(rgb.g, config, params),
+        ApplyOdtToneScale(rgb.b, config, params));
 
-      if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
-        float y = renodx::color::y::from::AP1(rgb);
-        float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
-        tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
-        tonemapped = max(config.black, tonemapped);
-      }
+    if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
+      float y = renodx::color::y::from::AP1(rgb);
+      float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
+      tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
+      tonemapped = max(config.black, tonemapped);
     }
   }
 
@@ -251,16 +244,18 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
     config.white = 48.f;
     config.reference_nits = 4.8f;
     config.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
-    config.use_dim_surround = !use_psychov;   // PsychoV's mid grey and contrast include it
+    config.use_dim_surround = true;
     if (use_prism || use_psychov) {
       config.odt = use_prism ? ODT_PRISM : ODT_PSYCHOV;
-      config.prism_config = prism::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
-      config.psychov_peak = RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS;
+      config.prism_config = prism::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS,
+                                                params.Float(PARAM_SURROUND_GAMMA), params.Float(PARAM_ODT_SATURATION));
     } else if (!sdr) {
       config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
     }
     if (!sdr) aces *= RENODX_TONE_MAP_EXPOSURE;
-    float3 linear_cv = ToneMapToLinearCv(aces, config, params);
+    // Prism and PsychoV carry the surround and saturation steps themselves.
+    float3 linear_cv = use_prism || use_psychov ? ApplyToneMap(aces, config, params) / config.white
+                                                : ToneMapToLinearCv(aces, config, params);
     if (sdr) {
       float3 xyz = mul(renodx::color::D60_TO_D65_MAT, mul(renodx::color::AP1_TO_XYZ_MAT, linear_cv));
       float3 bt709 = mul(params.Float3x3(PARAM_DISPLAY + DISPLAY_XYZ_TO_DISPLAY), xyz);

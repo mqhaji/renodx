@@ -417,8 +417,9 @@ than encoded values:
 1. The HDR tone-map LUT builders and the calibration page
    (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) run the SDR tone map
    instead of the HDR one: the 48-nit ODT, dark → dim surround and the
-   chroma boost around 4.8 nits. They write linear AP1 nits with white at
-   Game Brightness.
+   chroma boost around 4.8 nits. Prism and PsychoV skip the RRT, dark →
+   dim surround and the ODT saturation (below). They write linear AP1 nits
+   with white at Game Brightness.
 2. The composite runs its last effects (vignette, film grain, night shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
    then returns to linear AP1 nits before the dither. The blur behind menus
@@ -453,8 +454,9 @@ black crush and with its top at Peak Brightness:
   available, it blends toward a straight ramp.
 
 **Prism** (`tonemap/prism.hlsli`) runs the Prism tone map (`prism.hlsl`) per
-channel in its High Integration primaries, which enclose AP1, in place of
-Vanilla+'s curve. Its defaults start from a fit to Vanilla+:
+channel in its High Integration primaries, which enclose AP1, on the scene
+in place of the RRT and the tone scale. Its defaults start from a fit to
+Vanilla+:
 
 - Mid grey at Vanilla+'s value, with 0.94 of its slope there (1.5565 in
   log-log). Prism's anchored contrast eases that slope off above mid grey.
@@ -470,6 +472,11 @@ Vanilla+'s curve. Its defaults start from a fit to Vanilla+:
 - Highlight intensity rises with log2(peak / Game Brightness), as
   Vanilla+'s upper midtones rise with peak, from a base of 0.12: the fit's
   0.52, lowered by eye.
+- It skips dark -> dim surround, so its mid grey and contrast carry the
+  surround power and land where they would after it.
+- Saturation 0.96 × 0.93: the RRT's saturation and the ODT's, which it
+  also skips. Prism and PsychoV stay within 2% of the chroma they have
+  after the RRT and ODT from -4 to +4 stops.
 
 Prism's guard keeps the saturation its per-channel curve adds inside
 BT.2020. When the shoulder stretches, the guard measures against the color
@@ -480,14 +487,12 @@ channel. Prism skips the game's luminance mode.
 on the scene in BT.709, in place of the RRT and the tone scale, with
 Prism's settings:
 
-- The same grading values and sliders as Prism, and Prism's C-infinity
-  shoulder, reaching the peak at the tone-map LUT's input top graded the
-  same way.
-- It skips dark -> dim surround, so its mid grey and contrast carry the
-  surround power and land where Prism's do after it.
+- The same grading values, saturation and sliders as Prism, and Prism's
+  C-infinity shoulder, reaching the peak at the tone-map LUT's input top
+  graded the same way.
 - Its fit to BT.2020 is contrast trade: colors are unchanged up to 95% of
   the room to each face, then ease onto it.
-- The game's chroma boost and ODT saturation still apply.
+- The game's chroma boost still applies, to both.
 
 ## Calibration menu
 
@@ -548,10 +553,10 @@ compared:
   BT.2020 at the default sliders, or with Highlight Intensity, Highlight
   Definition, Shadow Brightness or Shadow Softness at 0, 0.5 or 2, and no
   slider but Contrast at 0 gives NaN.
-- PsychoV: after the surround and saturation steps, its greys on WARP land
-  on Prism's mid grey and reach the peak at the LUT top. Over the same
-  grid, nothing leaves BT.2020 or passes the peak at the default sliders
-  or with any one slider at 0 or 2, and none gives NaN.
+- PsychoV: its greys on WARP match Prism's within 1e-6 of the peak and
+  reach the peak at the LUT top. Over the same grid, nothing leaves
+  BT.2020 or passes the peak at the default sliders or with any one slider
+  at 0 or 2, and none gives NaN.
 - The composites: bit-exact on WARP, each over 32 random sets of
   textures, LUTs and parameters that toggle every branch. On a GPU, one
   channel of one pixel in one set differed by 1e-4 for the NMB variants,
