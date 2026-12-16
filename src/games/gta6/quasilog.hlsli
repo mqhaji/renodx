@@ -1,0 +1,24 @@
+#ifndef SRC_GAMES_GTA6_QUASILOG_HLSLI_
+#define SRC_GAMES_GTA6_QUASILOG_HLSLI_
+
+#include "./common.hlsli"
+
+// QuasiLog shaper of the grading and tone-map LUTs (the game's name): log2
+// with mid grey at code 428 of 1023, 14 stops per unit, offset so that code 0
+// is black.
+static const float QUASI_LOG_STOPS = 14.f;
+static const float QUASI_LOG_GREY = 0.18f;
+static const float QUASI_LOG_GREY_CODE = 428.f / 1023.f;
+static const float QUASI_LOG_BLACK = QUASI_LOG_GREY * exp2(-QUASI_LOG_STOPS * QUASI_LOG_GREY_CODE);
+
+namespace quasilog {
+float3 Decode(float3 code) {
+  return mad(QUASI_LOG_GREY, exp2(QUASI_LOG_STOPS * (code - QUASI_LOG_GREY_CODE)), -QUASI_LOG_BLACK);
+}
+
+float3 Encode(float3 color) {
+  return log2((color + QUASI_LOG_BLACK + 1e-7f) / QUASI_LOG_GREY) / QUASI_LOG_STOPS + QUASI_LOG_GREY_CODE;
+}
+}  // namespace quasilog
+
+#endif  // SRC_GAMES_GTA6_QUASILOG_HLSLI_

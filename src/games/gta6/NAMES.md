@@ -1,0 +1,106 @@
+# Game shader names
+
+Entry-point names from the game's shader archives that relate to the tone
+map, grading and output, and how they were matched to the PC hashes.
+
+## Matching names to hashes
+
+`shaders.rpf` holds two `.sgd` bundles. Each entry is a name
+(`Name_<8 hex digits>_Wrapped`; the hex is per source file, shared by its
+variants) followed by a raw-deflate DXBC container. That container's DXIL
+part holds no bitcode: an `XDAT` section wraps a zlib stream with an `FSSM`
+payload, Xbox Series (RDNA 2) machine code. The PC build runs translations
+of that code, so the archive's hashes never equal the runtime ones.
+
+A runtime shader is matched to the archived program whose machine code:
+
+1. contains every float literal of the runtime DXIL (AMD inline constants
+   such as 0.5, 1, 2 and 4 excluded), and
+2. has the same counts of image samples and loads, buffer loads and
+   transcendental instructions (exp, log, rcp, sqrt, sin).
+
+Ties are broken by literals only one candidate has (for example the
+QuasiLog shaper's constants against the log shaper's), loop bounds (4, 8
+or 16 adjustment sets) or the number of exports. The machine code is walked instruction by
+instruction from the code offset at 0xC0 of the payload (size at 0xC8) to
+`s_endpgm`.
+
+| Hash | Name |
+|---|---|
+| 0xC76F92F5 | CS_BakeHDRUIColorLUT_Custom |
+| 0x34B8CBD0 | CS_BakeHDRColorLUT_Custom |
+| 0xB704A582 | CS_BakeColorLUT_Custom |
+| 0x9622FE76, 0x06870112 | CS_BakeLUT_2DBezier_2Segment_{LinearShaper, LogShaper} |
+| 0x440E9EC6, 0x3186CC38 | CS_BakeLUT_2DBezier_3Segment_{LinearShaper, LogShaper} |
+| 0xE03110C2, 0xD09D4200 | CS_BakeLUT_2DBezier_4Segment_{LinearShaper, LogShaper} |
+| 0xA3630520 | PS_CompositeNMB |
+| 0x5F2BE434 | PS_CompositeNoise |
+| 0x29A5A2EE | PS_CompositeNMBNoise |
+| 0xFF78D0BF | PS_CompositeIndirectDrawBlend |
+| 0xC3272533 | PS_CopyDithering |
+| 0xDFCB7CEA | CS_ComputeLuminanceBilateralGrid |
+| 0xE8926056 | CS_CopyWindFieldToCpuReadableResource |
+| 0xA89A1D53 | LuminanceFromHDRBinkCS |
+
+The table lists shaders the mod doesn't replace. The mod's shader files
+carry their names, each matched the same way. 0xB8B71365 has PS_Composite's code without the local exposure and mask
+parts, and no archived program matches it exactly. 0x6AAA06F4 (a copy) and
+the UI sprite shaders have no literals and too few instructions to tell
+apart.
+
+## Tone-map LUT builders (`postfx_aces`)
+
+- `CS_BakeACESWithGamutCompressLUT_{LinearShaper, LogShaper, PQShaper, QuasiLogShaper}`
+- `CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper`
+- `CS_BakeCESLUT_{LinearShaper, LogShaper, PQShaper, QuasiLogShaper}`
+- `CS_BakeCESTonemapOnlyLUT_QuasiLogShaper`
+
+## Grading LUTs (`postfx_lut`, `postfx_splines`)
+
+- `CS_LUT3DBakeColorGradingAdjustments`
+- `CS_LUT3DIdentity`, `CS_LUTSingleColor`
+- `CS_LUT3DBlend{4, 8, 16}`, `CS_LUT3DBlend{4, 8, 16}WithBaseLayer`,
+  `CS_LUT3DBlend{4, 8, 16}WithTonalAdjustments`
+- `CS_BakeColorLUT_Custom`, `CS_BakeHDRColorLUT_Custom`,
+  `CS_BakeHDRUIColorLUT_Custom`
+- `CS_BakeLUT_2DBezier_{2, 3, 4}Segment_{LinearShaper, LogShaper}`
+- Pixel-shader versions: `PS_LUT3DIdentity`, `PS_LUTSingleColor`,
+  `PS_LUT3DBlend{4, 8, 16}`, `PS_LUT3DBlend{4, 8, 16}WithTonalAdjustments`,
+  `PS_UIColorLUT`
+
+## Post composite
+
+- `PS_Composite`, `PS_CompositeNMB`, `PS_CompositeNoise`, `PS_CompositeDM`,
+  `PS_CompositeMaskedLUTs`, `PS_CompositeNMBNoise`, `PS_CompositeNMBDM`,
+  `PS_CompositeNMBMaskedLUTs`, `PS_CompositeNoiseDM`,
+  `PS_CompositeDMMaskedLUTs`, `PS_CompositeNMBNoiseDM`,
+  `PS_CompositeNMBDMMaskedLUTs`
+- `PS_EarlyComposite` (with `_Downsample`, `_HeatHaze_Simple`,
+  `_HeatHaze_Double` variants), `PS_LateComposite`
+- `PS_AIFComposite` with `WithLUT`, `WithNoise`, `WithVignetting` and their
+  combinations
+- `PS_ToneMap`, `PS_SimpleTonemap`, `PS_PassthroughCopyWithTonemapping`,
+  `PS_GaussianPyramidAnalysisWithTonemapping`
+- `PS_CopyDithering`, `PS_TAA2_SpatialUpscaleWithDithering`
+
+## Output and calibration blits
+
+- `PS_BlitHDRACES`, `PS_BlitUISDRToBackbuffer`
+- `PS_BlitHDRBackbufferToSDR`, `PS_BlitHDRGameScreenshotToSRGB`,
+  `PS_HDRPassThroughRGB`
+- `PS_BlitHDRPaperwhiteCalibration`, `PS_BlitHDRBlackLevelCalibration`,
+  `PS_BlitHDRPeakBrightnessCalibration`, `PS_BlitCalibration`
+
+## Exposure and histograms
+
+- `PS_CalculateExposure`, `PS_JustExposure`, `PS_NoExposure`,
+  `PS_ResetExposure`, `PS_SetExposurePrevious`
+- `CS_ComputeHistogram`, `CS_BuildHistogramSlices`,
+  `CS_BuildHistogramU8Technique`, `CS_CollapseHistogramSlices64`,
+  `CS_TraverseHistogram`, `CS_ApplyHistogramCutOff`, `CS_ResetHistogram`
+- `PS_DrawHistogram`, `PS_DrawHistogramRGB`
+
+## Video
+
+- `PS_BinkHDR`, `PS_BinkHDRNoAlpha`, `PS_BinkEncodeLumaHDR`,
+  `PS_BinkEncodeChromaHDR`

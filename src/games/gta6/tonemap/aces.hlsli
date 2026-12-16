@@ -1,0 +1,83 @@
+#ifndef SRC_GAMES_GTA6_TONEMAP_ACES_HLSLI_
+#define SRC_GAMES_GTA6_TONEMAP_ACES_HLSLI_
+
+#include "../common.hlsli"
+
+static const float HALF_NORMAL_MIN = 6.103515625e-05f;  // 2^-14
+static const float HALF_MAX = 65504.f;
+
+// ACES clamps log10's input to a half-float minimum; the game only replaces
+// values <= 0, so tiny positive values still take the low extension. Not
+// renodx::math::FLT16_MIN, which is a float32 denormal in HLSL.
+float AcesLog10(float x) {
+  return log10(x > 0 ? x : HALF_NORMAL_MIN);
+}
+
+// ACES 1.0 cubic_basis_shaper: a B-spline bump of width `w` centered on 0 that
+// peaks at 1. The RRT red modifier uses it as the hue weight.
+float CubicBasisShaper(float x, float w) {
+  if (!(x > -0.5f * w && x < 0.5f * w)) return 0.f;
+
+  float knot_coord = (x + 0.5f * w) * 4.f / w;
+  int j = int(knot_coord);
+  float t = knot_coord - j;
+  float t2 = t * t;
+  float t3 = t2 * t;
+
+  float y;
+  if (j == 3) {
+    y = -t3 / 6.f + t2 / 2.f - t / 2.f + 1.f / 6.f;
+  } else if (j == 2) {
+    y = t3 / 2.f - t2 + 2.f / 3.f;
+  } else if (j == 1) {
+    y = -t3 / 2.f + t2 / 2.f + t / 2.f + 1.f / 6.f;
+  } else if (j == 0) {
+    y = t3 / 6.f;
+  } else {
+    y = 0.f;
+  }
+  return y * 1.5f;
+}
+
+// ACES 1.3 reference gamut compression in AP1, with the game's limits,
+// thresholds and power per channel (cyan, magenta, yellow).
+float3 AcesGamutCompress(float3 rgb, float3 limits, float3 thresholds, float power) {
+  float ach = max(max(rgb.r, rgb.g), rgb.b);
+  float3 dist = ach != 0.f ? (ach - rgb) / abs(ach) : 0.f;
+
+  float3 scale = (limits - thresholds) / pow(pow((1.f - thresholds) / (limits - thresholds), -power) - 1.f, 1.f / power);
+  float3 normalized = (dist - thresholds) / scale;
+  float3 compressed = thresholds + scale * normalized / pow(1.f + pow(normalized, power), 1.f / power);
+  dist = select(dist < thresholds, dist, compressed);
+
+  return ach - dist * abs(ach);
+}
+
+// ACES 1.0 RRT tone scale (segmented_spline_c5_fwd with the RRT parameters).
+float SegmentedSplineC5Fwd(float x) {
+  static const float COEFS_LOW[6] = { -4.0f, -4.0f, -3.1573765773f, -0.4852499958f, 1.8477324706f, 1.8477324706f };
+  static const float COEFS_HIGH[6] = { -0.7185482425f, 2.0810307172f, 3.6681241237f, 4.0f, 4.0f, 4.0f };
+  static const float LOG_MIN_X = log10(0.18f * exp2(-15.f));  // minPoint (0.18 * 2^-15, 0.0001)
+  static const float LOG_MID_X = log10(0.18f);                // midPoint (0.18, 4.8)
+  static const float LOG_MAX_X = log10(0.18f * exp2(18.f));   // maxPoint (0.18 * 2^18, 10000)
+
+  float log_x = AcesLog10(x);
+  float log_y;
+  if (log_x <= LOG_MIN_X) {
+    log_y = log10(0.0001f);
+  } else if (log_x < LOG_MAX_X) {
+    bool low = log_x < LOG_MID_X;
+    float knot_coord = low ? 3.f * (log_x - LOG_MIN_X) / (LOG_MID_X - LOG_MIN_X)
+                           : 3.f * (log_x - LOG_MID_X) / (LOG_MAX_X - LOG_MID_X);
+    int j = int(knot_coord);
+    float t = knot_coord - j;
+    float3 cf = low ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
+                    : float3(COEFS_HIGH[j], COEFS_HIGH[j + 1], COEFS_HIGH[j + 2]);
+    log_y = dot(float3(t * t, t, 1.f), mul(renodx::tonemap::aces::M, cf));
+  } else {
+    log_y = log10(10000.f);
+  }
+  return pow(10.f, log_y);
+}
+
+#endif  // SRC_GAMES_GTA6_TONEMAP_ACES_HLSLI_
