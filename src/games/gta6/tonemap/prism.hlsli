@@ -12,8 +12,7 @@ static const float3x3 AP1_TO_PRISM_MAT = mul(PRISM_HIGH_INTEGRATION_INSET, renod
 static const float3x3 PRISM_TO_AP1_MAT = mul(renodx::color::BT709_TO_AP1_MAT, PRISM_HIGH_INTEGRATION_OUTSET);
 
 // Mid grey at Vanilla+'s value, with 0.94 of its log-log slope there.
-static const float MID_Y = (vanilla_plus::SDR_MID - vanilla_plus::SDR_BLACK) * vanilla_plus::SDR_WHITE / (vanilla_plus::SDR_WHITE - vanilla_plus::SDR_BLACK);
-static const float CONTRAST = 1.5565f * 0.94f;
+static const float CONTRAST = vanilla_plus::MID_SLOPE * 0.94f;
 
 // Shadows fitted to Vanilla+ in PQ over Game Brightness 100-300 and peaks
 // 400-10000; softness and highlight definition tuned by eye. The sliders
@@ -21,18 +20,18 @@ static const float CONTRAST = 1.5565f * 0.94f;
 static const float SHADOW_BRIGHTNESS = 0.53f;
 static const float SHADOW_SOFTNESS = 0.9f;
 static const float HIGHLIGHT_DEFINITION = 0.9f;
-static const float SHOULDER_STRENGTH = 24.f;
+static const float SHOULDER_STRENGTH = 1.5f;  // Prism's default
 // Highlight intensity rises with log2(peak / Game Brightness), as Vanilla+'s upper
-// midtones do; 1 at about 5.7 times Game Brightness.
-static const float2 HIGHLIGHT_INTENSITY = float2(0.52f, 0.2f);
+// midtones do; the fit's 0.52 base is lowered by 0.4, tuned by eye.
+static const float2 HIGHLIGHT_INTENSITY = float2(0.12f, 0.2f);
 
 renodx::tonemap::prism::Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_gamma) {
   float peak_y = vanilla_plus::ComputeY(peak_nits, diffuse_white_nits, surround_gamma);
   renodx::tonemap::prism::Config config = renodx::tonemap::prism::config::CreateResolved(
-      peak_y, 0.18f, MID_Y,
+      peak_y, 0.18f, vanilla_plus::MID_Y,
       PRISM_HIGH_INTEGRATION_INSET, PRISM_HIGH_INTEGRATION_OUTSET, PRISM_HIGH_INTEGRATION_INSET_TO_XYZ);
   config.contrast_function = renodx::tonemap::prism::CONTRAST_FUNCTION_ANCHORED;
-  config.contrast = CONTRAST * max(RENODX_TONE_MAP_CONTRAST, 0.01f);  // Prism's anchored contrast is NaN at black at 0
+  config.contrast = CONTRAST * RENODX_TONE_MAP_CONTRAST;
   config.highlight_intensity = HIGHLIGHT_INTENSITY.x + HIGHLIGHT_INTENSITY.y * log2(peak_y / vanilla_plus::SDR_WHITE) + RENODX_TONE_MAP_HIGHLIGHT_INTENSITY - 1.f;
   config.highlight_definition = HIGHLIGHT_DEFINITION * RENODX_TONE_MAP_HIGHLIGHT_DEFINITION;
   config.shadow_brightness = SHADOW_BRIGHTNESS + RENODX_TONE_MAP_SHADOW_BRIGHTNESS - 1.f;

@@ -3,8 +3,9 @@
 
 // Tone mapper values: 0 Vanilla, 1 RenoDX (Vanilla+), 2 RenoDX (Prism),
 // 3 RenoDX (PsychoV), 4 SDR.
-#define TONE_MAP_TYPE_PRISM 2
-#define TONE_MAP_TYPE_SDR   4
+#define TONE_MAP_TYPE_PRISM   2
+#define TONE_MAP_TYPE_PSYCHOV 3
+#define TONE_MAP_TYPE_SDR     4
 
 // Must be 32-bit aligned; rows of four floats.
 struct ShaderInjectData {

@@ -32,8 +32,10 @@ const auto is_renodx_tone_map = []() {
   return shader_injection.tone_map_type != 0.f && shader_injection.tone_map_type != TONE_MAP_TYPE_SDR;
 };
 
-// Only Prism has the grading sliders so far.
-const auto is_prism_tone_map = []() { return shader_injection.tone_map_type == TONE_MAP_TYPE_PRISM; };
+// Prism and PsychoV take the grading sliders.
+const auto is_graded_tone_map = []() {
+  return shader_injection.tone_map_type == TONE_MAP_TYPE_PRISM || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
+};
 
 renodx::utils::settings::Settings settings = {
     tone_map_peak_nits_setting = new renodx::utils::settings::Setting{
@@ -90,7 +92,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Scales the scene's brightness before tone mapping.",
         .max = 2.f,
         .format = "%.2f",
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_renodx_tone_map,
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeHighlightIntensity",
@@ -98,9 +100,9 @@ renodx::utils::settings::Settings settings = {
         .default_value = 50.f,
         .label = "Highlight Intensity",
         .section = "Color Grading",
-        .tooltip = "Brightens or darkens the highlights, from about one stop above mid grey up.",
+        .tooltip = "Brightens or darkens the highlights above mid grey.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -111,7 +113,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Raises or lowers contrast within the highlights.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -120,9 +122,9 @@ renodx::utils::settings::Settings settings = {
         .default_value = 50.f,
         .label = "Shadow Brightness",
         .section = "Color Grading",
-        .tooltip = "Brightens or darkens the shadows, from about one stop below mid grey down.",
+        .tooltip = "Brightens or darkens the shadows below mid grey.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -133,7 +135,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Higher values lift the darker shadows for a softer look; lower values deepen them.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -144,7 +146,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Raises or lowers contrast around mid grey, which stays in place.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -155,7 +157,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Adds or removes color everywhere.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -166,7 +168,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Adds or removes color in the brightest highlights.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -177,7 +179,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Fades the brightest highlights toward white.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -188,7 +190,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Darkens the deepest shadows, leaving mid grey and above unchanged.",
         .max = 100.f,
-        .is_enabled = is_prism_tone_map,
+        .is_enabled = is_graded_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{

@@ -13,6 +13,10 @@ static const float SDR_MID = 4.8f;  // also the RRT tone scale of 0.18
 static const float SDR_WHITE = 48.f;
 static const float SDR_MAX_STOP = 6.5f;
 
+// Mid grey: SDR's value with its black removed, and the log-log slope there.
+static const float MID_Y = (SDR_MID - SDR_BLACK) * SDR_WHITE / (SDR_WHITE - SDR_BLACK);
+static const float MID_SLOPE = 1.5565f;
+
 // Toe: SDR's log-log slope at -4.5 stops, easing onto 0.0001 nits.
 static const float TOE_X = 0.18f * exp2(-4.5f);
 static const float TOE_Y = 0.02813794f;  // SDR at TOE_X

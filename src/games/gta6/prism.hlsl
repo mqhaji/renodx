@@ -393,22 +393,34 @@ float3 ApplyAnchoredPowContrast(
   return sign(normalized) * pow(max(magnitude, 1e-30f), exponent) * anchor_out;
 }
 
-// White-clip C-infinity rolloff. At the endpoints use
+// White-clip C-infinity rolloff: maps white_clip to peak, compressing when the
+// clip is above the peak and stretching when it is below. At the endpoints use
 // explicit branches to avoid zero/infinity indeterminacies.
 float ApplyAnchoredCInfinityShoulder(float color, float peak, float anchor, float compression_strength, float white_clip) {
   const float magnitude = abs(color);
   peak = max(peak, anchor + 1e-6f);
-  const float clip = max(white_clip, peak + max(peak * 1e-6f, 1e-6f));
+  const float clip = max(white_clip, anchor + 1e-6f);
   if (magnitude <= anchor) return color;
   if (magnitude >= clip) return sign(color) * peak;
   const float shoulder_range = peak - anchor;
   const float clip_range = clip - anchor;
   const float distance = magnitude - anchor;
-  const float inverse_position = shoulder_range * (clip_range - distance) / ((clip - peak) * distance);
-  const float weight = exp2(-inverse_position / max(compression_strength, 1.f));
+  const float remaining = clip_range - distance;
+  const float clip_gap = abs(clip - peak);
+  const float inverse_position = clip_gap > 0.f ? shoulder_range * remaining / (clip_gap * distance) : 0.f;
+  const float strength = max(compression_strength, 1.f);
+  const float weight = exp2(-inverse_position / strength);
   const float denominator = weight + inverse_position;
-  const float transition = denominator > 0.f ? (distance / clip_range) * (weight / denominator) : 1.f;
-  return sign(color) * mad(peak - clip, transition, magnitude);
+  if (distance <= 0.5f * shoulder_range) {
+    return sign(color) * mad(peak - clip, distance * weight / (clip_range * denominator), magnitude);
+  }
+  // Near the clip, measure down from the peak to keep precision.
+  const float exponent = log(2.f) * inverse_position / strength;
+  const float one_minus_weight = exponent < 0.01f
+                                     ? exponent * (1.f + exponent * (-0.5f + exponent * (1.f / 6.f - exponent / 24.f)))
+                                     : 1.f - weight;
+  const float deficit = peak < clip ? inverse_position - one_minus_weight : denominator + sign(peak - clip);
+  return sign(color) * (peak - shoulder_range * (remaining / clip_range) * (deficit / denominator));
 }
 float3 ApplyAnchoredCInfinityShoulder(float3 color, float peak, float3 anchor, float compression_strength, float white_clip) {
   return float3(ApplyAnchoredCInfinityShoulder(color.x, peak, anchor.x, compression_strength, white_clip),
@@ -605,8 +617,13 @@ float3 ApplyWithShoulder(float3 color, Config config) {
   if (config.gamut_expansion_guard) {
     const float y = XYZY(color, config);
     if (y > 1e-9f) {
-      const float3 graded_lum = color * (ApplyTonalGradingRaw(y.xxx, config).x / y);
-      guarded = ApplyGamutExpansionGuard(shouldered_rgb, ApplyShoulder(graded_lum, config), config);
+      const float graded_y = ApplyTonalGradingRaw(y.xxx, config).x;
+      const float3 graded_lum = color * (graded_y / y);
+      // A stretching shoulder adds saturation per channel, so scale by its gain on Y instead.
+      const float3 reference = config.tone_map_white_clip < config.tone_map_peak
+                                   ? graded_lum * (ApplyShoulder(graded_y.xxx, config).x / graded_y)
+                                   : ApplyShoulder(graded_lum, config);
+      guarded = ApplyGamutExpansionGuard(shouldered_rgb, reference, config);
     }
   }
   return ApplyChromaGrading(guarded, highlight_rolloff, config);

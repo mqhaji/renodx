@@ -5,6 +5,7 @@
 #include "../display.hlsli"
 #include "./aces.hlsli"
 #include "./prism.hlsli"
+#include "./psychov.hlsli"
 #include "./vanilla_plus.hlsli"
 
 // The game's ACES pipeline: the ACES 1.0 RRT with adjustable glow and red
@@ -52,6 +53,7 @@ static const uint ODT_SSTS = 1;          // ACES 1.1 SSTS from the parameters
 static const uint ODT_C9_48_NITS = 2;    // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;  // RenoDX: SDR's c9 to Peak Brightness, without the black crush
 static const uint ODT_PRISM = 4;         // RenoDX: Prism, shaped after Vanilla+
+static const uint ODT_PSYCHOV = 5;       // RenoDX: PsychoV on the scene, with Prism's settings
 
 // The tone map's values that depend on the display rather than the grade.
 struct ToneMapConfig {
@@ -62,7 +64,8 @@ struct ToneMapConfig {
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
   vanilla_plus::Curve vanilla_plus_curve;       // ODT_VANILLA_PLUS only
-  renodx::tonemap::prism::Config prism_config;  // ODT_PRISM only
+  renodx::tonemap::prism::Config prism_config;  // ODT_PRISM and ODT_PSYCHOV
+  float psychov_peak;                           // ODT_PSYCHOV only: Peak over Game Brightness
 };
 
 float ApplyOdtToneScale(float x, ToneMapConfig config, SlotBuffer params) {
@@ -122,7 +125,8 @@ ToneMapConfig LoadToneMapConfig(SlotBuffer params, uint odt, float chroma_nits_s
 }
 
 // ACES RRT and ODT tone scale with the game's glow, red modifier, luminance
-// mode and chroma boost. AP0 in, AP1 nits out.
+// mode and chroma boost; PsychoV replaces the RRT and tone scale. AP0 in, AP1
+// nits out.
 float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   // ACES 1.0 RRT constants.
   static const float RRT_GLOW_GAIN = 0.05f;
@@ -132,45 +136,53 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   static const float RRT_RED_HUE = 0.f;
   static const float RRT_RED_WIDTH = 135.f;
 
-  // --- ACES 1.0 RRT: glow, red modifier, AP1, RRT saturation ---
-  // The game scales the glow and red modifier (1 = ACES).
-  float saturation = renodx::tonemap::aces::Rgb2Saturation(aces);
-  float glow_gain = RRT_GLOW_GAIN * renodx::tonemap::aces::SigmoidShaper((saturation - 0.4f) / 0.2f);
-  float glow = renodx::tonemap::aces::GlowFwd(renodx::tonemap::aces::Rgb2Yc(aces), glow_gain, RRT_GLOW_MID);
-  aces *= 1.f + glow * params.Float(PARAM_GLOW);
-
-  float hue = renodx::tonemap::aces::CenterHue(renodx::tonemap::aces::Rgb2Hue(aces), RRT_RED_HUE);
-  float hue_weight = CubicBasisShaper(hue, RRT_RED_WIDTH);
-  aces.r += hue_weight * saturation * (RRT_RED_PIVOT - aces.r) * (1.f - RRT_RED_SCALE) * params.Float(PARAM_RED_MODIFIER);
-  aces = max(aces, 0.f);
-
-  float3 rgb = clamp(mul(renodx::color::AP0_TO_AP1_MAT, aces), 0.f, HALF_MAX);
-  rgb = mul(renodx::tonemap::aces::RRT_SAT_MAT, rgb);
-
-  // ACES 1.0 applies the RRT tone scale here; the SSTS and Vanilla+ take its input.
-  if (config.odt == ODT_C9 || config.odt == ODT_C9_48_NITS) {
-    rgb = float3(SegmentedSplineC5Fwd(rgb.r), SegmentedSplineC5Fwd(rgb.g), SegmentedSplineC5Fwd(rgb.b));
-  }
-  // RRT output (OCES) is AP0; the ODT converts it back to AP1.
-  rgb = mul(renodx::color::AP0_TO_AP1_MAT, mul(renodx::color::AP1_TO_AP0_MAT, rgb));
-
-  // --- ODT tone scale, per channel or blended toward a luminance tone scale ---
-  // Prism limits the saturation its per-channel curve adds itself.
   float3 tonemapped;
-  if (config.odt == ODT_PRISM) {
-    float3 formation = mul(prism::AP1_TO_PRISM_MAT, rgb);
-    tonemapped = mul(prism::PRISM_TO_AP1_MAT, renodx::tonemap::prism::ApplyWithShoulder(formation, config.prism_config));
+  if (config.odt == ODT_PSYCHOV) {
+    tonemapped = mul(renodx::color::BT709_TO_AP1_MAT,
+                     vanilla_plus::SDR_WHITE
+                         * psychov::ApplyToneMap(
+                             mul(renodx::color::AP1_TO_BT709_MAT, mul(renodx::color::AP0_TO_AP1_MAT, aces)),
+                             config.prism_config, config.psychov_peak, params.Float(PARAM_SURROUND_GAMMA)));
   } else {
-    tonemapped = float3(
-        ApplyOdtToneScale(rgb.r, config, params),
-        ApplyOdtToneScale(rgb.g, config, params),
-        ApplyOdtToneScale(rgb.b, config, params));
+    // --- ACES 1.0 RRT: glow, red modifier, AP1, RRT saturation ---
+    // The game scales the glow and red modifier (1 = ACES).
+    float saturation = renodx::tonemap::aces::Rgb2Saturation(aces);
+    float glow_gain = RRT_GLOW_GAIN * renodx::tonemap::aces::SigmoidShaper((saturation - 0.4f) / 0.2f);
+    float glow = renodx::tonemap::aces::GlowFwd(renodx::tonemap::aces::Rgb2Yc(aces), glow_gain, RRT_GLOW_MID);
+    aces *= 1.f + glow * params.Float(PARAM_GLOW);
 
-    if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
-      float y = renodx::color::y::from::AP1(rgb);
-      float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
-      tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
-      tonemapped = max(config.black, tonemapped);
+    float hue = renodx::tonemap::aces::CenterHue(renodx::tonemap::aces::Rgb2Hue(aces), RRT_RED_HUE);
+    float hue_weight = CubicBasisShaper(hue, RRT_RED_WIDTH);
+    aces.r += hue_weight * saturation * (RRT_RED_PIVOT - aces.r) * (1.f - RRT_RED_SCALE) * params.Float(PARAM_RED_MODIFIER);
+    aces = max(aces, 0.f);
+
+    float3 rgb = clamp(mul(renodx::color::AP0_TO_AP1_MAT, aces), 0.f, HALF_MAX);
+    rgb = mul(renodx::tonemap::aces::RRT_SAT_MAT, rgb);
+
+    // ACES 1.0 applies the RRT tone scale here; the SSTS and Vanilla+ take its input.
+    if (config.odt == ODT_C9 || config.odt == ODT_C9_48_NITS) {
+      rgb = float3(SegmentedSplineC5Fwd(rgb.r), SegmentedSplineC5Fwd(rgb.g), SegmentedSplineC5Fwd(rgb.b));
+    }
+    // RRT output (OCES) is AP0; the ODT converts it back to AP1.
+    rgb = mul(renodx::color::AP0_TO_AP1_MAT, mul(renodx::color::AP1_TO_AP0_MAT, rgb));
+
+    // --- ODT tone scale, per channel or blended toward a luminance tone scale ---
+    // Prism limits the saturation its per-channel curve adds itself.
+    if (config.odt == ODT_PRISM) {
+      float3 formation = mul(prism::AP1_TO_PRISM_MAT, rgb);
+      tonemapped = mul(prism::PRISM_TO_AP1_MAT, renodx::tonemap::prism::ApplyWithShoulder(formation, config.prism_config));
+    } else {
+      tonemapped = float3(
+          ApplyOdtToneScale(rgb.r, config, params),
+          ApplyOdtToneScale(rgb.g, config, params),
+          ApplyOdtToneScale(rgb.b, config, params));
+
+      if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
+        float y = renodx::color::y::from::AP1(rgb);
+        float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
+        tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
+        tonemapped = max(config.black, tonemapped);
+      }
     }
   }
 
@@ -227,24 +239,27 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // output pass: linear AP1 nits, times the output scale.
 // The other tone mappers run the SDR tone map and write AP1 nits with white at
 // Game Brightness: SDR's image, clipped to BT.709 as its display encode does,
-// or Vanilla+'s or Prism's tone scale (PsychoV runs Vanilla+ for now).
+// or Vanilla+'s, Prism's or PsychoV's tone scale.
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
   if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
     bool sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
     bool use_prism = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM;
+    bool use_psychov = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV;
     ToneMapConfig config;
-    config.odt = sdr ? ODT_C9_48_NITS : (use_prism ? ODT_PRISM : ODT_VANILLA_PLUS);
+    config.odt = sdr ? ODT_C9_48_NITS : ODT_VANILLA_PLUS;
     config.black = sdr ? 0.02f : 0.f;  // Vanilla+'s curve holds its own black
     config.white = 48.f;
     config.reference_nits = 4.8f;
     config.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
-    config.use_dim_surround = true;
-    if (use_prism) {
+    config.use_dim_surround = !use_psychov;   // PsychoV's mid grey and contrast include it
+    if (use_prism || use_psychov) {
+      config.odt = use_prism ? ODT_PRISM : ODT_PSYCHOV;
       config.prism_config = prism::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
-      aces *= RENODX_TONE_MAP_EXPOSURE;
+      config.psychov_peak = RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS;
     } else if (!sdr) {
       config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
     }
+    if (!sdr) aces *= RENODX_TONE_MAP_EXPOSURE;
     float3 linear_cv = ToneMapToLinearCv(aces, config, params);
     if (sdr) {
       float3 xyz = mul(renodx::color::D60_TO_D65_MAT, mul(renodx::color::AP1_TO_XYZ_MAT, linear_cv));
