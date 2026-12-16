@@ -51,15 +51,20 @@ void ComputeHighCoefs(float mid_slope, float top_slope, out float coefs[10]) {
   coefs[8] = coefs[9] = 1.f + 0.5f * top_slope / KNOTS;
 }
 
-// Builds the curve once per tone map; the surround power that follows the tone
-// scale is undone on the peak and black. Past the LUT top, the curve ends at
-// the slope the uncapped curve has there, so upper midtones rise as in ACES.
+// Nits in these units, with the surround power that follows the tone scale
+// undone.
+float ComputeY(float nits, float diffuse_white_nits, float surround_gamma) {
+  return SDR_WHITE * pow(nits / diffuse_white_nits, 1.f / surround_gamma);
+}
+
+// Builds the curve once per tone map. Past the LUT top, the curve ends at the
+// slope the uncapped curve has there, so upper midtones rise as in ACES.
 Curve CreateCurve(float peak_nits, float diffuse_white_nits, float surround_gamma) {
   Curve curve;
-  curve.toe_black = SDR_WHITE * pow(BLACK_NITS / diffuse_white_nits, 1.f / surround_gamma);
+  curve.toe_black = ComputeY(BLACK_NITS, diffuse_white_nits, surround_gamma);
   curve.toe_power = TOE_SLOPE * TOE_Y / (TOE_Y - curve.toe_black);
 
-  float peak_y = SDR_WHITE * pow(peak_nits / diffuse_white_nits, 1.f / surround_gamma);
+  float peak_y = ComputeY(peak_nits, diffuse_white_nits, surround_gamma);
   float aces_stop = SDR_MAX_STOP + (ACES_MAX_STOP - SDR_MAX_STOP) * log10(peak_y / SDR_WHITE) / log10(ACES_MAX_Y / SDR_WHITE);
   float range = log10(lerp(SDR_BLACK, SDR_WHITE, peak_y / SDR_WHITE) / SDR_MID);  // top before the black subtraction
   float aces_span = log10(SegmentedSplineC5Fwd(0.18f * exp2(aces_stop)) / SDR_MID);

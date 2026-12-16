@@ -105,13 +105,14 @@ one file per variant.
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
+| `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs |
 | `post.hlsli` | Math the composite shares with the local exposure grid: the screen tint, the ellipse mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
 | `grading/combine/` | Look LUT blends, 6 variants of `lut_combine.hlsli` |
 | `grading/tonal/` | Tonal adjustment blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite, 4 variants of `composite.hlsli` |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`) and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Prism)'s settings (`prism.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass and the buffers it shares with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT and the HDR UI blit |
@@ -400,14 +401,15 @@ The mod runs with the game in HDR.
 
 | Setting | Use |
 |---|---|
-| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Customized), RenoDX (PsychoV), SDR |
+| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Prism), RenoDX (PsychoV), SDR |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
-| Exposure to Flare | RenoDX grading. Not built yet |
+| Exposure to Blowout | RenoDX (Prism)'s grading, named after Prism's controls; 50 (Exposure 1.00) keeps its default shape |
+| Deep Shadow | Prism's deep shadow, scaled as `0.1 * value^10`; darkens the deepest shadows |
 | Color Grading | Strength of the game's grading LUTs. Not built yet |
 
-SDR, Vanilla+, Customized and PsychoV all run the SDR tone map and keep
+SDR, Vanilla+, Prism and PsychoV all run the SDR tone map and keep
 the frame linear between passes, which the float targets hold more finely
 than encoded values:
 
@@ -449,7 +451,26 @@ black crush and with its top at Peak Brightness:
   the peak. If SDR's shape can't keep its mid-grey contrast in the stops
   available, it blends toward a straight ramp.
 
-Customized and PsychoV run Vanilla+ for now.
+**Prism** (`tonemap/prism.hlsli`) runs the Prism tone map (`prism.hlsl`) per
+channel in its High Integration primaries, which enclose AP1, in place of
+Vanilla+'s curve. Its defaults start from a fit to Vanilla+:
+
+- Mid grey at Vanilla+'s value, with 0.94 of its slope there (1.5565 in
+  log-log). Prism's anchored contrast eases that slope off above mid grey.
+- Prism's anchored C-infinity shoulder at strength 24, reaching the peak at
+  the tone-map LUT's input top (+8.14 stops).
+- Shadows 0.53, fitted to Vanilla+ in PQ over Game Brightness 100 to 300
+  and peaks 400 to 10000 nits, weighted to match most closely up to Game
+  Brightness.
+- Shadow softness 0.9 and highlight definition 0.9, along with the 0.94
+  contrast, tuned by eye. The sliders offset or scale these.
+- Highlight intensity rises with log2(peak / Game Brightness), as
+  Vanilla+'s upper midtones rise with peak.
+
+Prism's guard keeps the saturation its per-channel curve adds inside
+BT.2020. Prism skips the game's luminance mode.
+
+PsychoV runs Vanilla+ for now.
 
 ## Calibration menu
 
@@ -505,6 +526,9 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
+- Prism: its greys on WARP match a Python port of Prism within 1e-5. Over
+  a BT.709 grid from -8 to +8 stops, nothing leaves BT.2020 at the default
+  sliders, and no slider at 0 or 2 gives NaN.
 - The composites: bit-exact on WARP, each over 32 random sets of
   textures, LUTs and parameters that toggle every branch. On a GPU, one
   channel of one pixel in one set differed by 1e-4 for the NMB variants,
@@ -529,3 +553,5 @@ To check the mod:
    2.4 display, at a paused scene with UI on screen.
 5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
    highlights up to Peak Brightness.
+6. Pick Prism and check that it looks close to Vanilla+, and that each
+   grading slider changes the image.

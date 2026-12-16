@@ -1,9 +1,10 @@
 #ifndef SRC_GAMES_GTA6_SHARED_H_
 #define SRC_GAMES_GTA6_SHARED_H_
 
-// Tone mapper values: 0 Vanilla, 1 RenoDX (Vanilla+), 2 RenoDX (Customized),
+// Tone mapper values: 0 Vanilla, 1 RenoDX (Vanilla+), 2 RenoDX (Prism),
 // 3 RenoDX (PsychoV), 4 SDR.
-#define TONE_MAP_TYPE_SDR 4
+#define TONE_MAP_TYPE_PRISM 2
+#define TONE_MAP_TYPE_SDR   4
 
 // Must be 32-bit aligned; rows of four floats.
 struct ShaderInjectData {
@@ -13,17 +14,17 @@ struct ShaderInjectData {
   float tone_map_type;
 
   float tone_map_exposure;
-  float tone_map_highlights;
-  float tone_map_contrast_highlights;
-  float tone_map_shadows;
+  float tone_map_highlight_intensity;
+  float tone_map_highlight_definition;
+  float tone_map_shadow_brightness;
 
-  float tone_map_contrast_shadows;
+  float tone_map_shadow_softness;
   float tone_map_contrast;
   float tone_map_saturation;
   float tone_map_highlight_saturation;
 
-  float tone_map_dechroma;
-  float tone_map_flare;
+  float tone_map_blowout;
+  float tone_map_deep_shadow;
   float color_grade_strength;
 };
 
@@ -38,15 +39,15 @@ cbuffer shader_injection : register(b0, space50) {
 #define RENODX_TONE_MAP_TYPE       shader_injection.tone_map_type
 
 #define RENODX_TONE_MAP_EXPOSURE             shader_injection.tone_map_exposure
-#define RENODX_TONE_MAP_HIGHLIGHTS           shader_injection.tone_map_highlights
-#define RENODX_TONE_MAP_CONTRAST_HIGHLIGHTS  shader_injection.tone_map_contrast_highlights
-#define RENODX_TONE_MAP_SHADOWS              shader_injection.tone_map_shadows
-#define RENODX_TONE_MAP_CONTRAST_SHADOWS     shader_injection.tone_map_contrast_shadows
+#define RENODX_TONE_MAP_HIGHLIGHT_INTENSITY  shader_injection.tone_map_highlight_intensity
+#define RENODX_TONE_MAP_HIGHLIGHT_DEFINITION shader_injection.tone_map_highlight_definition
+#define RENODX_TONE_MAP_SHADOW_BRIGHTNESS    shader_injection.tone_map_shadow_brightness
+#define RENODX_TONE_MAP_SHADOW_SOFTNESS      shader_injection.tone_map_shadow_softness
 #define RENODX_TONE_MAP_CONTRAST             shader_injection.tone_map_contrast
 #define RENODX_TONE_MAP_SATURATION           shader_injection.tone_map_saturation
 #define RENODX_TONE_MAP_HIGHLIGHT_SATURATION shader_injection.tone_map_highlight_saturation
-#define RENODX_TONE_MAP_DECHROMA             shader_injection.tone_map_dechroma
-#define RENODX_TONE_MAP_FLARE                shader_injection.tone_map_flare
+#define RENODX_TONE_MAP_BLOWOUT              shader_injection.tone_map_blowout
+#define RENODX_TONE_MAP_DEEP_SHADOW          shader_injection.tone_map_deep_shadow
 #define RENODX_COLOR_GRADE_STRENGTH          shader_injection.color_grade_strength
 
 // The UI blit undoes the output pass's brightness mapping so the UI lands at

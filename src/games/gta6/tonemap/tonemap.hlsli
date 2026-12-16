@@ -4,6 +4,7 @@
 #include "../color.hlsli"
 #include "../display.hlsli"
 #include "./aces.hlsli"
+#include "./prism.hlsli"
 #include "./vanilla_plus.hlsli"
 
 // The game's ACES pipeline: the ACES 1.0 RRT with adjustable glow and red
@@ -50,6 +51,7 @@ static const uint ODT_C9 = 0;            // ACES 1.0 c9 from the parameters
 static const uint ODT_SSTS = 1;          // ACES 1.1 SSTS from the parameters
 static const uint ODT_C9_48_NITS = 2;    // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;  // RenoDX: SDR's c9 to Peak Brightness, without the black crush
+static const uint ODT_PRISM = 4;         // RenoDX: Prism, shaped after Vanilla+
 
 // The tone map's values that depend on the display rather than the grade.
 struct ToneMapConfig {
@@ -59,7 +61,8 @@ struct ToneMapConfig {
   float reference_nits;     // the chroma boost's mid grey
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
-  vanilla_plus::Curve vanilla_plus_curve;  // ODT_VANILLA_PLUS only
+  vanilla_plus::Curve vanilla_plus_curve;       // ODT_VANILLA_PLUS only
+  renodx::tonemap::prism::Config prism_config;  // ODT_PRISM only
 };
 
 float ApplyOdtToneScale(float x, ToneMapConfig config, SlotBuffer params) {
@@ -152,16 +155,23 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   rgb = mul(renodx::color::AP0_TO_AP1_MAT, mul(renodx::color::AP1_TO_AP0_MAT, rgb));
 
   // --- ODT tone scale, per channel or blended toward a luminance tone scale ---
-  float3 tonemapped = float3(
-      ApplyOdtToneScale(rgb.r, config, params),
-      ApplyOdtToneScale(rgb.g, config, params),
-      ApplyOdtToneScale(rgb.b, config, params));
+  // Prism limits the saturation its per-channel curve adds itself.
+  float3 tonemapped;
+  if (config.odt == ODT_PRISM) {
+    float3 formation = mul(prism::AP1_TO_PRISM_MAT, rgb);
+    tonemapped = mul(prism::PRISM_TO_AP1_MAT, renodx::tonemap::prism::ApplyWithShoulder(formation, config.prism_config));
+  } else {
+    tonemapped = float3(
+        ApplyOdtToneScale(rgb.r, config, params),
+        ApplyOdtToneScale(rgb.g, config, params),
+        ApplyOdtToneScale(rgb.b, config, params));
 
-  if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
-    float y = renodx::color::y::from::AP1(rgb);
-    float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
-    tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
-    tonemapped = max(config.black, tonemapped);
+    if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
+      float y = renodx::color::y::from::AP1(rgb);
+      float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
+      tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
+      tonemapped = max(config.black, tonemapped);
+    }
   }
 
   // --- Chroma boost in ICtCp (BT.2020, PQ), masked by luminance and chroma ---
@@ -217,18 +227,22 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // output pass: linear AP1 nits, times the output scale.
 // The other tone mappers run the SDR tone map and write AP1 nits with white at
 // Game Brightness: SDR's image, clipped to BT.709 as its display encode does,
-// or Vanilla+'s tone scale (Customized and PsychoV run Vanilla+ for now).
+// or Vanilla+'s or Prism's tone scale (PsychoV runs Vanilla+ for now).
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
   if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
     bool sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
+    bool use_prism = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM;
     ToneMapConfig config;
-    config.odt = sdr ? ODT_C9_48_NITS : ODT_VANILLA_PLUS;
+    config.odt = sdr ? ODT_C9_48_NITS : (use_prism ? ODT_PRISM : ODT_VANILLA_PLUS);
     config.black = sdr ? 0.02f : 0.f;  // Vanilla+'s curve holds its own black
     config.white = 48.f;
     config.reference_nits = 4.8f;
     config.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
     config.use_dim_surround = true;
-    if (!sdr) {
+    if (use_prism) {
+      config.prism_config = prism::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
+      aces *= RENODX_TONE_MAP_EXPOSURE;
+    } else if (!sdr) {
       config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
     }
     float3 linear_cv = ToneMapToLinearCv(aces, config, params);
