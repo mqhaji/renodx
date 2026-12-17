@@ -34,6 +34,7 @@ struct ShaderInjectData {
   float film_grain_random;
   float film_grain_strength;
   float motion_blur_strength;
+  float frame_generation;  // 1 while frame generation shows generated frames.
 
   // Temporal Anti-Aliasing.
   float reconstruction_mode;  // 0 = Off, 1 = Analytical TAA, 2 = FSR, 3 = NVIDIA DLSS.
@@ -117,6 +118,7 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_FILM_GRAIN_RANDOM    shader_injection.film_grain_random
 #define CUSTOM_FILM_GRAIN_STRENGTH  shader_injection.film_grain_strength
 #define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.motion_blur_strength
+#define CUSTOM_FRAME_GENERATION     shader_injection.frame_generation
 #define CUSTOM_RECONSTRUCTION_MODE  shader_injection.reconstruction_mode
 #define CUSTOM_SKY_DEBUG_VIEW       shader_injection.sky_debug_view
 

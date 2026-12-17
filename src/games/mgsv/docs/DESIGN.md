@@ -353,7 +353,7 @@ Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 | Debug View | `FrameGenerationDebugView` (built) | Off and the provider's debug marks and views | Off |
 | DLSS Mode | `FrameGenerationDlssMode` (built for DLSS) | Fixed, Auto, Dynamic; Dynamic falls back to Auto where unsupported | Fixed |
 | Generated Frames | `FrameGenerationFrames` (built for DLSS) | 2x to 6x where the provider and GPU allow | 2x |
-| NVIDIA Reflex | `FrameGenerationReflex` (built) | Off, On, On + Boost: through NVAPI without frame generation and through Streamline with DLSS, which keeps it On while it generates; not with FSR | Off |
+| NVIDIA Reflex Low Latency | `FrameGenerationReflex` (built) | Off, On, On + Boost: through NVAPI without frame generation and through Streamline with DLSS, which keeps it On while it generates; not with FSR | On |
 
 DLSS Ray Reconstruction is selectable under the Ray Traced method and forced under Path Traced.
 

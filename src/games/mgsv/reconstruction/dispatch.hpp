@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -158,6 +159,22 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
                                        && previous.viewport_identity == camera.viewport_identity
                                        && previous.camera_identity == camera.camera_identity
                                        && previous.width == camera.width && previous.height == camera.height;
+    if (camera.camera_reprojection_valid) {
+      // A cut starts fresh history for every method and for frame generation:
+      // the frame before did not show the middle of this one, or the camera
+      // moved 5 m, farther than play moves it in one frame.
+      const auto pose = camera_state::GetPose(camera);
+      const auto before = camera_state::GetPose(previous);
+      float turn = 0.f;
+      float moved = 0.f;
+      for (uint32_t component = 0u; component < 3u; ++component) {
+        turn += pose.forward[component] * before.forward[component];
+        moved += (pose.position[component] - before.position[component]) * (pose.position[component] - before.position[component]);
+      }
+      // The cosine of half the vertical field of view, from its tangent.
+      const float tangent = camera.device_to_view_depth[3];
+      camera.camera_reprojection_valid = turn >= 1.f / std::sqrt(1.f + (tangent * tangent)) && moved <= 25.f;
+    }
     camera.previous_jitter_uv_x = (camera.camera_reprojection_valid ? previous.jitter_uv_x : 0.f);
     camera.previous_jitter_uv_y = (camera.camera_reprojection_valid ? previous.jitter_uv_y : 0.f);
     camera.current_to_previous_clip = (camera.camera_reprojection_valid

@@ -559,6 +559,7 @@ void OnPresent(
     const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
     shader_injection.shadow_noise_frame = static_cast<float>(shadow_noise_frame & 31u);
     shader_injection.sun_beam_share = sun_beam_share;
+    shader_injection.frame_generation = (mgsv::presentation::showing.load(std::memory_order_relaxed) ? 1.f : 0.f);
   }
   (void)source_rect;
   (void)dest_rect;

@@ -58,8 +58,10 @@ void main(
   r0.xy = g_psSystem.m_renderBuffer.zw * r0.xy;
   r1.zw = g_psObject.m_localParam[1].zw;
   // The strength setting scales only this pass's blur radius; the motion vectors
-  // that temporal passes read are unchanged.
-  r0.w = g_psObject.m_localParam[0].w * CUSTOM_MOTION_BLUR_STRENGTH;
+  // that temporal passes read are unchanged. Frame generation shows each frame
+  // for a fraction of the time, so the blur is halved while it does, as
+  // NVIDIA's DLSS Frame Generation guide asks.
+  r0.w = g_psObject.m_localParam[0].w * CUSTOM_MOTION_BLUR_STRENGTH * (CUSTOM_FRAME_GENERATION >= 0.5 ? 0.5 : 1.0);
   r2.x = g_psObject.m_localParam[0].z;
   r2.yz = float2(64,64) * r0.ww;
   r2.yz = g_psObject.m_localParam[0].xy * r2.yz;

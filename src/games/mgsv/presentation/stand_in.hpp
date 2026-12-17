@@ -36,6 +36,7 @@
 
 #include "../../../utils/detour.hpp"
 #include "../../../utils/gpu_fence.hpp"
+#include "../engine/game_frame.hpp"
 #include "../output/ui_compose.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/d3d12_compute.hpp"
@@ -44,6 +45,7 @@
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
+#include "pacing.hpp"
 #include "reflex.hpp"
 #include "scene.hpp"
 
@@ -217,6 +219,9 @@ class StandIn final : public IDXGISwapChain4 {
         const std::unique_lock scene_lock(scene_state.mutex);
         scene = std::exchange(scene_state.scene, std::nullopt);
       }
+      // Before the flush below, which submits it with the frame's last D3D11
+      // work; through D3D11, the Present submits it.
+      pacing::Signal(context11.Get(), engine::game_frame::Submitted());
       if (output_d3d12) {
         try {
           // The frame's D3D11 work ends here. Nothing else submits it: the

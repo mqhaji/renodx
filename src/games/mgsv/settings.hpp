@@ -253,6 +253,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 100.f,
               .label = "Motion Blur",
               .section = "Effects",
+              .tooltip = "Halved while frame generation shows generated frames.",
               .min = 0.f,
               .max = 100.f,
               .parse = [](float value) { return value * 0.01f; },

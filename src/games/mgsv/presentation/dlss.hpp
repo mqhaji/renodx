@@ -103,10 +103,12 @@ struct Generator {
   // The smallest width or height NVIDIA generates frames for; 0 until
   // Streamline has said.
   uint32_t min_size = 0u;
-  // How often generation turned on or off, and the statuses other than OK
-  // already logged.
+  // How often generation turned on or off.
   uint32_t changes = 0u;
-  uint32_t reported_statuses = 0u;
+  // Streamline found the swap chain too small; until it is resized.
+  bool too_small = false;
+  // Presents in a row with another status than OK.
+  uint32_t failing_presents = 0u;
   // The game's presents with generation on, and the frames Streamline showed
   // for them, counted until the log has the result.
   uint32_t counted_presents = 0u;
@@ -218,6 +220,7 @@ struct Generator {
   // The frames are still shown; generation ends.
   void Fail(const std::exception& error) {
     unavailable_reason.store(STOPPED, std::memory_order_release);
+    showing.store(false, std::memory_order_relaxed);
     reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: DLSS frame generation failed and is off until the game restarts: ") + error.what()).c_str());
     static_cast<void>(set_options(sl::ViewportHandle(0u), sl::DLSSGOptions()));
     options_set = false;
@@ -243,7 +246,7 @@ struct Generator {
       // A frame without a scene (a replayed list, a loading screen), one that
       // started before Reflex ran, or a window below NVIDIA's minimum size
       // pauses generation and keeps its memory; the setting turned off frees it.
-      const bool on = wanted && reflex::RanFor(frame) && scene.has_value() && hud_less != nullptr && ui != nullptr && std::min(output.Width, output.Height) >= min_size;
+      const bool on = wanted && reflex::RanFor(frame) && scene.has_value() && hud_less != nullptr && ui != nullptr && std::min(output.Width, output.Height) >= min_size && !too_small;
       Options next = options;
       next.on = on;
       // Streamline refuses Dynamic where the GPU or driver lacks it; NVIDIA's
@@ -264,7 +267,7 @@ struct Generator {
       streamline::Check(streamline::host.set_tag_for_frame(streamline::Frame(frame), sl::ViewportHandle(0u), &back_buffer, 1u, nullptr), "Tag the back buffer's extent for Streamline");
       if (on) {
         const auto& camera = scene->camera;
-        const auto step = history.Advance(camera, reconstruction::fsr::GetLens(camera).vertical_fov);
+        const auto step = history.Advance(camera);
         streamline::Check(streamline::host.set_constants(streamline::MakeConstants(camera, scene->width, scene->height, step.restart != nullptr), streamline::Frame(frame), sl::ViewportHandle(0u)), "Give Streamline the camera");
 
         // Streamline reads the tagged textures inside the swap chain's Present
@@ -319,11 +322,24 @@ struct Generator {
       frames_limit = state.numFramesToGenerateMax;
       dynamic_supported = (state.bIsDynamicMFGSupported == sl::Boolean::eTrue);
       min_size = state.minWidthOrHeight;
-      // Each status is logged once. Streamline generates nothing while it
-      // lasts and goes on when it clears.
-      if (const auto status = static_cast<uint32_t>(state.status); options.on && (status & ~reported_statuses) != 0u) {
-        reported_statuses |= status;
-        reshade::log::message(reshade::log::level::warning, ("MgsvPresent: DLSS Frame Generation reports status " + std::to_string(status) + " at frame " + std::to_string(history.frame) + ".").c_str());
+      // Auto and Dynamic can show the game's frame alone.
+      showing.store(options.on && state.numFramesActuallyPresented > 1u, std::memory_order_relaxed);
+      // NVIDIA's guide asks to turn generation off at any status but OK. A
+      // swap chain too small pauses it until a resize. Another status can
+      // last a frame or two after Reflex or generation changes; one that
+      // lasts a second stops generation for the session.
+      if (options.on && (state.status & sl::DLSSGStatus::eFailResolutionTooLow)) {
+        too_small = true;
+        reshade::log::message(reshade::log::level::warning, "MgsvPresent: DLSS Frame Generation found the window too small; generation pauses until it is resized.");
+      } else if (options.on && state.status != sl::DLSSGStatus::eOk) {
+        const std::string status = "Streamline reports status " + std::to_string(static_cast<uint32_t>(state.status))
+                                   + " (2: Reflex not detected, 4: HDR format not supported, 8: invalid constants, 16: GetCurrentBackBufferIndex not called)";
+        if (++failing_presents == 1u) {
+          reshade::log::message(reshade::log::level::warning, ("MgsvPresent: " + status).c_str());
+        }
+        if (failing_presents >= 60u) throw std::runtime_error(status);
+      } else {
+        failing_presents = 0u;
       }
       // A Present that succeeds does not show that frames are generated; the
       // count of shown frames does.
@@ -342,6 +358,9 @@ struct Generator {
   // resized or released. The next frame with a scene turns it on again.
   void Stop() {
     presenting = false;
+    too_small = false;
+    failing_presents = 0u;
+    showing.store(false, std::memory_order_relaxed);
     history.prepared = false;
     if (!started || !options_set) return;
     try {

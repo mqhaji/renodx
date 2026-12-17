@@ -7,10 +7,8 @@
 #define RENODX_GAMES_MGSV_PRESENTATION_GENERATION_HPP_
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 
 #include "../reconstruction/camera_state.hpp"
@@ -34,6 +32,9 @@ inline std::atomic<const char*> unavailable_reason = nullptr;
 inline constexpr const char* NOT_STARTED = "Frame generation could not start. Check ReShade.log for the reason.";
 inline constexpr const char* STOPPED = "Frame generation stopped after an error. Check ReShade.log for the reason, then restart the game.";
 
+// Whether the last Present showed generated frames, for the motion blur.
+inline std::atomic<bool> showing = false;
+
 // A scene's camera in world space, and whether the generator's history
 // continues into the scene.
 struct Step {
@@ -49,46 +50,30 @@ struct Step {
 struct History {
   // Counts the game's presents.
   uint64_t frame = 0u;
-  // The last scene given to the generator, when, and where its camera was;
-  // none since the generator was created while `prepared` is false.
+  // The last scene given to the generator and when; none since the generator
+  // was created while `prepared` is false.
   uint64_t scene_frame = 0u;
   std::chrono::steady_clock::time_point scene_time;
-  std::array<float, 3> scene_forward = {};
-  std::array<float, 3> scene_position = {};
   bool prepared = false;
 
   // Once for each present that shows a scene, after counting it in `frame`.
-  Step Advance(const reconstruction::camera_state::CameraFrame& camera, float vertical_fov) {
+  Step Advance(const reconstruction::camera_state::CameraFrame& camera) {
     Step step = {.pose = reconstruction::camera_state::GetPose(camera)};
-    const auto& pose = step.pose;
-    float turn = 0.f;
-    float moved = 0.f;
-    for (uint32_t component = 0u; component < 3u; ++component) {
-      turn += pose.forward[component] * scene_forward[component];
-      moved += (pose.position[component] - scene_position[component]) * (pose.position[component] - scene_position[component]);
-    }
     const auto now = std::chrono::steady_clock::now();
     if (!prepared) {
       step.restart = "the generator is new.";
     } else if (scene_frame + 1u != frame) {
       step.restart = "no frame was generated from the one before.";
     } else if (!camera.camera_reprojection_valid) {
-      // The motion vectors do not lead back to the scene of the frame before.
+      // The motion vectors do not lead back to the scene of the frame before,
+      // or the camera cut (reconstruction/dispatch.hpp).
       step.restart = "the scene does not continue the one before.";
     } else {
       step.frame_ms = std::clamp(std::chrono::duration<float, std::milli>(now - scene_time).count(), 1.f, 1000.f);
-      // A cut: the frame before did not show the middle of this one, or the
-      // camera moved 5 m, farther than play moves it in one frame. Then the
-      // two frames must not be blended.
-      if (turn < std::cos(0.5f * vertical_fov) || moved > 25.f) {
-        step.restart = "the camera cut.";
-      }
     }
     prepared = true;
     scene_frame = frame;
     scene_time = now;
-    scene_forward = pose.forward;
-    scene_position = pose.position;
     return step;
   }
 };

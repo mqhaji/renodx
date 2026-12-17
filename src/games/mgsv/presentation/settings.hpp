@@ -39,7 +39,7 @@ struct Settings {
   float frames = 0.f;
   float dlss_mode = 0.f;
   float debug_view = 0.f;
-  float reflex = 0.f;
+  float reflex = 1.f;
   renodx::utils::settings::Setting* mode_setting = nullptr;
 };
 
@@ -159,15 +159,15 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .key = "FrameGenerationReflex",
       .binding = &settings_state->reflex,
       .value_type = SettingValueType::INTEGER,
-      .default_value = 0.f,
-      .label = "NVIDIA Reflex",
+      .default_value = 1.f,
+      .label = "NVIDIA Reflex Low Latency",
       .section = "Frame Generation",
-      .tooltip = "Starts each frame only as early as the GPU needs it, which shortens the time from input to display. On + Boost also keeps the GPU's clocks high. While NVIDIA DLSS generates frames, Reflex is On.",
+      .tooltip = "Holds each frame's start until the GPU needs it, which keeps the time from input to display short. On + Boost also keeps the GPU's clocks high, at slightly higher power draw. While NVIDIA DLSS generates frames, Reflex is On.",
       .labels = {"Off", "On", "On + Boost"},
       .is_visible = [] { return false; },
   };
-  auto* reflex_dropdown = Dropdown(reflex_mode, [] { return true; });
-  reflex_dropdown->is_enabled = [] { return !reflex::KeptOn(); };
+  auto* reflex_dropdown = Dropdown(reflex_mode, [] { return reflex::UnavailableReason() != reflex::NO_NVIDIA; });
+  reflex_dropdown->is_enabled = [] { return !reflex::KeptOn() && reflex::UnavailableReason() == nullptr; };
   const std::array<Setting*, 12> added = {
       settings_state->mode_setting,
       Dropdown(settings_state->mode_setting, [] { return true; }),
@@ -194,7 +194,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       new Setting{
           .value_type = SettingValueType::CUSTOM,
           .can_reset = false,
-          .label = "NVIDIA Reflex Status",
+          .label = "NVIDIA Reflex Low Latency Status",
           .section = "Frame Generation",
           .on_draw = [] {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.2f, 0.2f, 1.f));
@@ -204,7 +204,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
           // Not when the Frame Generation note already says it.
           .is_visible = [settings_state] {
             const char* reason = reflex::UnavailableReason();
-            return reason != nullptr && (settings_state->mode == 0.f || reason != UnavailableReason(static_cast<uint32_t>(settings_state->mode))); },
+            return reason != nullptr && reason != reflex::NO_NVIDIA && (settings_state->mode == 0.f || reason != UnavailableReason(static_cast<uint32_t>(settings_state->mode))); },
       },
   };
   // Outside the presets, and drawn above the preset selector.
