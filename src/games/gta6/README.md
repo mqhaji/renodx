@@ -402,7 +402,7 @@ The mod runs with the game in HDR.
 
 | Setting | Use |
 |---|---|
-| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Prism), RenoDX (PsychoV), SDR |
+| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Prism), RenoDX (PsychoV), SDR; defaults to RenoDX (Prism) |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
