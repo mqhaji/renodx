@@ -25,7 +25,60 @@ float peak_nits_default = FALLBACK_PEAK_NITS;
 bool peak_nits_default_initialized = false;
 renodx::utils::settings::Setting* tone_map_peak_nits_setting = nullptr;
 
-renodx::mods::shader::CustomShaders custom_shaders = {__ALL_CUSTOM_SHADERS};
+// The shader files are named after the game's shaders; the PC build's hashes
+// pick them here.
+#define GameShader(crc32, name) {crc32, renodx::mods::shader::CreateCustomShader(crc32, __##name)}
+renodx::mods::shader::CustomShaders custom_shaders = {
+    // composite/
+    GameShader(0x29A5A2EE, PS_CompositeNMBNoise),
+    GameShader(0xA3630520, PS_CompositeNMB),
+    GameShader(0x5F2BE434, PS_CompositeNoise),
+    GameShader(0xB8B71365, PS_Composite),
+
+    // exposure/
+    GameShader(0xDFCB7CEA, CS_ComputeLuminanceBilateralGrid),
+
+    // grading/
+    GameShader(0x0D09EFF1, CS_LUT3DBakeColorGradingAdjustments),
+    GameShader(0x91FC850B, CS_LUT3DIdentity),
+    GameShader(0xFEBF493C, CS_LUTSingleColor),
+
+    // grading/combine/
+    GameShader(0x177BFA61, CS_LUT3DBlend16WithBaseLayer),
+    GameShader(0x1570FEF2, CS_LUT3DBlend16),
+    GameShader(0x5652C604, CS_LUT3DBlend4WithBaseLayer),
+    GameShader(0xA68DE64C, CS_LUT3DBlend4),
+    GameShader(0xAEA58621, CS_LUT3DBlend8WithBaseLayer),
+    GameShader(0x5CB2B301, CS_LUT3DBlend8),
+
+    // grading/tonal/
+    GameShader(0xD0289D38, CS_LUT3DBlend16WithTonalAdjustments),
+    GameShader(0x5F818C1F, CS_LUT3DBlend4WithTonalAdjustments),
+    GameShader(0x903150B9, CS_LUT3DBlend8WithTonalAdjustments),
+
+    // output/
+    GameShader(0xB6E64585, PS_BlitHDRACES),
+
+    // tonemap/
+    GameShader(0xB2ED20D8, PS_BlitHDRPaperwhiteCalibration),
+
+    // tonemap/lut/
+    GameShader(0x573D9AA9, CS_BakeACESWithGamutCompressLUT_LinearShaper),
+    GameShader(0x4CC8DA08, CS_BakeACESWithGamutCompressLUT_LogShaper),
+    GameShader(0x7A1AC402, CS_BakeACESWithGamutCompressLUT_PQShaper),
+    GameShader(0xF060605F, CS_BakeACESWithGamutCompressLUT_QuasiLogShaper),
+    GameShader(0xE73565EE, CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper),
+    GameShader(0x534728ED, CS_BakeCESLUT_LinearShaper),
+    GameShader(0xF2D1B4D1, CS_BakeCESLUT_LogShaper),
+    GameShader(0xB0401DBF, CS_BakeCESLUT_PQShaper),
+    GameShader(0x2CDD4266, CS_BakeCESLUT_QuasiLogShaper),
+    GameShader(0xC50CDE8C, CS_BakeCESTonemapOnlyLUT_QuasiLogShaper),
+
+    // ui/
+    GameShader(0xC76F92F5, CS_BakeHDRUIColorLUT_Custom),
+    GameShader(0x6CE09AF2, PS_BlitUISDRToBackbuffer),
+};
+#undef GameShader
 
 // Vanilla and SDR keep the game's image, so the RenoDX sliders don't apply.
 const auto is_renodx_tone_map = []() {

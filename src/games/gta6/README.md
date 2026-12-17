@@ -87,12 +87,12 @@ from photo mode and the menus. A rendered copy of the chart is
 
 ## Files
 
-Shader files are named `Name_0xHASH`: the game's name for the shader,
-then the PC build's hash. The names come from the game's shader archive,
-which holds Xbox Series machine code; the PC build runs translations of
-it, so its hashes differ. [NAMES.md](NAMES.md) has how each runtime shader
-was matched to its archived program. 0x6AAA06F4 (copy) and the UI sprite
-shaders have too little code to match and have no names.
+Shader files are named after the game's shaders, and `addon.cpp` maps each
+shader's PC build hash to its file. The names come from the game's shader
+archive, which holds Xbox Series machine code; the PC build runs
+translations of it, so its hashes differ. [NAMES.md](NAMES.md) has how
+each runtime shader was matched to its archived program. 0x6AAA06F4 (copy)
+and the UI sprite shaders have too little code to match and have no names.
 
 Variants of one shader share a header and set its options with defines,
 one file per variant.
@@ -106,7 +106,7 @@ one file per variant.
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
 | `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs |
-| `customtest35.hlsli` | PsychoV, the tone map RenoDX (PsychoV) runs |
+| `customtest35.hlsli` | A customized PsychoV test35, the tone map RenoDX (PsychoV) runs |
 | `post.hlsli` | Math the composite shares with the local exposure grid: the screen tint, the ellipse mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
 | `grading/combine/` | Look LUT blends, 6 variants of `lut_combine.hlsli` |
@@ -483,9 +483,9 @@ BT.2020. When the shoulder stretches, the guard measures against the color
 scaled by the shoulder's gain on Y, since the stretch adds saturation per
 channel. Prism skips the game's luminance mode.
 
-**PsychoV** (`tonemap/psychov.hlsli`) runs PsychoV (`customtest35.hlsli`)
-on the scene in BT.709, in place of the RRT and the tone scale, with
-Prism's settings:
+**PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test35
+(`customtest35.hlsli`) on the scene in BT.709, in place of the RRT and the
+tone scale, with Prism's settings:
 
 - The same grading values, saturation and sliders as Prism, and Prism's
   C-infinity shoulder, reaching the peak at the tone-map LUT's input top
