@@ -28,6 +28,7 @@
 
 #include <include/reshade.hpp>
 
+#include "../../engine/game_frame.hpp"
 #include "../camera_state.hpp"
 #include "../d3d12.hpp"
 #include "../frame_inputs.hpp"
@@ -421,14 +422,14 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
       resources.feature_model = model;
       resources.feature_quality = quality;
     }
-    // Frame generation starts a frame at each Present; without it, each
-    // evaluation starts one.
-    const sl::FrameToken* token = streamline::CurrentFrame();
-    if (token == nullptr || static_cast<uint32_t>(*token) == resources.evaluated_frame) {
-      token = &streamline::NextFrame();
+    // The engine's frame whose lists run now; without the frame stage hooks,
+    // each evaluation is a frame.
+    uint32_t frame = engine::game_frame::Submitted();
+    if (frame == 0u) {
+      frame = resources.evaluated_frame + 1u;
     }
-    resources.evaluated_frame = *token;
-    streamline::Check(streamline::host.set_constants(streamline::MakeConstants(inputs.camera, inputs.render_width, inputs.render_height, !resources.history_initialized), *token, sl::ViewportHandle(VIEWPORT)), "Give DLSS the camera");
+    resources.evaluated_frame = frame;
+    streamline::Check(streamline::host.set_constants(streamline::MakeConstants(inputs.camera, inputs.render_width, inputs.render_height, !resources.history_initialized), streamline::Frame(frame), sl::ViewportHandle(VIEWPORT)), "Give DLSS the camera");
 
     dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // Tags given to the evaluation hold only for it. The states are the ones
@@ -449,7 +450,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     std::array<const sl::BaseStructure*, 5> evaluate_inputs = {&viewport, tags.data(), &tags[1], &tags[2], &tags[3]};
     // Streamline warns after a successful evaluation while VRAM is over budget.
     const auto evaluate = [&] {
-      const sl::Result result = streamline::host.evaluate_feature(sl::kFeatureDLSS, *token, evaluate_inputs.data(), static_cast<uint32_t>(evaluate_inputs.size()), evaluation.commands);
+      const sl::Result result = streamline::host.evaluate_feature(sl::kFeatureDLSS, streamline::Frame(frame), evaluate_inputs.data(), static_cast<uint32_t>(evaluate_inputs.size()), evaluation.commands);
       return result == sl::Result::eWarnOutOfVRAM ? sl::Result::eOk : result;
     };
     sl::Result result = evaluate();

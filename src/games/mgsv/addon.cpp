@@ -48,6 +48,7 @@
 #include "atmosphere/fog/volume.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
+#include "engine/game_frame.hpp"
 #include "engine/image.hpp"
 #include "engine/local_lights.hpp"
 #include "engine/motion_vectors.hpp"
@@ -74,6 +75,7 @@
 #include "postprocess/bloom/bloom.hpp"
 #include "postprocess/depth_of_field/depth_of_field.hpp"
 #include "presentation/generation.hpp"
+#include "presentation/reflex.hpp"
 #include "presentation/settings.hpp"
 #include "presentation/stand_in.hpp"
 #include "reconstruction/d3d12.hpp"
@@ -379,6 +381,8 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
     mgsv::engine::post_filter::Install(mgsv::reconstruction::OnPostFilterStart);
     mgsv::engine::motion_vectors::Install(mgsv::reconstruction::OnCameraVelocityRecorded);
     mgsv::engine::draw_2d::Install();
+    mgsv::presentation::reflex::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+    mgsv::engine::game_frame::Install(mgsv::presentation::reflex::OnStage);
     mgsv::reconstruction::logging::Info("native view ownership ready for selected presentation");
   } else {
     mgsv::reconstruction::logging::Warn("native view ownership unavailable: ", mgsv::engine::views::installation_status);
@@ -583,6 +587,8 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::post_filter::Detach();
   mgsv::engine::motion_vectors::Detach();
   mgsv::engine::draw_2d::Detach();
+  mgsv::engine::game_frame::Detach();
+  mgsv::presentation::reflex::Stop();
   const mgsv::rendering::submission::ExecutionGuard execution_guard;
   mgsv::engine::views::Shutdown();
   mgsv::lighting::reflections::Destroy();
@@ -724,6 +730,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::engine::post_filter::Detach();
       mgsv::engine::motion_vectors::Detach();
       mgsv::engine::draw_2d::Detach();
+      mgsv::engine::game_frame::Detach();
       mgsv::engine::views::Shutdown();
       reshade::unregister_overlay(nullptr, ADDON_SETTINGS);
       reshade::unregister_event<reshade::addon_event::copy_resource>(mgsv::reconstruction::output_size::OnCopyResource);
@@ -898,6 +905,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
   renodx::mods::swapchain::v2::Use(fdw_reason, &shader_injection);
   mgsv::presentation::Use(fdw_reason);
+  mgsv::presentation::reflex::Use(fdw_reason);
 
   if (fdw_reason == DLL_PROCESS_DETACH) {
     mgsv::depth_of_field::Use(fdw_reason);

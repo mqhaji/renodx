@@ -104,9 +104,6 @@ struct Host {
   uint32_t users = 0u;
   bool frame_generation = false;
   bool generating = false;
-  // The frame being rendered, from NextFrame.
-  uint32_t frame = 0u;
-  sl::FrameToken* token = nullptr;
 };
 inline Host host;
 
@@ -188,7 +185,6 @@ inline void Acquire(ID3D12Device* device, bool frame_generation) {
   host.frame_generation = frame_generation;
   host.generating = frame_generation;
   host.users = 1u;
-  host.token = nullptr;
 }
 
 // After the last use of what the feature recorded, and before the device is
@@ -198,7 +194,6 @@ inline void Release(bool frame_generation) {
   if (host.users == 0u) return;
   host.generating = host.generating && !frame_generation;
   if (--host.users != 0u) return;
-  host.token = nullptr;
   host.present_hook = nullptr;
   host.after_present_hook = nullptr;
   if (const sl::Result result = host.shutdown(); result != sl::Result::eOk) {
@@ -235,23 +230,14 @@ void FindFeatureFunction(Function** function, sl::Feature feature, const char* n
   if (*function == nullptr) throw std::runtime_error(std::string("Streamline has no ") + name);
 }
 
-// Starts the next frame and returns its token. Frame generation starts one
-// after each Present; the upscaler starts one when the current frame is the
-// one it last evaluated. Each frame has one token, which both features use.
-inline const sl::FrameToken& NextFrame() {
-  const std::unique_lock lock(host.mutex);
-  ++host.frame;
+// The token of the engine's frame `frame` (engine/game_frame.hpp), which both
+// features and Reflex use for it. Streamline keeps only a few tokens, so each
+// is used at once.
+inline const sl::FrameToken& Frame(uint32_t frame) {
   sl::FrameToken* token = nullptr;
-  Check(host.get_new_frame_token(token, &host.frame), "Get a frame token from Streamline");
+  Check(host.get_new_frame_token(token, &frame), "Get a frame token from Streamline");
   if (token == nullptr) throw std::runtime_error("Streamline gave no frame token");
-  host.token = token;
   return *token;
-}
-
-// The token of the frame being rendered, or nullptr before the first.
-inline const sl::FrameToken* CurrentFrame() {
-  const std::shared_lock lock(host.mutex);
-  return host.token;
 }
 
 // The camera of a scene of `width` x `height` render pixels: its place, the

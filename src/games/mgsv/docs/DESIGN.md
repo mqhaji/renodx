@@ -229,7 +229,7 @@ All three providers generate and pace frames on a D3D12 swap chain that their SD
 
 The route is a stand-in swap chain behind ReShade: the game is handed a stand-in whose back buffer is the shared texture, while ReShade and RenoDX keep working on the swap chain the game sees, and the provider's D3D12 swap chain presents. ReShade keeps the factory order this needs (read in its source). The stand-in answers the frame-latency calls itself (Streamline forbids forwarding them) and chooses the sync interval per provider. The first experiment confirms the route against the overlay, HDR10 output and pacing. Fallbacks in order: FSR and DLSS also document running the generator alone and leaving presentation to the application, so the generator can be dispatched into a D3D12 swap chain the mod owns; then an output window over the game's.
 
-Order of providers: FSR first, because it needs no latency SDK and a complete open example exists; then DLSS Frame Generation through Streamline on the D3D12 device, which requires Reflex markers and its sleep call in the engine's main loop. XeSS Frame Generation is lowest priority: Intel's latency library is mandatory and cannot run beside Reflex, its headers are not under Intel's open license, and FSR already serves Intel GPUs. Frame generation is supported in the game's borderless mode; the windowed modes only need to work. As built, both FSR and DLSS run, and Reflex's markers and sleep sit at the stand-in's Present instead of the engine's main loop.
+Order of providers: FSR first, because it needs no latency SDK and a complete open example exists; then DLSS Frame Generation through Streamline on the D3D12 device, which requires Reflex markers and its sleep call in the engine's main loop. XeSS Frame Generation is lowest priority: Intel's latency library is mandatory and cannot run beside Reflex, its headers are not under Intel's open license, and FSR already serves Intel GPUs. Frame generation is supported in the game's borderless mode; the windowed modes only need to work. As built, both FSR and DLSS run, and Reflex's sleep and markers sit in the engine's main loop (`engine/game_frame.hpp`).
 
 Inputs, produced once for every provider:
 
@@ -351,8 +351,9 @@ Under the Ray Traced and Path Traced methods, Scene reflections use rays.
 | Upscaling Quality, DLSS Model | existing keys | unchanged | unchanged |
 | Frame Generation | `FrameGenerationMode` (built) | Off, AMD FSR, NVIDIA DLSS | Off |
 | Debug View | `FrameGenerationDebugView` (built) | Off and the provider's debug marks and views | Off |
+| DLSS Mode | `FrameGenerationDlssMode` (built for DLSS) | Fixed, Auto, Dynamic; Dynamic falls back to Auto where unsupported | Fixed |
 | Generated Frames | `FrameGenerationFrames` (built for DLSS) | 2x to 6x where the provider and GPU allow | 2x |
-| Low Latency | `FrameGenerationLowLatency` | Off, On, On + Boost (Reflex with DLSS, a frame limiter with FSR). As built there is no control: Reflex is on while DLSS generates | On with frame generation |
+| NVIDIA Reflex | `FrameGenerationReflex` (built) | Off, On, On + Boost: through NVAPI without frame generation and through Streamline with DLSS, which keeps it On while it generates; not with FSR | Off |
 
 DLSS Ray Reconstruction is selectable under the Ray Traced method and forced under Path Traced.
 

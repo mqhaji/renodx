@@ -1,6 +1,6 @@
 # Frame generation
 
-**Frame Generation** shows generated frames between the game's frames. Two providers are built: AMD FSR Frame Generation, through AMD's signed DLLs, and NVIDIA DLSS Frame Generation, through NVIDIA's Streamline DLLs. One runs per session.
+**Frame Generation** shows generated frames between the game's frames. Two providers are built: AMD FSR Frame Generation, through AMD's signed DLLs, and NVIDIA DLSS Frame Generation, through NVIDIA's Streamline DLLs. One runs per session. The section also holds NVIDIA Reflex's control, which works with frame generation Off as well.
 
 ## Installation
 
@@ -25,18 +25,22 @@ Select the provider under Frame Generation, below Temporal Anti-Aliasing, and re
 | Control | Key | Values | Default |
 |---|---|---|---|
 | Frame Generation | `FrameGenerationMode` | Off, AMD FSR, NVIDIA DLSS | Off |
+| DLSS Mode | `FrameGenerationDlssMode` | Fixed, Auto, Dynamic | Fixed |
 | Generated Frames | `FrameGenerationFrames` | 2x, 3x, 4x, 5x, 6x | 2x |
+| NVIDIA Reflex | `FrameGenerationReflex` | Off, On, On + Boost | Off |
 | Debug View | `FrameGenerationDebugView` | Off, Tear Lines, Reset Indicators, Pacing Lines, Inputs | Off |
 
-The section's controls are dropdowns, saved outside the presets like Temporal Anti-Aliasing's. `FrameGenerationMode` is read at startup, because the game's swap chain is created for it: turning it on or changing the provider takes a restart. After a start with it on, generation can be turned off and on while the game runs. With it Off at startup the mod installs no hook and presentation is the game's.
+The section's controls are dropdowns, saved outside the presets like Temporal Anti-Aliasing's. `FrameGenerationMode` is read at startup, because the game's swap chain is created for it: turning it on or changing the provider takes a restart. After a start with it on, generation can be turned off and on while the game runs. With it Off at startup the mod installs no presentation hook and presentation is the game's.
 
 Frame generation needs the scene's depth and motion, which temporal reconstruction prepares, so it needs Analytical TAA, FSR or DLSS selected. With Reconstruction Off, a missing DLL, or after a failure, no frames are generated and the red note says why.
 
-Generated Frames is shown with NVIDIA DLSS: how many frames are shown for each of the game's. The GPU and its driver set the highest value, and a setting above it gives that one.
+DLSS Mode is shown with NVIDIA DLSS and sets Streamline's mode. Fixed generates the frames Generated Frames asks for. Auto does too, but DLSS stops generating while that would lower the frame rate. Dynamic lets DLSS choose how many frames to generate, frame by frame, to reach the display's refresh rate, and hides Generated Frames. Streamline refuses Dynamic where the GPU or driver does not run it (`bIsDynamicMFGSupported`), so there the mod asks for Auto, as NVIDIA's programming guide suggests.
+
+Generated Frames is shown with NVIDIA DLSS in Fixed and Auto: how many frames are shown for each of the game's. The installed NVIDIA DLLs report the highest value (`numFramesToGenerateMax`), and a setting above it gives that one. The mod has no rule of its own about GPUs: whether frames are generated, and how many, is what Streamline and NVIDIA's DLLs report.
 
 Debug View draws AMD's marks and is shown only after a start with AMD FSR. Inputs replaces the picture with AMD's grid of what the generator reads and builds.
 
-NVIDIA DLSS turns NVIDIA Reflex's low latency mode on while it generates; Streamline's generator does not run without it. Reflex has no control of its own.
+NVIDIA Reflex holds each frame's start until the GPU needs the frame, so less time passes between input and display; On + Boost also asks the driver to keep the GPU's clocks high. Without frame generation it runs through NVAPI on the game's D3D11 device, and while it is Off the mod makes no NVAPI call. After a start with NVIDIA DLSS it runs through Streamline, whose generator needs it: while DLSS generates, Reflex is On and the control is grayed. It does not run after a start with AMD FSR, and a red note says so. If Reflex cannot run after a start with NVIDIA DLSS, the Frame Generation note gives the reason, since DLSS then generates no frames.
 
 ## How it works
 
@@ -50,7 +54,9 @@ Every frame generation SDK generates and paces frames inside a D3D12 swap chain 
 
 **AMD FSR** (`fsr.hpp`). AMD's contexts take one call at a time, so one mutex covers a whole Present, resize or release. A resize destroys the generator, and the next scene creates one for the new size. Before it destroys a generator the mod asks AMD's swap chain to finish the frames it still holds. The DLLs stay loaded until the process ends.
 
-**NVIDIA DLSS** (`dlss.hpp`). Streamline starts when the stand-in creates its output. The mod gives it the D3D12 device and creates the presentation queue and the swap chain through Streamline's objects; every other call goes to D3D12's and DXGI's objects, as Streamline's manual hooking asks. At each Present the mod gives Streamline the camera, with each matrix transposed to Streamline's row-vector layout, and tags the scene's depth and motion and the image without the UI for that frame. Nothing is copied: Streamline reads the textures inside the swap chain's Present and keeps the presentation queue waiting until it has, and the queue also waits on Streamline's fence before the D3D11 device may draw into them again. The mod marks each frame's stages for Reflex and calls Reflex's sleep at the end of Present, before the game starts its next frame. Streamline reports the most frames the GPU and driver generate, and the mod asks for no more. Streamline shuts down after its swap chain is released, unless the DLSS upscaler still uses it; `sl.interposer.dll` stays loaded until the process ends.
+**NVIDIA DLSS** (`dlss.hpp`). Streamline starts when the stand-in creates its output. The mod gives it the D3D12 device and creates the presentation queue and the swap chain through Streamline's objects; every other call goes to D3D12's and DXGI's objects, as Streamline's manual hooking asks. At each Present the mod gives Streamline the camera, with each matrix transposed to Streamline's row-vector layout, and tags the scene's depth and motion and the image without the UI for that frame. Nothing is copied: Streamline reads the textures inside the swap chain's Present and keeps the presentation queue waiting until it has, and the queue also waits on Streamline's fence before the D3D11 device may draw into them again. Streamline reports the most frames the GPU and driver generate, and the mod asks for no more. Streamline shuts down after its swap chain is released, unless the DLSS upscaler still uses it; `sl.interposer.dll` stays loaded until the process ends.
+
+**NVIDIA Reflex** (`reflex.hpp`). Reflex needs to know when each frame is simulated, recorded, submitted and presented. The engine's main thread runs one frame per pass of its loop: `GameFrame::EnterFrame` reads input, the frame's jobs simulate the game, and `Render::BuildRenderingALL` records the frame's command lists. `DgDx11::Kick` executes those lists early in the next frame and then wakes the thread that presents. `engine/game_frame.hpp` hooks the three functions and numbers the frames. Reflex's sleep runs before `EnterFrame`, before input is read, and the simulation start marker follows it; the simulation end and submission start markers are at `BuildRenderingALL`, and the submission end and present start markers come together just before the Present, because `Kick` wakes the presenting thread before it returns. Each marker carries the number of the frame it belongs to, so a frame's submission and Present markers come during the next frame. The DLSS upscaler and DLSS Frame Generation take Streamline's frame tokens from the same numbers. DLSS Frame Generation takes part only in frames that started with Reflex running: Streamline reports an error for a frame that did not, as when generation is turned on while the control is Off.
 
 ## Bundled SDK headers
 
@@ -65,7 +71,7 @@ The Streamline headers in `reconstruction/dlss/sdk/streamline/include` are uncha
 - Film grain is part of the image the generator reads, so a generated frame carries the grain of its two neighbors blended, not grain of its own pattern.
 - AMD FSR adds no latency reduction and no frame limiter. AMD's swap chain holds the game's Present until the frame before has been shown, so a frame reaches the screen about one game frame later than without generation.
 - AMD's default pacing settings are kept. Measured on the swap chain's presents, they space real and generated frames evenly and release the game at even intervals, so the engine's time steps stay even; AMD's alternative tuning (a 0.75 ms margin with a 0.9 variance factor) spaced them less evenly. NVIDIA's pacing was not measured: Streamline's swap chain does not give the mod its presents' times.
-- Reflex's sleep runs on the D3D12 device that presents, while the game renders on D3D11.
+- Reflex sees the work of one device: the game's D3D11 device without frame generation, the D3D12 device that presents with NVIDIA DLSS. The mod's D3D12 work (lighting, reflections, DLSS) runs beside the D3D11 work, so the driver sees a device that idles part of each frame, takes the game to be limited by the CPU, and its sleep stays near zero. Reflex then steadies the frame pacing without shortening the queue, and where the GPU is the limit, On lowers the frame rate slightly. Reflex does not run with AMD FSR.
 - SDR output and changes of the upscaling quality while generating were run with NVIDIA DLSS only. Not run: a change of the game's resolution while a generator exists, the game's windowed modes, and cutscenes. Vertical sync and the fall back to D3D11 after a D3D12 failure were run only with AMD FSR and only by forcing them in a test build: with sync on, frames were still generated and evenly spaced, and after the failure the game went on without generated frames.
 
 ## Verification
@@ -92,3 +98,9 @@ With either:
 3. Exit the game: the log ends with ReShade's runtime and swap chain destruction and no `MgsvPresent` error.
 4. Start once with Frame Generation Off: no `MgsvPresent` line appears, and the picture, HUD and film grain are as before.
 5. With a ReShade effect that changes the picture's colors, the scene changes and the HUD keeps the game's colors, with Frame Generation Off and with each provider. With NVIDIA DLSS, a test build with Streamline's `eShowOnlyInterpolatedFrame` flag shows the same on generated frames, and the ReShade overlay over them.
+
+With NVIDIA Reflex:
+
+1. After a start with Frame Generation Off, set NVIDIA Reflex to On, On + Boost and Off while playing: `ReShade.log` shows `MgsvEngine: installed the frame stage hooks.` and no `MgsvReflex` line, and the picture and frame rate do not change where the game is limited by the CPU.
+2. After a start with NVIDIA DLSS, the control is grayed while frames are generated. Set Frame Generation to Off: the control is available. With it Off, set Frame Generation back to NVIDIA DLSS: the log shows `frame generation on` and no `eDLSSGStatusFailReflexNotDetectedAtRuntime`.
+3. After a start with AMD FSR, a red note under the control asks for a restart with Off or NVIDIA DLSS.

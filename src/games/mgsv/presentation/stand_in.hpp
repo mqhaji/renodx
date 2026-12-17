@@ -44,6 +44,7 @@
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
+#include "reflex.hpp"
 #include "scene.hpp"
 
 // Frame generation runs inside a D3D12 swap chain's Present, and a window takes
@@ -261,7 +262,9 @@ class StandIn final : public IDXGISwapChain4 {
     if (shown == nullptr) return S_OK;
     // Without vertical sync, tearing is what lets a variable refresh rate display follow the frames.
     const bool tear = sync_interval == 0u && (output_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u;
+    reflex::MarkPresent(sl::PCLMarker::ePresentStart);
     const HRESULT result = shown->Present(sync_interval, tear ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u);
+    reflex::MarkPresent(sl::PCLMarker::ePresentEnd);
     if (!shown_d3d12) return result;
     {
       const std::unique_lock lock(mutex);
@@ -280,8 +283,6 @@ class StandIn final : public IDXGISwapChain4 {
         show_through_d3d11("the wait for the presentation queue was rejected");
       }
     }
-    // Reflex holds the game back in here, so `mutex` is free.
-    dlss_generator.Sleep();
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetBuffer(UINT buffer, REFIID riid, void** surface) override {

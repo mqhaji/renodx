@@ -150,6 +150,10 @@ enum class Entry : uint8_t {
   DRAW_2D_RENDERER_DRAW_OBJECT,
   FADE_IO_GET_INSTANCE,
   FADE_IO_SINGLETON,
+  // The main loop's frame stages, for NVIDIA Reflex (engine/game_frame.hpp).
+  GAME_FRAME_ENTER_FRAME,
+  RENDER_BUILD_RENDERING_ALL,
+  DG_KICK,
 
   // Read only to verify structure fields; never hooked.
   SHADOW_CONSTANT_REGISTER_DUPLICATE,
@@ -297,6 +301,10 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::DRAW_2D_RENDERER_DRAW_OBJECT, .name = "fox::gr::dg::plugins::Draw2DRenderer::DrawObject", .rva = 0x2E6BE0u, .bytes = "48 89 5C 24 10 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B 5B 40 48 8B 5B 10"},
     {.entry = Entry::FADE_IO_GET_INSTANCE, .name = "fox::gk::FadeIo::GetInstance", .rva = 0x458570u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
     {.entry = Entry::FADE_IO_SINGLETON, .name = "fox::gk::FadeIo::m_singleton", .rva = 0x2BA33A0u},
+    // The main loop's frame stages, for NVIDIA Reflex (engine/game_frame.hpp).
+    {.entry = Entry::GAME_FRAME_ENTER_FRAME, .name = "fox::GameFrame::EnterFrame", .rva = 0x7F840u, .bytes = "40 53 56 57 48 83 EC 60 48 C7 44 24 20 FE FF FF FF 0F 29 74 24 50 48 8B F9"},
+    {.entry = Entry::RENDER_BUILD_RENDERING_ALL, .name = "fox::gr::Render::BuildRenderingALL", .rva = 0x1BD390u, .bytes = "40 57 41 56 41 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 60"},
+    {.entry = Entry::DG_KICK, .name = "fox::gr::dg::DgDx11::Kick", .rva = 0x24A2C0u, .bytes = "40 53 56 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B F1 B2 01 48 8B 89 E0 00 00 00"},
 
     // Read only to verify structure fields; never hooked.
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_DUPLICATE, .name = "fox::gr::dg::ShadowConstantRegister::Duplicate", .rva = 0x2C5790u, .bytes = "40 55 56 57 48 81 EC A0 00 00 00 48 C7 44 24 28 FE FF FF FF"},

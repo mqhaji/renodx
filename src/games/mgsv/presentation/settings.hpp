@@ -26,16 +26,20 @@
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
+#include "reflex.hpp"
 
-// The Frame Generation settings. The mode is stored outside the presets and
-// read at startup, because the game's swap chain is created for it. Once the
-// game runs with a generator, generation can be turned off and on again.
+// The Frame Generation and NVIDIA Reflex settings. The generator is stored
+// outside the presets and read at startup, because the game's swap chain is
+// created for it. Once the game runs with a generator, generation can be turned
+// off and on again.
 namespace mgsv::presentation {
 
 struct Settings {
   float mode = 0.f;
   float frames = 0.f;
+  float dlss_mode = 0.f;
   float debug_view = 0.f;
+  float reflex = 0.f;
   renodx::utils::settings::Setting* mode_setting = nullptr;
 };
 
@@ -63,6 +67,8 @@ inline const char* UnavailableReason(uint32_t mode) {
                 : "Add sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll and nvngx_dlssg.dll from NVIDIA's Streamline SDK beside mgsvtpp.exe, then restart the game.");
   }
   if (const char* reason = unavailable_reason.load(std::memory_order_acquire); reason != nullptr) return reason;
+  // DLSS Frame Generation generates only while Reflex runs.
+  if (const char* reason = reflex::UnavailableReason(); mode == 2u && reason != nullptr) return reason;
   if (!reconstruction::state::IsEnabled()) return "Frame Generation needs the scene's motion: select TAA, FSR or DLSS under Temporal Anti-Aliasing.";
   return nullptr;
 }
@@ -126,6 +132,17 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .labels = {"2x", "3x", "4x", "5x", "6x"},
       .is_visible = [] { return false; },
   };
+  auto* dlss_mode = new Setting{
+      .key = "FrameGenerationDlssMode",
+      .binding = &settings_state->dlss_mode,
+      .value_type = SettingValueType::INTEGER,
+      .default_value = 0.f,
+      .label = "DLSS Mode",
+      .section = "Frame Generation",
+      .tooltip = "Fixed shows Generated Frames throughout. Auto does too, but DLSS stops generating while that would lower the frame rate. Dynamic lets DLSS choose, frame by frame, how many frames to generate to reach the display's refresh rate; where the GPU or driver does not run it, Auto is used.",
+      .labels = {"Fixed", "Auto", "Dynamic"},
+      .is_visible = [] { return false; },
+  };
   auto* debug_view = new Setting{
       .key = "FrameGenerationDebugView",
       .binding = &settings_state->debug_view,
@@ -138,7 +155,20 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .labels = {"Off", "Tear Lines", "Reset Indicators", "Pacing Lines", "Inputs"},
       .is_visible = [] { return false; },
   };
-  const std::array<Setting*, 7> added = {
+  auto* reflex_mode = new Setting{
+      .key = "FrameGenerationReflex",
+      .binding = &settings_state->reflex,
+      .value_type = SettingValueType::INTEGER,
+      .default_value = 0.f,
+      .label = "NVIDIA Reflex",
+      .section = "Frame Generation",
+      .tooltip = "Starts each frame only as early as the GPU needs it, which shortens the time from input to display. On + Boost also keeps the GPU's clocks high. While NVIDIA DLSS generates frames, Reflex is On.",
+      .labels = {"Off", "On", "On + Boost"},
+      .is_visible = [] { return false; },
+  };
+  auto* reflex_dropdown = Dropdown(reflex_mode, [] { return true; });
+  reflex_dropdown->is_enabled = [] { return !reflex::KeptOn(); };
+  const std::array<Setting*, 12> added = {
       settings_state->mode_setting,
       Dropdown(settings_state->mode_setting, [] { return true; }),
       new Setting{
@@ -153,10 +183,29 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
             return false; },
           .is_visible = [settings_state] { return settings_state->mode != 0.f && UnavailableReason(static_cast<uint32_t>(settings_state->mode)) != nullptr; },
       },
+      dlss_mode,
+      Dropdown(dlss_mode, [settings_state] { return settings_state->mode == 2.f; }),
       frames,
-      Dropdown(frames, [settings_state] { return settings_state->mode == 2.f; }),
+      Dropdown(frames, [settings_state] { return settings_state->mode == 2.f && settings_state->dlss_mode != 2.f; }),
       debug_view,
       Dropdown(debug_view, [settings_state] { return settings_state->mode == 1.f && startup_mode.load(std::memory_order_acquire) == 1u; }),
+      reflex_mode,
+      reflex_dropdown,
+      new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .can_reset = false,
+          .label = "NVIDIA Reflex Status",
+          .section = "Frame Generation",
+          .on_draw = [] {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.2f, 0.2f, 1.f));
+            ImGui::TextWrapped("%s", reflex::UnavailableReason());
+            ImGui::PopStyleColor();
+            return false; },
+          // Not when the Frame Generation note already says it.
+          .is_visible = [settings_state] {
+            const char* reason = reflex::UnavailableReason();
+            return reason != nullptr && (settings_state->mode == 0.f || reason != UnavailableReason(static_cast<uint32_t>(settings_state->mode))); },
+      },
   };
   // Outside the presets, and drawn above the preset selector.
   for (auto* setting : added) {
@@ -170,6 +219,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
 inline void ApplySettings(const Settings& settings_state) {
   generate.store(settings_state.mode != 0.f && static_cast<uint32_t>(settings_state.mode) == startup_mode.load(std::memory_order_relaxed), std::memory_order_relaxed);
   dlss::generated_frames.store(static_cast<uint32_t>(settings_state.frames) + 1u, std::memory_order_relaxed);
+  dlss::generation_mode.store(static_cast<sl::DLSSGMode>(std::min(static_cast<uint32_t>(settings_state.dlss_mode), 2u) + 1u), std::memory_order_relaxed);
+  reflex::wanted.store(static_cast<uint32_t>(settings_state.reflex), std::memory_order_relaxed);
   static constexpr std::array<uint32_t, 5> DEBUG_VIEWS = {0u, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_TEAR_LINES, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_RESET_INDICATORS, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_PACING_LINES, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW};
   fsr::debug_flags.store(DEBUG_VIEWS[std::min(static_cast<size_t>(settings_state.debug_view), DEBUG_VIEWS.size() - 1u)], std::memory_order_relaxed);
 }

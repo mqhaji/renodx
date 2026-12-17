@@ -25,24 +25,23 @@
 
 #include <include/reshade.hpp>
 
+#include "../engine/game_frame.hpp"
 #include "../reconstruction/dlss/sdk/streamline/include/sl.h"
 #include "../reconstruction/dlss/sdk/streamline/include/sl_dlss_g.h"
-#include "../reconstruction/dlss/sdk/streamline/include/sl_pcl.h"
-#include "../reconstruction/dlss/sdk/streamline/include/sl_reflex.h"
 #include "../reconstruction/dlss/streamline.hpp"
 #include "../reconstruction/fsr/runtime.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "generation.hpp"
+#include "reflex.hpp"
 #include "scene.hpp"
 
 // NVIDIA DLSS Frame Generation through Streamline, which it shares with the
 // DLSS upscaler (reconstruction/dlss/streamline.hpp). Streamline's swap chain
 // shows the game's frames and the frames it generates between them. For each
 // Present the mod tags the scene's depth and motion and the final image
-// without the UI, gives the camera, and marks the frame's stages for Reflex,
-// which Streamline's generator requires; Reflex then also holds the game back
-// before each frame so less time passes between input and display. The call
-// order follows the Streamline host on RenoDX's dev branch.
+// without the UI and gives the camera, under the number of the engine's frame
+// that Present shows. Streamline's generator needs Reflex, which reflex.hpp
+// runs. The call order follows the Streamline host on RenoDX's dev branch.
 namespace mgsv::presentation::dlss {
 
 using rendering::d3d12_bridge::Check;
@@ -51,6 +50,9 @@ namespace streamline = reconstruction::dlss::streamline;
 // How many frames the settings ask for between two of the game's, read at
 // each Present.
 inline std::atomic<uint32_t> generated_frames = 1u;
+// How the settings ask DLSS to generate them (on, Auto or Dynamic), read at
+// each Present.
+inline std::atomic<sl::DLSSGMode> generation_mode = sl::DLSSGMode::eOn;
 
 // Frame generation for one swap chain. The caller serializes every call,
 // Present on the swap chain included.
@@ -58,6 +60,7 @@ struct Generator {
   // What the last options call set.
   struct Options {
     bool on = false;
+    sl::DLSSGMode mode = sl::DLSSGMode::eOn;
     bool retain = false;
     uint32_t frames = 1u;
     uint32_t width = 0u;
@@ -74,9 +77,6 @@ struct Generator {
 
   PFun_slDLSSGSetOptions* set_options = nullptr;
   PFun_slDLSSGGetState* get_state = nullptr;
-  PFun_slReflexSetOptions* set_reflex_options = nullptr;
-  PFun_slReflexSleep* reflex_sleep = nullptr;
-  PFun_slPCLSetMarker* set_marker = nullptr;
 
   // Whether this generator holds Streamline.
   bool started = false;
@@ -87,19 +87,19 @@ struct Generator {
   Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_proxy;
   Microsoft::WRL::ComPtr<IDXGIFactory2> factory_proxy;
 
-  // Which of the frame's stages have been marked.
-  bool simulating = false;
+  // Whether the swap chain's Present follows this frame's Frame call.
   bool presenting = false;
-  // Whether Streamline holds this frame's tags.
-  bool tagged = false;
+  // The engine's frame whose tags Streamline holds; 0 for none.
+  uint32_t tagged = 0u;
   History history;
   Options options;
   bool options_set = false;
-  bool reflex = false;
-  bool reflex_set = false;
   // The most frames the GPU and driver generate between two of the game's; 0
   // until Streamline has said.
   uint32_t frames_limit = 0u;
+  // Whether the GPU and driver run Dynamic Multi Frame Generation; false until
+  // Streamline has said.
+  bool dynamic_supported = false;
   // The smallest width or height NVIDIA generates frames for; 0 until
   // Streamline has said.
   uint32_t min_size = 0u;
@@ -145,9 +145,7 @@ struct Generator {
     }
     streamline::FindFeatureFunction(&set_options, sl::kFeatureDLSS_G, "slDLSSGSetOptions");
     streamline::FindFeatureFunction(&get_state, sl::kFeatureDLSS_G, "slDLSSGGetState");
-    streamline::FindFeatureFunction(&set_reflex_options, sl::kFeatureReflex, "slReflexSetOptions");
-    streamline::FindFeatureFunction(&reflex_sleep, sl::kFeatureReflex, "slReflexSleep");
-    streamline::FindFeatureFunction(&set_marker, sl::kFeaturePCL, "slPCLSetMarker");
+    reflex::UseStreamline();
 
     // An upgrade puts Streamline's object in place of the one given and leaves
     // the caller holding it.
@@ -179,8 +177,8 @@ struct Generator {
 
   // Takes this frame's tags back, so Streamline releases the textures.
   sl::Result Withdraw() {
-    const sl::FrameToken* token = streamline::CurrentFrame();
-    if (!std::exchange(tagged, false) || token == nullptr) return sl::Result::eOk;
+    const uint32_t frame = std::exchange(tagged, 0u);
+    if (frame == 0u) return sl::Result::eOk;
     const std::array<sl::ResourceTag, 5> tags = {
         sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent),
         sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent),
@@ -188,7 +186,7 @@ struct Generator {
         sl::ResourceTag(nullptr, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent),
         sl::ResourceTag(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle::eValidUntilPresent),
     };
-    return streamline::host.set_tag_for_frame(*token, sl::ViewportHandle(0u), tags.data(), static_cast<uint32_t>(tags.size()), nullptr);
+    return streamline::host.set_tag_for_frame(streamline::Frame(frame), sl::ViewportHandle(0u), tags.data(), static_cast<uint32_t>(tags.size()), nullptr);
   }
 
   // Applies the options when they differ from the last ones set. Streamline
@@ -196,7 +194,7 @@ struct Generator {
   void SetOptions(const Options& wanted) {
     if (options_set && wanted == options) return;
     sl::DLSSGOptions dlss_g_options;
-    dlss_g_options.mode = (wanted.on ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff);
+    dlss_g_options.mode = (wanted.on ? wanted.mode : sl::DLSSGMode::eOff);
     dlss_g_options.numFramesToGenerate = wanted.frames;
     if (wanted.retain) {
       dlss_g_options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
@@ -217,53 +215,41 @@ struct Generator {
     options_set = true;
   }
 
-  // The frames are still shown. Generation ends, and Reflex with it: nothing
-  // marks the frames from here on.
+  // The frames are still shown; generation ends.
   void Fail(const std::exception& error) {
     unavailable_reason.store(STOPPED, std::memory_order_release);
     reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: DLSS frame generation failed and is off until the game restarts: ") + error.what()).c_str());
     static_cast<void>(set_options(sl::ViewportHandle(0u), sl::DLSSGOptions()));
     options_set = false;
-    static_cast<void>(set_reflex_options(sl::ReflexOptions()));
     static_cast<void>(Withdraw());
     presenting = false;
   }
 
-  // Runs at each Present of the game, before the swap chain's. Marks the end
-  // of the frame's rendering and tells Streamline whether the frame takes part
-  // in generation: it does when a scene came with it. `hud_less` is the frame
-  // without the UI and `ui` the UI as Streamline blends it; they and the
-  // scene's textures are in the COMMON state.
+  // Runs at each Present of the game, before the swap chain's. Tells
+  // Streamline whether the frame takes part in generation: it does when a
+  // scene came with it. `hud_less` is the frame without the UI and `ui` the UI
+  // as Streamline blends it; they and the scene's textures are in the COMMON
+  // state.
   void Frame(IDXGISwapChain4* swap_chain, const std::optional<Scene>& scene, ID3D12Resource* hud_less, ID3D12Resource* ui) {
     if (!started || unavailable_reason.load(std::memory_order_relaxed) != nullptr) return;
     ++history.frame;
     const bool wanted = generate.load(std::memory_order_relaxed);
+    // The engine's frame this Present shows; none before its first Kick.
+    const uint32_t frame = engine::game_frame::Submitted();
+    if (frame == 0u) return;
     try {
-      const sl::FrameToken* token = streamline::CurrentFrame();
-      if (token == nullptr) {
-        token = &streamline::NextFrame();
-      }
-      const auto mark = [this, token](sl::PCLMarker marker) { streamline::Check(set_marker(marker, *token), "Mark a frame's stage for Streamline"); };
-      if (std::exchange(simulating, false)) {
-        mark(sl::PCLMarker::eSimulationEnd);
-      }
-      mark(sl::PCLMarker::eRenderSubmitStart);
-      // Streamline's generator does not run without Reflex.
-      if (!reflex_set || reflex != wanted) {
-        sl::ReflexOptions reflex_options;
-        reflex_options.mode = (wanted ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eOff);
-        streamline::Check(set_reflex_options(reflex_options), "Set Reflex's options");
-        reflex = wanted;
-        reflex_set = true;
-      }
       DXGI_SWAP_CHAIN_DESC1 output;
       Check(swap_chain->GetDesc1(&output), "Get Streamline's swap chain's description");
-      // A frame without a scene (a replayed list, a loading screen) or a window
-      // below NVIDIA's minimum size pauses generation and keeps its memory; the
-      // setting turned off frees it.
-      const bool on = wanted && scene.has_value() && hud_less != nullptr && ui != nullptr && std::min(output.Width, output.Height) >= min_size;
+      // A frame without a scene (a replayed list, a loading screen), one that
+      // started before Reflex ran, or a window below NVIDIA's minimum size
+      // pauses generation and keeps its memory; the setting turned off frees it.
+      const bool on = wanted && reflex::RanFor(frame) && scene.has_value() && hud_less != nullptr && ui != nullptr && std::min(output.Width, output.Height) >= min_size;
       Options next = options;
       next.on = on;
+      // Streamline refuses Dynamic where the GPU or driver lacks it; NVIDIA's
+      // guide offers Auto there instead.
+      next.mode = generation_mode.load(std::memory_order_relaxed);
+      if (next.mode == sl::DLSSGMode::eDynamic && !dynamic_supported) next.mode = sl::DLSSGMode::eAuto;
       next.retain = wanted;
       next.frames = std::clamp(generated_frames.load(std::memory_order_relaxed), 1u, std::max(frames_limit, 1u));
       next.width = output.Width;
@@ -274,12 +260,12 @@ struct Generator {
       // are generated in; Streamline warns at a Present that comes without it.
       const sl::Extent display = {.width = output.Width, .height = output.Height};
       const sl::ResourceTag back_buffer(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle::eValidUntilPresent, &display);
-      tagged = true;
-      streamline::Check(streamline::host.set_tag_for_frame(*token, sl::ViewportHandle(0u), &back_buffer, 1u, nullptr), "Tag the back buffer's extent for Streamline");
+      tagged = frame;
+      streamline::Check(streamline::host.set_tag_for_frame(streamline::Frame(frame), sl::ViewportHandle(0u), &back_buffer, 1u, nullptr), "Tag the back buffer's extent for Streamline");
       if (on) {
         const auto& camera = scene->camera;
         const auto step = history.Advance(camera, reconstruction::fsr::GetLens(camera).vertical_fov);
-        streamline::Check(streamline::host.set_constants(streamline::MakeConstants(camera, scene->width, scene->height, step.restart != nullptr), *token, sl::ViewportHandle(0u)), "Give Streamline the camera");
+        streamline::Check(streamline::host.set_constants(streamline::MakeConstants(camera, scene->width, scene->height, step.restart != nullptr), streamline::Frame(frame), sl::ViewportHandle(0u)), "Give Streamline the camera");
 
         // Streamline reads the tagged textures inside the swap chain's Present
         // and keeps the presentation queue waiting until it has.
@@ -294,7 +280,7 @@ struct Generator {
             sl::ResourceTag(&image, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &display),
             sl::ResourceTag(&ui_image, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent, &display),
         };
-        streamline::Check(streamline::host.set_tag_for_frame(*token, sl::ViewportHandle(0u), tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "Tag the frame's textures for Streamline");
+        streamline::Check(streamline::host.set_tag_for_frame(streamline::Frame(frame), sl::ViewportHandle(0u), tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "Tag the frame's textures for Streamline");
         next.render_width = scene->width;
         next.render_height = scene->height;
         next.depth = scene->depth->GetDesc().Format;
@@ -311,8 +297,6 @@ struct Generator {
         counted_presents = 0u;
         counted_frames = 0u;
       }
-      mark(sl::PCLMarker::eRenderSubmitEnd);
-      mark(sl::PCLMarker::ePresentStart);
       presenting = true;
     } catch (const std::exception& error) {
       Fail(error);
@@ -324,7 +308,6 @@ struct Generator {
   void Presented(ID3D12CommandQueue* queue) {
     if (!std::exchange(presenting, false)) return;
     try {
-      streamline::Check(set_marker(sl::PCLMarker::ePresentEnd, *streamline::CurrentFrame()), "Mark a frame's stage for Streamline");
       sl::DLSSGState state;
       streamline::Check(get_state(sl::ViewportHandle(0u), state, nullptr), "Get DLSS Frame Generation's state");
       // The header asks for this wait before another queue changes the tagged
@@ -334,6 +317,7 @@ struct Generator {
       }
       streamline::Check(Withdraw(), "Withdraw the frame's tags from Streamline");
       frames_limit = state.numFramesToGenerateMax;
+      dynamic_supported = (state.bIsDynamicMFGSupported == sl::Boolean::eTrue);
       min_size = state.minWidthOrHeight;
       // Each status is logged once. Streamline generates nothing while it
       // lasts and goes on when it clears.
@@ -349,20 +333,6 @@ struct Generator {
           reshade::log::message(reshade::log::level::info, ("MgsvPresent: DLSS showed " + std::to_string(counted_frames) + " frames for 120 of the game's.").c_str());
         }
       }
-    } catch (const std::exception& error) {
-      Fail(error);
-    }
-  }
-
-  // Starts the next frame after a Present: Reflex holds the game back here,
-  // before the game reads input and simulates.
-  void Sleep() {
-    if (!started || unavailable_reason.load(std::memory_order_relaxed) != nullptr) return;
-    try {
-      const sl::FrameToken& token = streamline::NextFrame();
-      streamline::Check(reflex_sleep(token), "Reflex's sleep");
-      streamline::Check(set_marker(sl::PCLMarker::eSimulationStart, token), "Mark a frame's stage for Streamline");
-      simulating = true;
     } catch (const std::exception& error) {
       Fail(error);
     }
@@ -389,6 +359,7 @@ struct Generator {
   // device is.
   void Shutdown() {
     if (!std::exchange(started, false)) return;
+    reflex::Stop();
     streamline::Release(true);
     factory_proxy.Reset();
     queue_proxy.Reset();

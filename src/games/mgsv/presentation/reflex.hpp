@@ -1,0 +1,334 @@
+/*
+ * Copyright (C) 2026 Musa Haji
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef RENODX_GAMES_MGSV_PRESENTATION_REFLEX_HPP_
+#define RENODX_GAMES_MGSV_PRESENTATION_REFLEX_HPP_
+
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <exception>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+
+#include <d3d11.h>
+
+#include <include/reshade.hpp>
+
+#include "../engine/game_frame.hpp"
+#include "../reconstruction/dlss/sdk/streamline/include/sl.h"
+#include "../reconstruction/dlss/sdk/streamline/include/sl_pcl.h"
+#include "../reconstruction/dlss/sdk/streamline/include/sl_reflex.h"
+#include "../reconstruction/dlss/streamline.hpp"
+#include "generation.hpp"
+
+// NVIDIA Reflex. Its sleep holds the main thread back before each frame reads
+// input, so the GPU's queue stays short, and markers tell the driver when each
+// frame is simulated, recorded, submitted and presented (engine/game_frame.hpp).
+// The engine submits and presents a frame early in the next one, so those
+// markers carry the number of the frame before. Reflex runs on the device that
+// presents: through NVAPI on the game's D3D11 device when the game starts
+// without frame generation, and through Streamline when it starts with DLSS
+// Frame Generation, which needs Reflex on while it generates. With Reflex off
+// and no Streamline, the mod makes no NVAPI call.
+namespace mgsv::presentation::reflex {
+
+// What the setting asks for: 0 Off, 1 On, 2 On + Boost. Read at each frame's
+// start.
+inline std::atomic<uint32_t> wanted = 0u;
+
+// Whether DLSS Frame Generation keeps Reflex on now, which grays the setting:
+// Streamline's generator needs it.
+inline bool KeptOn() {
+  return startup_mode.load(std::memory_order_acquire) == 2u && generate.load(std::memory_order_relaxed)
+         && unavailable_reason.load(std::memory_order_acquire) == nullptr;
+}
+
+namespace internal {
+
+namespace streamline = reconstruction::dlss::streamline;
+
+// NVAPI's Reflex structures as NVIDIA's nvapi.h (MIT) declares them, under its
+// 8-byte packing. Its marker types have the values of sl::PCLMarker.
+struct SleepModeParameters {
+  uint32_t version = sizeof(SleepModeParameters) | (1u << 16u);
+  uint8_t low_latency = 0u;
+  uint8_t boost = 0u;
+  uint32_t minimum_interval_us = 0u;
+  uint8_t use_markers_to_optimize = 0u;
+  uint8_t use_minimum_queue_time = 0u;
+  std::array<uint8_t, 30> reserved = {};
+};
+static_assert(sizeof(SleepModeParameters) == 44u);
+struct MarkerParameters {
+  uint32_t version = sizeof(MarkerParameters) | (1u << 16u);
+  uint64_t frame = 0u;
+  uint32_t marker = 0u;
+  uint64_t reserved0 = 0u;
+  std::array<uint8_t, 56> reserved = {};
+};
+static_assert(sizeof(MarkerParameters) == 88u);
+
+// nvapi_interface.h's identifiers.
+inline constexpr uint32_t NVAPI_INITIALIZE = 0x0150E828u;
+inline constexpr uint32_t NVAPI_D3D_SET_SLEEP_MODE = 0xAC1CA9E0u;
+inline constexpr uint32_t NVAPI_D3D_SLEEP = 0x852CD1D2u;
+inline constexpr uint32_t NVAPI_D3D_SET_LATENCY_MARKER = 0xD9984C05u;
+using QueryInterface = void*(__cdecl*)(uint32_t id);
+using Initialize = int(__cdecl*)();
+using SetSleepMode = int(__cdecl*)(IUnknown* device, SleepModeParameters* parameters);
+using Sleep = int(__cdecl*)(IUnknown* device);
+using SetLatencyMarker = int(__cdecl*)(IUnknown* device, MarkerParameters* parameters);
+
+enum class Backend : uint8_t {
+  NONE,
+  NVAPI,
+  STREAMLINE,
+};
+
+inline constexpr uint32_t NO_MODE = ~0u;
+
+struct State {
+  std::shared_mutex mutex;
+  Backend backend = Backend::NONE;
+  // NVAPI's: the game's D3D11 device.
+  ID3D11Device* device = nullptr;
+  SetSleepMode set_sleep_mode = nullptr;
+  Sleep sleep = nullptr;
+  SetLatencyMarker set_latency_marker = nullptr;
+  // Streamline's.
+  PFun_slReflexSetOptions* set_options = nullptr;
+  PFun_slReflexSleep* streamline_sleep = nullptr;
+  PFun_slPCLSetMarker* set_marker = nullptr;
+};
+static State state;
+// The mode the backend runs, written only at a frame's start; NO_MODE until
+// set.
+static std::atomic<uint32_t> mode = NO_MODE;
+// The frame from which Reflex has run without a break; 0 while it is off.
+static std::atomic<uint32_t> on_since = 0u;
+// Why Reflex stopped for the session, for the menu.
+static std::atomic<const char*> failure = nullptr;
+
+inline void Fail(const char* reason, const std::string& detail) {
+  const char* none = nullptr;
+  if (failure.compare_exchange_strong(none, reason, std::memory_order_acq_rel)) {
+    reshade::log::message(reshade::log::level::error, ("MgsvReflex: Reflex is off until the game restarts: " + detail).c_str());
+  }
+}
+
+// Under the shared lock.
+inline void Mark(sl::PCLMarker marker, uint32_t frame) {
+  if (frame == 0u || failure.load(std::memory_order_relaxed) != nullptr) return;
+  if (state.backend == Backend::NVAPI) {
+    // Off without Streamline makes no call.
+    if (const uint32_t running = mode.load(std::memory_order_relaxed); running == 0u || running == NO_MODE) return;
+    MarkerParameters parameters;
+    parameters.frame = frame;
+    parameters.marker = static_cast<uint32_t>(marker);
+    if (const int status = state.set_latency_marker(state.device, &parameters); status != 0) {
+      Fail("The NVIDIA driver refused a Reflex marker. Check ReShade.log for the reason.", "NvAPI_D3D_SetLatencyMarker returned " + std::to_string(status) + ".");
+    }
+  } else if (state.backend == Backend::STREAMLINE) {
+    streamline::Check(state.set_marker(marker, streamline::Frame(frame)), "Mark a frame's stage for Reflex");
+  }
+}
+
+// Under the shared lock, around the Present that shows the frame the last
+// Kick submitted. The frame's submission ends where that Present starts: Kick
+// wakes the presenting thread before it returns.
+inline void MarkPresent(sl::PCLMarker marker) {
+  const uint32_t frame = engine::game_frame::Submitted();
+  if (marker == sl::PCLMarker::ePresentStart) {
+    Mark(sl::PCLMarker::eRenderSubmitEnd, frame);
+  }
+  Mark(marker, frame);
+}
+
+// On the main thread, before the frame reads input.
+inline void Start(uint32_t frame) {
+  const uint32_t next = (KeptOn() ? 1u : std::min(wanted.load(std::memory_order_relaxed), 2u));
+  if (const uint32_t previous = mode.load(std::memory_order_relaxed); next != previous) {
+    // Streamline's slReflexSetOptions is not thread safe.
+    const std::unique_lock lock(state.mutex);
+    // Without Streamline, NVAPI is loaded the first time Reflex is turned on.
+    if (state.backend == Backend::NVAPI && next != 0u && state.set_sleep_mode == nullptr && failure.load(std::memory_order_relaxed) == nullptr) {
+      HMODULE module = LoadLibraryExW(L"nvapi64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+      auto* query = (module != nullptr ? reinterpret_cast<QueryInterface>(GetProcAddress(module, "nvapi_QueryInterface")) : nullptr);
+      const auto find = [query](uint32_t id) { return (query != nullptr ? query(id) : nullptr); };
+      auto* initialize = reinterpret_cast<Initialize>(find(NVAPI_INITIALIZE));
+      state.set_sleep_mode = reinterpret_cast<SetSleepMode>(find(NVAPI_D3D_SET_SLEEP_MODE));
+      state.sleep = reinterpret_cast<Sleep>(find(NVAPI_D3D_SLEEP));
+      state.set_latency_marker = reinterpret_cast<SetLatencyMarker>(find(NVAPI_D3D_SET_LATENCY_MARKER));
+      if (initialize == nullptr || state.set_sleep_mode == nullptr || state.sleep == nullptr || state.set_latency_marker == nullptr) {
+        Fail("NVIDIA Reflex needs an NVIDIA GPU and driver.", "nvapi64.dll or its Reflex functions were not found.");
+      } else if (const int status = initialize(); status != 0) {
+        Fail("The NVIDIA driver did not start NVAPI. Check ReShade.log for the reason.", "NvAPI_Initialize returned " + std::to_string(status) + ".");
+      }
+    }
+    if (failure.load(std::memory_order_relaxed) == nullptr) {
+      if (state.backend == Backend::NVAPI && state.set_sleep_mode != nullptr) {
+        SleepModeParameters parameters;
+        parameters.low_latency = (next != 0u ? 1u : 0u);
+        parameters.boost = (next == 2u ? 1u : 0u);
+        if (const int status = state.set_sleep_mode(state.device, &parameters); status != 0) {
+          Fail("The NVIDIA driver refused Reflex. Check ReShade.log for the reason.", "NvAPI_D3D_SetSleepMode returned " + std::to_string(status) + ".");
+        }
+      } else if (state.backend == Backend::STREAMLINE) {
+        static constexpr std::array<sl::ReflexMode, 3> MODES = {sl::ReflexMode::eOff, sl::ReflexMode::eLowLatency, sl::ReflexMode::eLowLatencyWithBoost};
+        sl::ReflexOptions options;
+        options.mode = MODES[next];
+        if (const sl::Result result = state.set_options(options); result != sl::Result::eOk) {
+          Fail("Streamline refused Reflex. Check ReShade.log for the reason.", "slReflexSetOptions returned " + std::to_string(static_cast<int>(result)) + ".");
+        }
+      }
+    }
+    mode.store(next, std::memory_order_relaxed);
+    if (next == 0u) {
+      on_since.store(0u, std::memory_order_release);
+    } else if (previous == 0u || previous == NO_MODE) {
+      on_since.store(frame, std::memory_order_release);
+    }
+  }
+  const std::shared_lock lock(state.mutex);
+  if (failure.load(std::memory_order_relaxed) != nullptr) return;
+  // NVIDIA's guides ask for the sleep once in every frame, Streamline's also
+  // while Reflex is off.
+  if (state.backend == Backend::NVAPI && next != 0u) {
+    if (const int status = state.sleep(state.device); status != 0) {
+      Fail("The NVIDIA driver refused Reflex's sleep. Check ReShade.log for the reason.", "NvAPI_D3D_Sleep returned " + std::to_string(status) + ".");
+      return;
+    }
+  } else if (state.backend == Backend::STREAMLINE) {
+    streamline::Check(state.streamline_sleep(streamline::Frame(frame)), "Reflex's sleep");
+  } else {
+    return;
+  }
+  Mark(sl::PCLMarker::eSimulationStart, frame);
+}
+
+// Runs the call; a failure ends Reflex for the session.
+template <typename Call>
+void Guard(const Call& call) {
+  try {
+    call();
+  } catch (const std::exception& error) {
+    Fail("Reflex stopped after an error. Check ReShade.log for the reason, then restart the game.", error.what());
+  }
+}
+
+// The game's own Present, when Reflex runs through NVAPI.
+static void OnPresent(reshade::api::command_queue* /*queue*/, reshade::api::swapchain* swapchain, const reshade::api::rect* /*source_rect*/, const reshade::api::rect* /*dest_rect*/, uint32_t /*dirty_rect_count*/, const reshade::api::rect* /*dirty_rects*/) {
+  const std::shared_lock lock(state.mutex);
+  if (state.backend != Backend::NVAPI || reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()) != state.device) return;  // NOLINT(performance-no-int-to-ptr)
+  MarkPresent(sl::PCLMarker::ePresentStart);
+}
+
+static void OnFinishPresent(reshade::api::command_queue* /*queue*/, reshade::api::swapchain* swapchain) {
+  const std::shared_lock lock(state.mutex);
+  if (state.backend != Backend::NVAPI || reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()) != state.device) return;  // NOLINT(performance-no-int-to-ptr)
+  MarkPresent(sl::PCLMarker::ePresentEnd);
+}
+
+}  // namespace internal
+
+// Whether Reflex ran from the start of `frame` on. DLSS Frame Generation
+// reports an error for a frame that started without it.
+inline bool RanFor(uint32_t frame) {
+  const uint32_t since = internal::on_since.load(std::memory_order_acquire);
+  return since != 0u && frame >= since && internal::failure.load(std::memory_order_acquire) == nullptr;
+}
+
+// Why the setting has no effect, for the menu; nullptr while it has.
+inline const char* UnavailableReason() {
+  if (const char* reason = internal::failure.load(std::memory_order_acquire); reason != nullptr) return reason;
+  const uint32_t started = startup_mode.load(std::memory_order_acquire);
+  if (started == 1u) return "NVIDIA Reflex does not run with AMD FSR frame generation. Set Frame Generation to Off or NVIDIA DLSS, then restart the game.";
+  if (!engine::game_frame::Installed()) return "NVIDIA Reflex needs the engine's frame hooks, which are not installed. Check ReShade.log for the reason.";
+  const std::shared_lock lock(internal::state.mutex);
+  if (started == 2u && internal::state.backend != internal::Backend::STREAMLINE) return "NVIDIA Reflex runs through Streamline, which is not running. Check ReShade.log for the reason.";
+  return nullptr;
+}
+
+// engine::game_frame's callback.
+inline void OnStage(engine::game_frame::Stage stage, uint32_t frame) {
+  internal::Guard([stage, frame] {
+    if (stage == engine::game_frame::Stage::START) {
+      internal::Start(frame);
+      return;
+    }
+    const std::shared_lock lock(internal::state.mutex);
+    internal::Mark(sl::PCLMarker::eSimulationEnd, frame);
+    internal::Mark(sl::PCLMarker::eRenderSubmitStart, frame);
+  });
+}
+
+// Around the Present of Streamline's swap chain.
+inline void MarkPresent(sl::PCLMarker marker) {
+  internal::Guard([marker] {
+    const std::shared_lock lock(internal::state.mutex);
+    if (internal::state.backend == internal::Backend::STREAMLINE) {
+      internal::MarkPresent(marker);
+    }
+  });
+}
+
+// When the game presents through its D3D11 device, which happens when it
+// starts without frame generation. Repeated calls are harmless.
+inline void UseDevice(ID3D11Device* device) {
+  if (startup_mode.load(std::memory_order_acquire) != 0u) return;
+  const std::unique_lock lock(internal::state.mutex);
+  if (internal::state.backend != internal::Backend::NONE) return;
+  internal::state.backend = internal::Backend::NVAPI;
+  internal::state.device = device;
+  internal::mode.store(internal::NO_MODE, std::memory_order_relaxed);
+}
+
+// After Streamline has started with Reflex and PCL. Throws when Streamline
+// lacks their functions.
+inline void UseStreamline() {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::streamline::FindFeatureFunction(&internal::state.set_options, sl::kFeatureReflex, "slReflexSetOptions");
+  internal::streamline::FindFeatureFunction(&internal::state.streamline_sleep, sl::kFeatureReflex, "slReflexSleep");
+  internal::streamline::FindFeatureFunction(&internal::state.set_marker, sl::kFeaturePCL, "slPCLSetMarker");
+  internal::state.backend = internal::Backend::STREAMLINE;
+  internal::mode.store(internal::NO_MODE, std::memory_order_relaxed);
+  internal::on_since.store(0u, std::memory_order_release);
+}
+
+// Before the device that presents, or Streamline, is released.
+inline void Stop() {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.backend = internal::Backend::NONE;
+  internal::state.device = nullptr;
+  internal::state.set_options = nullptr;
+  internal::state.streamline_sleep = nullptr;
+  internal::state.set_marker = nullptr;
+  internal::mode.store(internal::NO_MODE, std::memory_order_relaxed);
+  internal::on_since.store(0u, std::memory_order_release);
+}
+
+inline void Use(DWORD fdw_reason) {
+  switch (fdw_reason) {
+    case DLL_PROCESS_ATTACH:
+      reshade::register_event<reshade::addon_event::present>(internal::OnPresent);
+      reshade::register_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
+      break;
+    case DLL_PROCESS_DETACH:
+      reshade::unregister_event<reshade::addon_event::present>(internal::OnPresent);
+      reshade::unregister_event<reshade::addon_event::finish_present>(internal::OnFinishPresent);
+      break;
+    default:
+      break;
+  }
+}
+
+}  // namespace mgsv::presentation::reflex
+
+#endif  // RENODX_GAMES_MGSV_PRESENTATION_REFLEX_HPP_
