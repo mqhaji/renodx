@@ -408,7 +408,7 @@ The mod runs with the game in HDR.
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure to Blowout | RenoDX (Prism)'s grading, named after Prism's controls; 50 (Exposure 1.00) keeps its default shape. PsychoV takes them all; Vanilla+ takes Exposure |
 | Deep Shadow | Prism's deep shadow, scaled as `0.1 * value^10`; darkens the deepest shadows |
-| Color Grading | Strength of the game's grading LUTs. Not built yet |
+| Color Grading | Strength of the game's grading LUTs (the grading LUT and its depth and mask blends), blended toward the ungraded color in linear. Not used by Vanilla and SDR |
 
 SDR, Vanilla+, Prism and PsychoV all run the SDR tone map and keep
 the frame linear between passes, which the float targets hold more finely
@@ -417,9 +417,9 @@ than encoded values:
 1. The HDR tone-map LUT builders and the calibration page
    (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) run the SDR tone map
    instead of the HDR one: the 48-nit ODT, dark → dim surround and the
-   chroma boost around 4.8 nits. Prism and PsychoV skip the RRT, dark →
-   dim surround and the ODT saturation (below). They write linear AP1 nits
-   with white at Game Brightness.
+   chroma boost around 4.8 nits. Prism and PsychoV skip the ACES gamut
+   compression, the RRT, dark → dim surround and the ODT saturation
+   (below). They write linear AP1 nits with white at Game Brightness.
 2. The composite runs its last effects (vignette, film grain, night shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
    then returns to linear AP1 nits before the dither. The blur behind menus

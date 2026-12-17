@@ -276,6 +276,11 @@ float4 main(
       code = mad((masked_code - code) * DepthWeight(blends, 36u, depth), mask, code);
     }
 
+    // RenoDX's tone mappers blend the graded color toward the ungraded one in linear.
+    if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR) {
+      code = quasilog::Encode(lerp(color, quasilog::Decode(code), RENODX_COLOR_GRADE_STRENGTH));
+    }
+
     // --- Tone-map LUT ---
     // Same shaper; the game decodes the code and encodes it again, which only
     // floors codes far below black.

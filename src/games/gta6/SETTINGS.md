@@ -205,9 +205,15 @@ The variables near the tone map:
 - `postfx_apply_aces_rec709` and `postfx_apply_aces_candidate`: 0 in every
   weather cycle; 54 modifiers set `rec709` to 1. What they switch was not
   traced.
-- `postfx_aces_use_gamut_compress`: 0 in Sunny. Its limits (1.1465, 1.2637,
-  1.3096), thresholds (0.8145, 0.8018, 0.8799) and power (1.1973) are the
-  ACES reference gamut compression values, slightly rounded.
+- `postfx_aces_use_gamut_compress`: 0 in every weather cycle, but the
+  modifier `MODULE_postfx_tonemapping_Base` sets it to 1 at every time of
+  day, which fits the HDR and SDR paths running the gamut-compress LUT
+  builders (0xE73565EE, 0xF060605F). Its limits (1.1465, 1.2637, 1.3096),
+  thresholds (0.8145, 0.8018, 0.8799) and power (1.1973) are the same in
+  every weather cycle at every time of day, and no modifier sets them, so
+  they are constant. They are close to ACES 1.3's (1.147, 1.264, 1.312;
+  0.815, 0.803, 0.880; 1.2) but not equal; the LUT builders read the
+  game's values.
 - `postfx_aces_luminance_only_*` and `postfx_aces_saturation_compensation`.
 - `postfx_tonemap_filmic_*`, `postfx_tonemap_curve_cp0` to `cp9` and
   `postfx_tonemap_use_curve`: the unused filmic branch.

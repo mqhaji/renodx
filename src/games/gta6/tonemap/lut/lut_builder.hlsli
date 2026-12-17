@@ -41,10 +41,13 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
 
   float3 aces = ap0::from::BT709(scene);
 #if LUT_GAMUT_COMPRESSION
-  float3 ap1 = AcesGamutCompress(
-      mul(renodx::color::AP0_TO_AP1_MAT, aces),
-      lut.Float3(LUT_GAMUT_LIMITS), lut.Float3(LUT_GAMUT_THRESHOLDS), lut.Float(LUT_GAMUT_POWER));
-  aces = mul(renodx::color::AP1_TO_AP0_MAT, ap1);
+  // Prism and PsychoV handle wide-gamut input themselves.
+  if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_PRISM && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_PSYCHOV) {
+    float3 ap1 = AcesGamutCompress(
+        mul(renodx::color::AP0_TO_AP1_MAT, aces),
+        lut.Float3(LUT_GAMUT_LIMITS), lut.Float3(LUT_GAMUT_THRESHOLDS), lut.Float(LUT_GAMUT_POWER));
+    aces = mul(renodx::color::AP1_TO_AP0_MAT, ap1);
+  }
 #endif
 
 #if LUT_DISPLAY_OUTPUT
