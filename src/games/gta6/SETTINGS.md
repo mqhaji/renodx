@@ -26,8 +26,8 @@ render settings: ODT saturation, luminance mode and blend, red modifier,
 glow, and the chroma boost with its ranges. They come from one set of
 globals in both modes, so HDR's parameters hold SDR's values. The captures
 showed the ACES values for these (saturation 0.93, red modifier and glow 1).
-Only dim surround (off in HDR) and the chroma-boost reference (mid grey in
-HDR) differ by mode.
+Only dim surround (off in HDR) and the chroma-boost reference (the
+mid-grey target in HDR) differ by mode.
 
 ### Brightness
 
@@ -55,7 +55,9 @@ engine accepts 1 to 10000). It is also the output pass's shoulder peak.
 
 **Black level** indexes a table by `slider / 5` (integer division). The
 value is the tone curve's minimum in nits and the output pass's brightness
-pivot. The default 50 is 0.04 nits.
+pivot. The default 50 is 0.04 nits. The tone curve's setup raises the
+minimum to at least 1e-5 nits, so slider 0 gives a curve black of 1e-5
+nits; the output pass's pivot takes the 0 as is.
 
 In the calibration menu the slider does nothing at paper white 50. The
 page's tone map uses a fixed minimum of 4.39e-5 nits instead of the black
@@ -71,19 +73,22 @@ other paper whites the black level moves the image through that mapping.
 |---|---|---|---|---|---|---|---|---|---|---|
 | Nits | 0.05 | 0.06 | 0.08 | 0.1 | 0.12 | 0.15 | 0.2 | 0.3 | 0.4 | 0.5 |
 
-**Paper white** does two things:
+**Paper white** sets two values, used in different shaders:
 
-1. It sets the tone curve's mid grey, the nits that scene 0.18 maps to.
-   With `s` the slider value:
+1. A mid-grey target for the tone-map LUT. It is not the curve's mid point:
+   the SSTS keeps ACES's fixed mid point (4.8 nits at scene 0.18, slope
+   1.55). The target sets an exposure shift of the curve's input so that
+   scene 0.18 lands on it (see Tone map). With `s` the slider value:
    - below 50: `mid = 35 / 1.75^(t^1.5)`, `t = 1 - s / 50`; 20 nits at 0
    - from 50: `mid = 50 / (50 / 35)^(u^4)`, `u = 1 - (s - 50) / 50`; 35 nits
      at 50, 50 nits at 100
 
-   A second input can move mid grey by up to ±0.75 stops within 15 to 60
-   nits. It stays at its default (50, no change); no code writes it.
-2. It sets a paper-white level in nits, and from it a scale that the output
-   pass applies after the tone map. The reference is the tone curve's output
-   3.8 stops above mid grey (scene 0.18 · 2^3.8 ≈ 2.51):
+   A second input can move the target by up to ±0.75 stops within 15 to
+   60 nits. It stays at its default (50, no change); no code writes it.
+2. A paper-white level in nits, and from it a ratio that the output pass
+   (`PS_BlitHDRACES`) applies to the tone-mapped image: a scale after the
+   tone map, in a separate shader. The reference is the tone curve's output
+   3.8 stops above scene mid grey (scene 0.18 · 2^3.8 ≈ 2.51):
    - from 50: `paper_white = reference * 2^(k * (s / 50 - 1))`, with k = 0.25,
      or 0.5 when the peak is above 1000
    - below 50: `paper_white = reference * (min(100, 0.35 * peak) / reference)^(1 - s / 50)`
@@ -93,22 +98,27 @@ other paper whites the black level moves the image through that mapping.
    dropped: paper white and the ratio keep their previous values.
 
 The UI blit draws UI white at paper-white nits. At 50 the ratio is 1, so the
-scene keeps the tone curve's output.
+scene keeps the tone curve's output. The tone curve doesn't account for
+the ratio, so the ratio moves the image's peak (Output pass).
 
 ### Tone map
 
 HDR uses the third preset: the ACES 1.1 single-stage tone scale (SSTS), with
-min = black level, max = peak, mid = paper white's mid grey and an output
-scale of 1, so the LUT holds AP1 nits. Dark → dim surround is off and the
-chroma-boost reference is mid grey. Differences from stock ACES 1.1:
+min = black level, max = peak, ACES's fixed mid point and an output scale of
+1, so the LUT holds AP1 nits. Dark → dim surround is off and the
+chroma-boost reference is the mid-grey target. Differences from stock ACES
+1.1:
 
 - `lookup_ACESmax` maps 48 to 10000 nits onto 6.5 to 15 stops; stock maps
   them onto 6.5 to 18. `lookup_ACESmin` is stock: 0.0001 to 0.02 nits onto
   -15 to -6.5 stops.
-- Mid grey is never 4.8 nits, so the stock exposure shift always runs: the
-  CPU inverts a curve built with the same min and max at the mid-grey nits
-  and shifts the input so that 0.18 lands on mid grey. Scene 0.18 always
-  reaches mid grey, and the rest of the curve stretches with the peak. At
+- The mid-grey target is never 4.8 nits, so the stock exposure shift
+  always runs: the CPU inverts a curve built with the same min and max at
+  the target and shifts the curve's input points by that exposure, so that
+  scene 0.18 lands on the target. The min and max stops come from
+  `lookup_ACESmin` and `lookup_ACESmax`, which assume a 4.8-nit mid grey,
+  and the shift moves them with it: at paper white 50 the curve reaches its
+  peak about 2 stops sooner above scene 0.18 than the lookup gives. At
   paper white 50, the reference 3.8 stops up reaches 277 nits at a peak of
   400, 355 at 600 and 465 at 1000.
 - The tone-map LUT's QuasiLog input ends at scene 50.87 (+8.14 stops above
@@ -124,12 +134,13 @@ shoulder on AP1 luminance that starts at 0.9 × peak with strength 0.5. The
 shoulder levels off at 1.1 × peak, and maps an input at the peak to 0.967 ×
 peak. So at paper white 50 the brightest output is 3% under the peak
 setting. Below 50 the ratio pulls the peak down; above 50 it pushes it past
-the shoulder start.
+the shoulder start. It scales mid grey too, so the output mid grey equals
+the mid-grey target only at 50.
 
 With the defaults (peak 600, black 0.04 nits), from a model of the CPU math
 (including the LUT's input limit):
 
-| Paper white | Mid grey (nits) | Paper white (nits) | Ratio | Output peak (nits) | Output mid grey (nits) |
+| Paper white | Mid-grey target (nits) | Paper white (nits) | Ratio | Output peak (nits) | Output mid grey (nits) |
 |---|---|---|---|---|---|
 | 0 | 20.0 | 100 | 0.357 | 210 | 7.2 |
 | 10 | 23.5 | 124 | 0.412 | 244 | 9.7 |
@@ -153,9 +164,9 @@ scales are both paper-white nits.
 ### Startup values
 
 Before the menu applies its settings, the HDR values start at paper white
-300 nits, peak 1000, both sliders 50 and mid grey 35 nits. The visual
-settings file has matching paper-white entries (below); whether the game
-still reads them was not traced.
+300 nits, peak 1000, both sliders 50 and a mid-grey target of 35 nits. The
+visual settings file has matching paper-white entries (below); whether the
+game still reads them was not traced.
 
 ## Paths the game never takes
 
@@ -168,7 +179,7 @@ not traced.
 | Tone-map params (`tonemap/`) | SSTS in SDR, ACES 1.0 splines in HDR | Fixed per mode: SDR uses c5 + c9, HDR uses the SSTS |
 | Tone-map params | Encoding modes 1 (moncurve), 2 (scRGB), 3 (PQ) | Fixed: SDR uses 0 (BT.1886 power), HDR uses linear |
 | Tone-map params | Dim surround in HDR | Fixed off in HDR, on in SDR |
-| Tone-map params | Output scale other than 1 in HDR | Fixed: its source is constant 1, and the custom white-point switch that would use mid grey instead is always 0 |
+| Tone-map params | Output scale other than 1 in HDR | Fixed: its source is constant 1, and the custom white-point switch that would derive it from the 1000-nit c9 table's mid point (10 nits) is always 0 |
 | `PS_BlitHDRACES` | Encoding other than PQ | Fixed: PQ with D60 → D65 |
 | `PS_BlitHDRACES` | Input scale other than 1 | Fixed: constant 1 |
 | `PS_BlitUISDRToBackbuffer` | Low/high luminance blend | Fixed: both scales are paper-white nits, so the blend has no effect |
@@ -209,9 +220,9 @@ The variables near the tone map:
   modifier `MODULE_postfx_tonemapping_Base` sets it to 1 at every time of
   day, which fits the HDR and SDR paths running the gamut-compress LUT
   builders (0xE73565EE, 0xF060605F). Its limits (1.1465, 1.2637, 1.3096),
-  thresholds (0.8145, 0.8018, 0.8799) and power (1.1973) are the same in
-  every weather cycle at every time of day, and no modifier sets them, so
-  they are constant. They are close to ACES 1.3's (1.147, 1.264, 1.312;
+  thresholds (0.8145, 0.8018, 0.8799) and power (1.1973) are the same at
+  every time of day in the 25 weather cycles that set them; the other two
+  don't, and no modifier does, so they are constant. They are close to ACES 1.3's (1.147, 1.264, 1.312;
   0.815, 0.803, 0.880; 1.2) but not equal; the LUT builders read the
   game's values.
 - `postfx_aces_luminance_only_*` and `postfx_aces_saturation_compensation`.

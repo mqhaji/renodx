@@ -21,9 +21,9 @@ A runtime shader is matched to the archived program whose machine code:
 
 Ties are broken by literals only one candidate has (for example the
 QuasiLog shaper's constants against the log shaper's), loop bounds (4, 8
-or 16 adjustment sets) or the number of exports. The machine code is walked instruction by
-instruction from the code offset at 0xC0 of the payload (size at 0xC8) to
-`s_endpgm`.
+or 16 adjustment sets) or the number of exports. The machine code is walked
+instruction by instruction from the code offset at 0xC0 of the payload
+(size at 0xC8) to `s_endpgm`.
 
 | Hash | Name |
 |---|---|

@@ -105,7 +105,7 @@ one file per variant.
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
-| `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs |
+| `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs, with the mod's shoulder changes ([Mod](#mod)) |
 | `customtest35.hlsli` | A customized PsychoV test35, the tone map RenoDX (PsychoV) runs |
 | `post.hlsli` | Math the composite shares with the local exposure grid: the screen tint, the ellipse mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
@@ -383,15 +383,10 @@ four are probably loaded from the game's files rather than created in code.
 
 ## Game settings
 
-[SETTINGS.md](SETTINGS.md) has the details. In short:
-
-- SDR always uses one fixed tone map (ACES 1.0 RRT + 48-nit ODT) and
-  encodes with `pow(Y, 1 / gamma)`, `gamma = 1.6 + 0.0533 * brightness`.
-- HDR peak brightness is the SSTS maximum and the shoulder peak.
-- HDR black level is the SSTS minimum (table, 50 → 0.04 nits) and the
-  output pass's pivot.
-- HDR paper white sets the SSTS mid grey (20 to 50 nits, 35 at 50) and a
-  scale after the tone map (1 at 50). The UI is drawn at paper white.
+[SETTINGS.md](SETTINGS.md) has what the display settings do: SDR's fixed
+tone map and brightness gamma, and in HDR the black level and peak (the
+SSTS's minimum and maximum) and paper white (an exposure shift of the SSTS
+input and a scale in the output pass).
 
 ## Mod
 
@@ -410,16 +405,18 @@ The mod runs with the game in HDR.
 | Deep Shadow | Prism's deep shadow, scaled as `0.1 * value^10`; darkens the deepest shadows |
 | Color Grading | Strength of the game's grading LUTs (the grading LUT and its depth and mask blends), blended toward the ungraded color in linear. Not used by Vanilla and SDR |
 
-SDR, Vanilla+, Prism and PsychoV all run the SDR tone map and keep
+Every tone mapper but Vanilla replaces the game's HDR tone map and keeps
 the frame linear between passes, which the float targets hold more finely
 than encoded values:
 
 1. The HDR tone-map LUT builders and the calibration page
-   (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) run the SDR tone map
-   instead of the HDR one: the 48-nit ODT, dark → dim surround and the
-   chroma boost around 4.8 nits. Prism and PsychoV skip the ACES gamut
-   compression, the RRT, dark → dim surround and the ODT saturation
-   (below). They write linear AP1 nits with white at Game Brightness.
+   (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) write linear AP1 nits
+   with white at Game Brightness. SDR runs the game's SDR tone map (RRT,
+   48-nit ODT, dark → dim surround, ODT saturation, chroma boost around
+   4.8 nits); Vanilla+ runs the same steps with its own curve. Prism and
+   PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
+   and the ODT saturation, and keep the chroma boost (below). Exposure
+   scales the scene first in all but SDR.
 2. The composite runs its last effects (vignette, film grain, night shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
    then returns to linear AP1 nits before the dither. The blur behind menus
@@ -460,6 +457,8 @@ Vanilla+:
 
 - Mid grey at Vanilla+'s value, with 0.94 of its slope there (1.5565 in
   log-log). Prism's anchored contrast eases that slope off above mid grey.
+  Both carry the dark → dim surround power, so they land where they would
+  after it.
 - Prism's anchored C-infinity shoulder at strength 1.5 (Prism's default),
   reaching the peak at the tone-map LUT's input top (+8.14 stops). When
   grading leaves that top below the peak, the shoulder stretches up to it,
@@ -472,11 +471,8 @@ Vanilla+:
 - Highlight intensity rises with log2(peak / Game Brightness), as
   Vanilla+'s upper midtones rise with peak, from a base of 0.12: the fit's
   0.52, lowered by eye.
-- It skips dark -> dim surround, so its mid grey and contrast carry the
-  surround power and land where they would after it.
-- Saturation 0.96 × 0.93: the RRT's saturation and the ODT's, which it
-  also skips. Prism and PsychoV stay within 2% of the chroma they have
-  after the RRT and ODT from -4 to +4 stops.
+- Saturation 0.96 × 0.93, the RRT's and the ODT's: within 2% of the
+  chroma the full RRT and ODT give from -4 to +4 stops.
 
 Prism's guard keeps the saturation its per-channel curve adds inside
 BT.2020. When the shoulder stretches, the guard measures against the color
@@ -492,7 +488,6 @@ tone scale, with Prism's settings:
   graded the same way.
 - Its fit to BT.2020 is contrast trade: colors are unchanged up to 95% of
   the room to each face, then ease onto it.
-- The game's chroma boost still applies, to both.
 
 ## Calibration menu
 
@@ -571,8 +566,7 @@ before and after.
 
 To check the mod:
 
-1. Build the `gta6` target (`cmake --build --preset ninja-x64-release
-   --target gta6`), which writes `build/Release/renodx-gta6.addon64`.
+1. Build the `gta6` target, which writes `renodx-gta6.addon64`.
 2. Put it next to the game's exe with ReShade's add-on build.
 3. In game, turn HDR on, open the RenoDX settings and check that with
    Vanilla the image and the HDR calibration menu look the same as without
@@ -581,5 +575,5 @@ To check the mod:
    2.4 display, at a paused scene with UI on screen.
 5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
    highlights up to Peak Brightness.
-6. Pick Prism and check that it looks close to Vanilla+, and that each
-   grading slider changes the image.
+6. Pick Prism and PsychoV and check that each looks close to Vanilla+,
+   and that each grading slider changes the image.

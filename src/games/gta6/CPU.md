@@ -39,7 +39,7 @@ LUT builders read. `out` offsets are the shaders' byte offsets.
 | 0x70 | SSTS `TsParams` (HDR only) |
 | 0xC4, 0xE8 | display blocks, from tables 0x147b95a40 and 0x147b959a0 at `index * 0x24` |
 | 0x10C, 0x110 | display black = `minPoint.y`, white = `maxPoint.y` |
-| 0x114 | output scale: `1 / midPoint.y`; HDR: `1 / D[0x3C]`, or `1 / (2^D[8] * mid.y)` if `D[0x30]` |
+| 0x114 | output scale: `1 / midPoint.y`; HDR: `1 / D[0x3C]`, or `1 / (2^D[8] * midPoint.y)` if `D[0x30]` (the c9 preset's `midPoint.y`, read before the SSTS replaces it) |
 | 0x118 | use SSTS = `D[0x24]` |
 | 0x11C, 0x120 | `settings[5]`, `settings[4]` (luminance blend, surround gamma) |
 | 0x124 | encoding gamma = `settings[6]` |
@@ -53,7 +53,8 @@ LUT builders read. `out` offsets are the shaders' byte offsets.
 
 - Mode = `settings[8]`. Modes 0-2 copy a 0x70-byte c9 preset from
   0x147b95b50 + `mode * 0x70`. Mode 2 then builds the SSTS with
-  `InitTsParams` 0x1456a6f80 (min `D[0x34]`, max `D[4]`, mid `D[0x40]`).
+  `InitTsParams` 0x1456a6f80 (min `D[0x34]`, max `D[4]`, mid-grey target
+  `D[0x40]`).
   Mode 3 is a custom c9 (stops `settings[0..1]`, max nits `settings[2]`,
   scale `settings[3]`) solved by 0x1428fb7a0; nothing selects it.
 - `CopySettingsPreset` 0x140c384e0 `(settings, index)` copies a 0x3C-byte
@@ -98,7 +99,7 @@ settings, 0x149188cd0 + `index * 0x11e50`.
   `+0x140` from `rdi + 0x11d54`, `+0x14C` from `rdi + 0x11c08` and
   `+0x11c14` (chroma boost, ranges), `+0x134` from `rdi + 0x11d50`,
   `+0x13C` from byte `rdi + 0x11d5c`, `+0x11C` from `rdi + 0x11d60`,
-  `+0x168` (chroma reference nits) = HDR ? mid grey : 4.8.
+  `+0x168` (chroma reference nits) = HDR ? mid-grey target : 4.8.
 - 0x14162ddb0 fills those render-settings fields each frame from the
   globals 0x14ab49b0c-0x14ab49b3c (ODT saturation 0x14ab49b20), with no
   mode index. The globals are in `.bss`; their writer wasn't found.
@@ -134,8 +135,8 @@ and, on a change:
 | 0x149162c7c | black level, nits | 0 | 0x142912c00 |
 | 0x149162c80, c84 | accepted black level | 0, 0.5 | initializer only |
 | 0x149162c88 | black-level slider | 50 | 0x142912bd0 |
-| 0x149162c8c | mid grey, nits | 35 | `SetPaperWhite`, `SetPeak` |
-| 0x149162c90 | mid-grey offset input | 50 | initializer only |
+| 0x149162c8c | mid-grey target, nits | 35 | `SetPaperWhite`, `SetPeak` |
+| 0x149162c90 | mid-grey target offset input | 50 | initializer only |
 | 0x149162ca0 | | | 0x145785c99 (visual settings) |
 | 0x149162ca5 | custom white point (output scale switch) | 0 | initializer only |
 | 0x149162cb8 | 1 / SDR brightness gamma, set every frame | 0.4545 (1 / 2.2) | 0x14011f8e0, from the frame end and 0x1417bfb69 |
@@ -146,13 +147,13 @@ and, on a change:
 - Black-level table: 21 floats at 0x146300710, read by 0x142912b90
   (`table[min(slider / 5, 20)]`).
 - `PaperWhiteFromSliders` 0x1429128f0 `(&paper_white, &mid, 0x149162c90,
-  slider, peak)`: mid grey, then the reference from 0x142912b70, then
+  slider, peak)`: the mid-grey target, then the reference from 0x142912b70, then
   paper white. Constants at 0x146163fb0-0x146163fc8 (log2 of 50, 35, 20,
   15 and 60, and the stop offsets).
 - `EvalReference` 0x1456a6f30 `(min, max, mid)`: `InitTsParams`, then
   0x1456a7540 evaluates the SSTS at `log10(x) = 0.3991865` (0.18 · 2^3.8).
 - `Ratio` 0x1456a6f10: `(a - b) / max(c - b, 1e-6)`.
-- Getters: 0x140120130 mid grey, 0x1401201a0 output scale divisor,
+- Getters: 0x140120130 mid-grey target, 0x1401201a0 output scale divisor,
   0x1401201b0 ratio (computes it if negative).
 - Visual settings at startup: 0x145785bf0 reads entries by name hash with
   0x14501aca0 `(hash, default)`.
@@ -164,9 +165,14 @@ with constants at 0x146163670: 2.473931 (`-log2(0.18)`), 0.3991865,
 1.197559, mid (0.18, 4.8, 1.55), `lookup_ACESmax` 0.4312652, -0.7250609,
 8.5 (to 15 stops), `lookup_ACESmin` 0.4345880, 1.738352, 8.5.
 
-- If mid ≠ 4.8 (constant 0x14615da20): builds temporary params with the
-  same min and max (0x1456a7040), inverts them at mid (0x1456a76e0), and
-  shifts the x points by that exposure (0x1456a7150).
+- 0x1456a7040 raises min to at least 1e-5 nits (`vmaxss` at 0x1456a707d)
+  before the min stop and the min point use it, so black level 0 doesn't
+  reach `log10(0)`.
+- The curve's mid point stays at the constants above (0x146163680); the
+  `mid` argument is only an exposure target. If it isn't 4.8 (constant
+  0x14615da20), the function builds temporary params with the same min and
+  max (0x1456a7040), inverts them at the target (0x1456a76e0), and shifts
+  the x points by that exposure (0x1456a7150).
 
 ## Render settings fields
 
@@ -183,7 +189,7 @@ copy):
 | 0x11be8 | custom white point switch |
 | 0x11bec | black level |
 | 0x11bf4 | output scale divisor |
-| 0x11bf8 | mid grey |
+| 0x11bf8 | mid-grey target |
 | 0x11bfc | ratio |
 | 0x11d24, 0x11d34 | paper white |
 | 0x11d2c | 0.6 |
@@ -253,7 +259,7 @@ The HDR buffer (0xA0 bytes, built at `rsp + 0x30`):
 | 0x80 | custom white point switch |
 | 0x84 | 4.39e-5 |
 | 0x8C | input scale = output scale divisor (1) |
-| 0x90 | mid grey |
+| 0x90 | mid-grey target |
 | 0x94 | output scale = ratio |
 
 The display buffer (0x68 bytes, `rsp + 0xE0`, from 0x1401201e0): two

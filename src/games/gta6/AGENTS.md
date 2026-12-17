@@ -26,8 +26,8 @@ shaders, not tied to this build's hashes.
   keeping the frame linear between passes.
 - `prism.hlsl` is a copy of Prism with mod changes (the shoulder that
   stretches to the peak and its guard reference). `customtest35.hlsli` is
-  a customized version of PsychoV's `test35.hlsl`, copied here unchanged.
-  Note changes to either in the README.
+  a customized version of PsychoV's `test35.hlsl`, copied in as is. Note
+  any mod change to either file in the README.
 
 ## Docs
 
