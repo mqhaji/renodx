@@ -16,9 +16,9 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
   uint histogram = (thread.x * 8u + thread.y) * BIN_COUNT;
   for (uint i = 0; i < BIN_COUNT; ++i) histograms[histogram + i] = 0u;
 
-  uint slot = PassSlot();
-  Texture2D<float4> exposure = ResourceDescriptorHeap[SlotDescriptor(slot)];
-  Texture2D<float4> scene = ResourceDescriptorHeap[SlotDescriptor(slot + 32u)];
+  uint slot = GetPassSlot();
+  Texture2D<float4> exposure = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
+  Texture2D<float4> scene = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
   SlotBuffer params = LoadSlotBuffer(slot + 128u);
 
   // Exposure texel 4 holds the luminance range; texels 2 and 3 feed the tint.
@@ -38,25 +38,25 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
 
   for (uint row = 0; row < 64u; row += 8u) {
     uint y = SV_GroupID.y * 64u + thread.y + row;
-    float3 tint_down = ScreenTintDown(params, 16u, exposure_2, y + 0.5f, screen.y);
+    float3 tint_down = ComputeScreenTintDown(params, 16u, exposure_2, y + 0.5f, screen.y);
 
     for (uint column = 0; column < 64u; column += 8u) {
       uint x = SV_GroupID.x * 64u + thread.x + column;
       if (x >= size.x || y >= size.y) continue;
 
       float2 position = float2(x, y) + 0.5f;
-      float3 tint_across = ScreenTintAcross(params, 16u, exposure_3, position.x, screen.x);
+      float3 tint_across = ComputeScreenTintAcross(params, 16u, exposure_3, position.x, screen.x);
       float3 color = scene.SampleLevel(s0, position * screen.xy, 0).rgb * tint_down * tint_across;
 
       // Blend toward a second image, by a mask that eases out from an ellipse.
       if (asint(blend_weights.x) != 0) {
-        float mask = asint(mask_strength) != 0 ? EllipseMask(EllipseDistance(params, 16u, position, screen.xy)) * mask_strength : 0.f;
-        Texture2D<float4> blend = ResourceDescriptorHeap[SlotDescriptor(slot + 64u)];
+        float mask = asint(mask_strength) != 0 ? ComputeEllipseMask(ComputeEllipseDistance(params, 16u, position, screen.xy)) * mask_strength : 0.f;
+        Texture2D<float4> blend = ResourceDescriptorHeap[GetSlotDescriptor(slot + 64u)];
         float3 blend_color = blend.SampleLevel(s0, position * screen.xy, 0).rgb;
         color = mad(blend_color - color, saturate(mad(saturate(mask), blend_weights.y, blend_weights.x)), color);
       }
 
-      float luminance = min(max(luminance_range.x, ExposureLuminance(color * scale)), luminance_range.y);
+      float luminance = min(max(luminance_range.x, ComputeExposureLuminance(color * scale)), luminance_range.y);
       float t = (log2(luminance + 1e-8f) - log_min) * (1.f / log_range);
 
       // Split between the two nearest bins.
@@ -85,6 +85,6 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
       log_sum = mad(mad(entry_weight * log_min, inverse_range, (packed >> 16) * (1.f / 512.f)), range, log_sum);
     }
   }
-  RWTexture3D<float4> grid = ResourceDescriptorHeap[SlotDescriptor(slot + 96u)];
+  RWTexture3D<float4> grid = ResourceDescriptorHeap[GetSlotDescriptor(slot + 96u)];
   grid[uint3(SV_GroupID.xy, bin)] = float4(log_sum, weight, log_sum, log_sum);
 }

@@ -12,10 +12,10 @@ float4 main(
     precise noperspective float4 SV_Position: SV_Position,
     linear float4 COLOR: COLOR,
     linear float2 TEXCOORD: TEXCOORD) : SV_Target {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer display = LoadParamBuffer(slot);
-  Texture2DArray<float4> noise_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 32u)];
-  Texture2D<float4> frame_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 64u)];
+  Texture2DArray<float4> noise_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
+  Texture2D<float4> frame_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 64u)];
   SlotBuffer hdr = LoadSlotBuffer(slot + 96u);
   SlotBuffer draw = LoadSlotBuffer(slot + 128u);
 

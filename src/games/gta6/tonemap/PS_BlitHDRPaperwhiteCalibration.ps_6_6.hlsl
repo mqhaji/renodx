@@ -7,9 +7,9 @@ float4 main(
     precise noperspective float4 SV_Position: SV_Position,
     linear float4 COLOR: COLOR,
     linear float2 TEXCOORD: TEXCOORD) : SV_Target {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer params = LoadParamBuffer(slot);
-  Texture2D<float4> scene_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 32u)];
+  Texture2D<float4> scene_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
 
   float3 scene = scene_texture.SampleLevel(s0, TEXCOORD, 0.f).rgb;
 

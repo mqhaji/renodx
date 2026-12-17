@@ -21,10 +21,10 @@ static const uint LUT_GAMUT_POWER = 40;
 
 [numthreads(16, 16, 1)]
 void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer params = LoadParamBuffer(slot);
   SlotBuffer lut = LoadSlotBuffer(slot + 64u);
-  RWTexture3D<float4> output = ResourceDescriptorHeap[SlotDescriptor(slot + 32u)];
+  RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
 
   // --- Texel coordinates -> linear BT.709 ---
   float4 coding = asfloat(lut.Uint4(LUT_CODING));
@@ -43,7 +43,7 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
 #if LUT_GAMUT_COMPRESSION
   // Prism and PsychoV handle wide-gamut input themselves.
   if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_PRISM && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_PSYCHOV) {
-    float3 ap1 = AcesGamutCompress(
+    float3 ap1 = ApplyAcesGamutCompression(
         mul(renodx::color::AP0_TO_AP1_MAT, aces),
         lut.Float3(LUT_GAMUT_LIMITS), lut.Float3(LUT_GAMUT_THRESHOLDS), lut.Float(LUT_GAMUT_POWER));
     aces = mul(renodx::color::AP1_TO_AP0_MAT, ap1);

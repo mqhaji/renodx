@@ -98,12 +98,12 @@ float ApplyOdtToneScale(float x, ToneMapConfig config, SlotBuffer params) {
   if (log_x <= log_min_x) {
     log_y = slopes.x * log_x + (log10(min_point.y) - slopes.x * log_min_x);
   } else if (log_x < log_max_x) {
-    bool low = log_x < log_mid_x;
-    float knot_coord = low ? segments * (log_x - log_min_x) / (log_mid_x - log_min_x)
-                           : segments * (log_x - log_mid_x) / (log_max_x - log_mid_x);
+    bool is_below_mid = log_x < log_mid_x;
+    float knot_coord = is_below_mid ? segments * (log_x - log_min_x) / (log_mid_x - log_min_x)
+                                    : segments * (log_x - log_mid_x) / (log_max_x - log_mid_x);
     int j = int(knot_coord);
     float t = knot_coord - j;
-    float3 cf = params.Float3((low ? coefs_low : coefs_high) + j * 4);
+    float3 cf = params.Float3((is_below_mid ? coefs_low : coefs_high) + j * 4);
     log_y = dot(float3(t * t, t, 1.f), mul(renodx::tonemap::aces::M, cf));
   } else {
     log_y = slopes.y * log_x + (log10(max_point.y) - slopes.y * log_max_x);
@@ -235,12 +235,12 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // or Vanilla+'s, Prism's or PsychoV's tone scale.
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
   if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
-    bool sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
+    bool use_sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
     bool use_prism = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM;
     bool use_psychov = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV;
     ToneMapConfig config;
-    config.odt = sdr ? ODT_C9_48_NITS : ODT_VANILLA_PLUS;
-    config.black = sdr ? 0.02f : 0.f;  // Vanilla+'s curve holds its own black
+    config.odt = use_sdr ? ODT_C9_48_NITS : ODT_VANILLA_PLUS;
+    config.black = use_sdr ? 0.02f : 0.f;  // Vanilla+'s curve holds its own black
     config.white = 48.f;
     config.reference_nits = 4.8f;
     config.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
@@ -249,14 +249,14 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       config.odt = use_prism ? ODT_PRISM : ODT_PSYCHOV;
       config.prism_config = prism::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS,
                                                 params.Float(PARAM_SURROUND_GAMMA), params.Float(PARAM_ODT_SATURATION));
-    } else if (!sdr) {
+    } else if (!use_sdr) {
       config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
     }
-    if (!sdr) aces *= RENODX_TONE_MAP_EXPOSURE;
+    if (!use_sdr) aces *= RENODX_TONE_MAP_EXPOSURE;
     // Prism and PsychoV carry the surround and saturation steps themselves.
     float3 linear_cv = use_prism || use_psychov ? ApplyToneMap(aces, config, params) / config.white
                                                 : ToneMapToLinearCv(aces, config, params);
-    if (sdr) {
+    if (use_sdr) {
       float3 xyz = mul(renodx::color::D60_TO_D65_MAT, mul(renodx::color::AP1_TO_XYZ_MAT, linear_cv));
       float3 bt709 = mul(params.Float3x3(PARAM_DISPLAY + DISPLAY_XYZ_TO_DISPLAY), xyz);
       linear_cv = mul(renodx::color::BT709_TO_AP1_MAT, saturate(bt709));

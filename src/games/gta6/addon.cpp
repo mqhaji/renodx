@@ -22,7 +22,7 @@ ShaderInjectData shader_injection;
 
 constexpr float FALLBACK_PEAK_NITS = 1000.f;
 float peak_nits_default = FALLBACK_PEAK_NITS;
-bool peak_nits_default_initialized = false;
+bool is_peak_nits_default_initialized = false;
 renodx::utils::settings::Setting* tone_map_peak_nits_setting = nullptr;
 
 // The shader files are named after the game's shaders; the PC build's hashes
@@ -328,8 +328,8 @@ renodx::utils::settings::Settings settings = {
 };
 
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
-  if (peak_nits_default_initialized) return;
-  peak_nits_default_initialized = true;
+  if (is_peak_nits_default_initialized) return;
+  is_peak_nits_default_initialized = true;
   const auto detected_peak_nits = renodx::utils::swapchain::GetPeakNits(swapchain);
   tone_map_peak_nits_setting->can_reset = detected_peak_nits.has_value() && *detected_peak_nits > 0.f;
   peak_nits_default = (tone_map_peak_nits_setting->can_reset ? *detected_peak_nits : FALLBACK_PEAK_NITS);
@@ -361,7 +361,7 @@ void OnPresetOff() {
   });
 }
 
-bool initialized = false;
+bool is_initialized = false;
 
 }  // namespace
 
@@ -373,7 +373,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(h_module)) return FALSE;
 
-      if (!initialized) {
+      if (!is_initialized) {
         renodx::mods::shader::force_pipeline_cloning = true;
 
         renodx::mods::shader::expected_constant_buffer_index = 0;
@@ -381,7 +381,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         renodx::mods::shader::expected_constant_buffer_space = 50;
         renodx::mods::shader::use_root_signature_cbv = true;
 
-        initialized = true;
+        is_initialized = true;
       }
 
       reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);

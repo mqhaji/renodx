@@ -41,27 +41,34 @@ static const float GRADE_LUT_BLACK = 0.00310505204834044f;  // QUASI_LOG_BLACK +
 static const float GRADE_LUT_SCALE = 0.06926407665f;        // 32 / 33 / QUASI_LOG_STOPS
 static const float GRADE_LUT_OFFSET = 0.592205286f;
 
-float3 LutCoordinate(float3 code, float size) {
+float3 ComputeLutCoordinate(float3 code, float size) {
   return mad((size - 1.f) * (1.f / size), code, 0.5f * (1.f / size));
 }
 
-float Bt709Luminance(float3 color) {
+float ComputeBt709Luminance(float3 color) {
   return mad(0.0722f, color.b, mad(0.2126f, color.r, 0.7152f * color.g));
 }
 
-// x / (k + x) and its inverse.
-float3 Compress(float3 color, float k) {
-  return color * (1.f / (k + color));
+// x / (white + x) and its inverse.
+float3 ApplyReinhard(float3 color, float white) {
+  return color * (1.f / (white + color));
 }
 
-float3 Expand(float3 color, float k) {
-  return k * color * (1.f / max(1e-6f, 1.f - color));
+float3 InvertReinhard(float3 color, float white) {
+  return white * color * (1.f / max(1e-6f, 1.f - color));
+}
+
+// The game's HDR gives the white point of x / (white + x) in nits. When the
+// effects run on SDR-encoded values (gamma 2.4, 1 at Game Brightness), the
+// white point is encoded the same way.
+float EncodeWhiteForEffects(float white_nits, bool use_sdr_effects) {
+  return use_sdr_effects ? pow(white_nits / RENODX_DIFFUSE_WHITE_NITS, 1.f / 2.4f) : white_nits;
 }
 
 // Exposure in EV that brings a luminance to the target, then limited and
 // compressed. The target is either a fit (P896, P912) or, with P1040, a key
 // over the luminance plus a gain times a fixed value or a curve of that EV.
-float ExposureFromLuminance(float luminance, bool use_key, SlotBuffer params, Texture1D<float4> curve) {
+float ComputeExposureFromLuminance(float luminance, bool use_key, SlotBuffer params, Texture1D<float4> curve) {
   float ev;
   if (!use_key) {
     float4 fit = params.Float4(896);
@@ -84,7 +91,7 @@ float ExposureFromLuminance(float luminance, bool use_key, SlotBuffer params, Te
 
 // A depth window for the LUT blends: rises from `start`, falls after `end`,
 // plus a bias.
-float DepthWeight(SlotBuffer blends, uint offset, float depth) {
+float ComputeDepthWeight(SlotBuffer blends, uint offset, float depth) {
   float start = blends.Float(offset);
   float rise = blends.Float(offset + 4u);
   float end = blends.Float(offset + 8u);
@@ -99,7 +106,7 @@ static const float FILM_GRAIN_OFFSETS[8] = { 0.07f, 0.11f, 0.13f, 0.17f, 0.19f, 
 // frac(sin(dot(p, (25.9796, 156.466))) * 43758.5469), with the sine in turns
 // reduced to -0.5..0.5 as the console computes it: the hash amplifies any
 // rounding difference.
-float SineHash(float2 p) {
+float ComputeSineHash(float2 p) {
   precise float angle = mad(25.97960090637207f, p.x, 156.46600341796875f * p.y);
   precise float turns = mad(angle, 0.15915493667125702f, -trunc(angle * 0.15915493667125702f));
   turns -= round(turns);
@@ -125,41 +132,41 @@ float4 main(
   float2 uv = TEXCOORD.xy;
   uint2 pixel = uint2(SV_Position.xy);
   SlotBuffer params = LoadSlotBuffer(slot + 1344u);
-  Texture2D<float4> exposure_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 128u)];
+  Texture2D<float4> exposure_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 128u)];
   float scale = LoadParamBuffer(frame_slot + 128u).Float(0);
   uint noise_slice = LoadParamBuffer(frame_slot + 192u).Uint(1520) & 31u;
-  Texture2DArray<float4> noise_texture = ResourceDescriptorHeap[SlotDescriptor(frame_slot + 672u)];
+  Texture2DArray<float4> noise_texture = ResourceDescriptorHeap[GetSlotDescriptor(frame_slot + 672u)];
   bool use_luts = asint(params.Float4(1296).y) != 0;
 
   // --- Scene ---
-  Texture2D<float4> scene_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1216u)];
+  Texture2D<float4> scene_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1216u)];
   float3 color = scene_texture.Sample(s1, uv).rgb;
 #if COMPOSITE_NMB
-  Texture2D<float4> nmb_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 320u)];
+  Texture2D<float4> nmb_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 320u)];
   float4 nmb = nmb_texture.SampleLevel(s2, uv, 0.f);
   color = mad(1.f - nmb.a, color, nmb.rgb);
 #endif
-  color *= ScreenTintDown(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
-  color *= ScreenTintAcross(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
+  color *= ComputeScreenTintDown(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
+  color *= ComputeScreenTintAcross(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
 
   // The ellipse mask feeds the image blend and the spot tint.
   float4 spot_tint = params.Float4(608);  // xyz: tint, w: strength
-  float ellipse = asint(spot_tint.w) != 0 ? EllipseMask(EllipseDistance(params, 592u, uv, 1.f)) * spot_tint.w : 0.f;
+  float ellipse = asint(spot_tint.w) != 0 ? ComputeEllipseMask(ComputeEllipseDistance(params, 592u, uv, 1.f)) * spot_tint.w : 0.f;
 
   float4 blend_weights = params.Float4(80);
   if (asint(blend_weights.x) != 0) {
-    Texture2D<float4> blend_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1152u)];
+    Texture2D<float4> blend_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1152u)];
     float3 blend = blend_texture.Sample(s1, uv).rgb;
     color = mad(blend - color, saturate(mad(saturate(ellipse), blend_weights.y, blend_weights.x)), color);
   }
 
   color *= scale;
-  float luminance = ExposureLuminance(color);
+  float luminance = ComputeExposureLuminance(color);
 
 #if COMPOSITE_NOISE
   // Grain from a tiling texture, scaled by luminance.
   float4 grain = params.Float4(96);  // xy: offset, z: strength, w: tiling
-  Texture2D<float4> grain_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 608u)];
+  Texture2D<float4> grain_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 608u)];
   float2 grain_uv = min(frac(mad(grain.w, float2(1.6f, 0.9f) * uv, grain.xy)), 0.99999994f);
   float grain_noise = (grain_texture.Sample(s1, grain_uv).w - 0.5f) * luminance;
   color = max(0.5f * color, mad(grain.z, grain_noise, color));
@@ -175,23 +182,23 @@ float4 main(
     bool use_key = asint(params.Float(1040)) != 0;
     float2 weights = params.Float4(992).zw;
     if (use_key) {
-      Buffer<float4> weights_buffer = ResourceDescriptorHeap[SlotDescriptor(slot)];
+      Buffer<float4> weights_buffer = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
       weights = weights_buffer[0].xy;
     }
     weights = saturate(weights);
     if (any(weights != 0.f)) {
       // Blend from the vertex shader's EV toward the exposure image's, then
       // toward this pixel's.
-      Texture2D<float4> image_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 256u)];
-      Texture1D<float4> curve = ResourceDescriptorHeap[SlotDescriptor(slot + 448u)];
+      Texture2D<float4> image_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 256u)];
+      Texture1D<float4> curve = ResourceDescriptorHeap[GetSlotDescriptor(slot + 448u)];
       float2 image_range = params.Float4(1072).yz;
-      float image = clamp(ExposureLuminance(scale * image_texture.Sample(s1, uv).rgb), image_range.x, image_range.y);
-      float ev = mad(weights.x, ExposureFromLuminance(image, use_key, params, curve) - TEXCOORD1, TEXCOORD1);
-      ev = mad(weights.y, ExposureFromLuminance(luminance, use_key, params, curve) - ev, ev);
+      float image = clamp(ComputeExposureLuminance(scale * image_texture.Sample(s1, uv).rgb), image_range.x, image_range.y);
+      float ev = mad(weights.x, ComputeExposureFromLuminance(image, use_key, params, curve) - TEXCOORD1, TEXCOORD1);
+      ev = mad(weights.y, ComputeExposureFromLuminance(luminance, use_key, params, curve) - ev, ev);
       exposure = exp2(ev);
     }
 
-    Buffer<float4> filmic = ResourceDescriptorHeap[SlotDescriptor(slot + 32u)];
+    Buffer<float4> filmic = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
     float4 a = filmic[0];
     float4 b = filmic[1];
     float3 x = max(0.f, color * exposure);
@@ -211,8 +218,8 @@ float4 main(
       float log_min = log2(1e-8f + range.x);
       float log_max = log2(1e-8f + range.y);
       float bin = mad(0.96875f * (log_luminance - log_min), 1.f / max(1e-8f, log_max - log_min), 0.015625f);
-      Texture3D<float4> grid_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1184u)];
-      Texture2D<float4> blurred_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 928u)];
+      Texture3D<float4> grid_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1184u)];
+      Texture2D<float4> blurred_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 928u)];
       float2 cell = grid_texture.Sample(s1, float3(uv, bin)).xy;
       float blurred = blurred_texture.Sample(s1, uv).x;
       float average = cell.y < 0.001f ? blurred : cell.x * (1.f / cell.y);
@@ -226,8 +233,8 @@ float4 main(
     // --- Bloom, jittered by blue noise ---
     float4 bloom_params = params.Float4(64);  // x: strength, y: jitter
     float2 jitter = LoadSlotBuffer(slot + 1312u).Float2(64) * bloom_params.y;
-    float2 noise = float2(BlueNoise(noise_texture, pixel, noise_slice, false), BlueNoise(noise_texture, pixel.yx, noise_slice, false));
-    Texture2D<float4> bloom_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1248u)];
+    float2 noise = float2(SampleBlueNoise(noise_texture, pixel, noise_slice, false), SampleBlueNoise(noise_texture, pixel.yx, noise_slice, false));
+    Texture2D<float4> bloom_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1248u)];
     float3 bloom = scale * bloom_texture.Sample(s2, mad(jitter, noise, uv)).rgb;
     color = max(0.f, mad(bloom_params.x, bloom, local_exposure * color) * TEXCOORD.z);
 
@@ -242,7 +249,7 @@ float4 main(
     if (asint(curves.x) != 0) {
       float4 ends = params.Float4(1328);  // x/y: range, z/w: values at the ends
       float2 slopes = params.Float2(1344);
-      Texture1D<float4> curve_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 704u)];
+      Texture1D<float4> curve_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 704u)];
       [unroll]
       for (uint i = 0; i < 3u; ++i) {
         if (color[i] < ends.x) {
@@ -256,24 +263,24 @@ float4 main(
     }
 
     // --- Grading LUT, then LUTs blended in by depth and by a mask ---
-    Texture3D<float4> grading_lut = ResourceDescriptorHeap[SlotDescriptor(slot + 576u)];
+    Texture3D<float4> grading_lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + 576u)];
     float3 code = grading_lut.SampleLevel(s1, mad(log2(color + GRADE_LUT_BLACK), GRADE_LUT_SCALE, GRADE_LUT_OFFSET), 0.f).rgb;
 
     SlotBuffer blends = LoadParamBuffer(slot + 96u);
     if (asint(blends.Uint(0)) >= 1) {
-      Texture2D<float4> depth_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1024u)];
+      Texture2D<float4> depth_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1024u)];
       float4 depth_params = params.Float4(0);
       float depth = depth_params.z * (1.f / (depth_params.w + 1.f - depth_texture.SampleLevel(s0, uv, 0.f).x));
 
-      Texture3D<float4> depth_lut = ResourceDescriptorHeap[SlotDescriptor(slot + 768u)];
-      float3 depth_code = depth_lut.SampleLevel(s1, LutCoordinate(code, 33.f), 0.f).rgb;
-      code = mad(depth_code - code, DepthWeight(blends, 16u, depth), code);
+      Texture3D<float4> depth_lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + 768u)];
+      float3 depth_code = depth_lut.SampleLevel(s1, ComputeLutCoordinate(code, 33.f), 0.f).rgb;
+      code = mad(depth_code - code, ComputeDepthWeight(blends, 16u, depth), code);
 
-      Texture3D<float4> masked_lut = ResourceDescriptorHeap[SlotDescriptor(slot + 192u)];
-      Texture2D<float4> mask_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1120u)];
-      float3 masked_code = masked_lut.SampleLevel(s1, LutCoordinate(code, 33.f), 0.f).rgb;
-      float mask = Bt709Luminance(mask_texture.Sample(s1, uv).rgb);
-      code = mad((masked_code - code) * DepthWeight(blends, 36u, depth), mask, code);
+      Texture3D<float4> masked_lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + 192u)];
+      Texture2D<float4> mask_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1120u)];
+      float3 masked_code = masked_lut.SampleLevel(s1, ComputeLutCoordinate(code, 33.f), 0.f).rgb;
+      float mask = ComputeBt709Luminance(mask_texture.Sample(s1, uv).rgb);
+      code = mad((masked_code - code) * ComputeDepthWeight(blends, 36u, depth), mask, code);
     }
 
     // RenoDX's tone mappers blend the graded color toward the ungraded one in linear.
@@ -284,14 +291,14 @@ float4 main(
     // --- Tone-map LUT ---
     // Same shaper; the game decodes the code and encodes it again, which only
     // floors codes far below black.
-    Texture3D<float4> tonemap_lut = ResourceDescriptorHeap[SlotDescriptor(slot + 992u)];
+    Texture3D<float4> tonemap_lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + 992u)];
     float3 tonemap_code = mad(1.f / QUASI_LOG_STOPS, log2(mad(QUASI_LOG_GREY, exp2(QUASI_LOG_STOPS * (code - QUASI_LOG_GREY_CODE)), 1e-7f)),
                               QUASI_LOG_GREY_CODE - log2(QUASI_LOG_GREY) / QUASI_LOG_STOPS);
-    color = tonemap_lut.SampleLevel(s1, LutCoordinate(tonemap_code, lut_params.z), 0.f).rgb;
+    color = tonemap_lut.SampleLevel(s1, ComputeLutCoordinate(tonemap_code, lut_params.z), 0.f).rgb;
   }
 
-  bool sdr_effects = use_luts && RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA;
-  if (sdr_effects) {
+  bool use_sdr_effects = use_luts && RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA;
+  if (use_sdr_effects) {
     color = renodx::color::gamma::EncodeSafe(mul(renodx::color::AP1_TO_BT709_MAT, color) / RENODX_DIFFUSE_WHITE_NITS, 2.4f);
   }
 
@@ -299,16 +306,17 @@ float4 main(
   // With a white above 1 the blend runs on x / (white + x).
   float4 vignette = params.Float4(544);  // xyz: color, w: strength
   if (asint(vignette.w) != 0) {
-    Texture1D<float4> vignette_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 160u)];
-    float amount = vignette.w * vignette_texture.Sample(s1, saturate(EllipseDistance(params, 528u, uv, 1.f))).w;
+    Texture1D<float4> vignette_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 160u)];
+    float amount = vignette.w * vignette_texture.Sample(s1, saturate(ComputeEllipseDistance(params, 528u, uv, 1.f))).w;
     float white = params.Float4(576).z;
+    float compression_white = EncodeWhiteForEffects(white, use_sdr_effects);
     float3 target = vignette.rgb;
     if (white > 1.f) {
-      color = Compress(color, white);
+      color = ApplyReinhard(color, compression_white);
       target = clamp(target, 0.f, 0.5f);
     }
     color = mad(target - color, amount, color);
-    if (white > 1.f) color = Expand(color, white);
+    if (white > 1.f) color = InvertReinhard(color, compression_white);
   }
 
   // --- Legacy sRGB encode ---
@@ -322,8 +330,8 @@ float4 main(
 #if COMPOSITE_NOISE
   // --- Procedural film grain ---
   // Eight sine hashes of the moving screen position, averaged, then blended
-  // in additively, as soft light or as overlay, optionally on x / (k + x).
-  float4 film = params.Float4(144);  // x: on, y: k, z: soft light, w: overlay
+  // in additively, as soft light or as overlay, optionally on x / (white + x).
+  float4 film = params.Float4(144);  // x: on, y: compression white, z: soft light, w: overlay
   if (asint(film.x) != 0) {
     float4 film_noise = params.Float4(112);  // x: time, z: offset, w: tiling
     float4 film_blend = params.Float4(128);  // x: strength, y: less in highlights, z: compress, w: blend (else grain only)
@@ -331,17 +339,18 @@ float4 main(
     precise float sum = 0.f;
     [unroll]
     for (uint i = 0; i < 8u; ++i) {
-      sum += SineHash(mad(FILM_GRAIN_OFFSETS[i], film_noise.x, position));
+      sum += ComputeSineHash(mad(FILM_GRAIN_OFFSETS[i], film_noise.x, position));
     }
     float film_grain = saturate(mad(0.125f, sum, film_noise.z));
 
     if (asint(film_blend.w) == 0) {
       color = film_grain;
     } else {
-      bool compress = asint(film_blend.z) != 0;
-      if (compress) color = Compress(color, film.y);
+      bool use_compression = asint(film_blend.z) != 0;
+      float compression_white = EncodeWhiteForEffects(film.y, use_sdr_effects);
+      if (use_compression) color = ApplyReinhard(color, compression_white);
       if (asint(film_blend.y) != 0) {
-        float bt709 = Bt709Luminance(color);
+        float bt709 = ComputeBt709Luminance(color);
         film_grain = mad(bt709 * bt709 * (-0.5f * film_grain), bt709, film_grain);
       }
       if (asint(film.z) != 0) {
@@ -356,7 +365,7 @@ float4 main(
       } else {
         color = max(0.025f * color, film_blend.x * (film_grain - 0.5f) + color);
       }
-      if (compress) color = Expand(color, film.y);
+      if (use_compression) color = InvertReinhard(color, compression_white);
     }
   }
 #endif
@@ -381,21 +390,21 @@ float4 main(
     float4 frame = params.Float4(1168);
     float2 divisor = float2(mad(frame.y - frame.x, uv.x, frame.x), mad(frame.z - frame.w, uv.y, frame.w));
     float2 overlay_uv = mad(overlay.z * (uv - 0.5f), 1.f / divisor.yx, 0.5f - overlay.xy);
-    Texture2D<float4> overlay_texture = ResourceDescriptorHeap[SlotDescriptor(slot + 1056u)];
+    Texture2D<float4> overlay_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1056u)];
     color = mad(overlay.w, overlay_texture.Sample(s1, overlay_uv).rgb - color, color);
   }
 
-  if (sdr_effects) {
+  if (use_sdr_effects) {
     if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) color = saturate(color);
     color = mul(renodx::color::BT709_TO_AP1_MAT, renodx::color::gamma::DecodeSafe(color, 2.4f) * RENODX_DIFFUSE_WHITE_NITS);
   }
 
   // --- Dither ---
   // With the flag: triangular noise and no clamp.
-  float alpha = ExposureLuminance(color);
-  bool unclamped = output_flags.Uint(12) != 0;
-  color = mad(params.Float3(384), BlueNoise(noise_texture, pixel, noise_slice, unclamped), color);
-  return unclamped ? float4(color, alpha) : saturate(float4(color, alpha));
+  float alpha = ComputeExposureLuminance(color);
+  bool use_unclamped_dither = output_flags.Uint(12) != 0;
+  color = mad(params.Float3(384), SampleBlueNoise(noise_texture, pixel, noise_slice, use_unclamped_dither), color);
+  return use_unclamped_dither ? float4(color, alpha) : saturate(float4(color, alpha));
 }
 
 #endif  // SRC_GAMES_GTA6_COMPOSITE_COMPOSITE_HLSLI_

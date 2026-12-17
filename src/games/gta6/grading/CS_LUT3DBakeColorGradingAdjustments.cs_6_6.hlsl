@@ -47,7 +47,7 @@ static const float3x3 LMS_TO_XYZ = renodx::math::Invert3x3(XYZ_TO_LMS);
 
 // CIE daylight locus (Kang et al. 2002), with the temperature corrected for
 // the revised second radiation constant.
-float2 DaylightChromaticity(float temperature) {
+float2 ComputeDaylightChromaticity(float temperature) {
   temperature *= 1.4388f / 1.438f;
   float t = 1.f / temperature;
   float x = temperature > 7000.f
@@ -57,7 +57,7 @@ float2 DaylightChromaticity(float temperature) {
 }
 
 // Planckian locus in CIE 1960 uv (Krystek 1985), and its slope.
-float2 PlanckianUv(float t, out float2 slope) {
+float2 ComputePlanckianUv(float t, out float2 slope) {
   float u_num = mad(t, mad(t, 1.28641212e-7f, 1.54118254e-4f), 0.860117757f);
   float u_den = mad(t, mad(t, 7.08145163e-7f, 8.42420235e-4f), 1.f);
   float v_num = mad(t, mad(t, 4.20481691e-8f, 4.22806245e-5f), 0.317398726f);
@@ -68,33 +68,33 @@ float2 PlanckianUv(float t, out float2 slope) {
   return float2(u_num / u_den, v_num / v_den);
 }
 
-float2 UvToXy(float2 uv) {
+float2 ConvertUvToXy(float2 uv) {
   return float2(3.f * uv.x, 2.f * uv.y) / mad(-8.f, uv.y, mad(uv.x, 2.f, 4.f));
 }
 
-float2 WhiteChromaticity(float temperature) {
+float2 ComputeWhiteChromaticity(float temperature) {
   float2 slope;
-  return temperature >= 4000.f ? DaylightChromaticity(temperature) : UvToXy(PlanckianUv(temperature, slope));
+  return temperature >= 4000.f ? ComputeDaylightChromaticity(temperature) : ConvertUvToXy(ComputePlanckianUv(temperature, slope));
 }
 
-float2 ReferenceWhite(float temperature) {
-  return temperature == 6500.f ? D65_WHITE : WhiteChromaticity(temperature);
+float2 ComputeReferenceWhite(float temperature) {
+  return temperature == 6500.f ? D65_WHITE : ComputeWhiteChromaticity(temperature);
 }
 
 // The white of a temperature, moved along its isotherm by the tint.
-float2 TintedWhite(float temperature, float tint) {
+float2 ComputeTintedWhite(float temperature, float tint) {
   float2 slope;
-  float2 uv = PlanckianUv(temperature, slope);
+  float2 uv = ComputePlanckianUv(temperature, slope);
   float2 tinted_uv = uv + 0.05f * tint * float2(slope.y, -slope.x) * rsqrt(dot(slope, slope));
-  return WhiteChromaticity(temperature) + UvToXy(tinted_uv) - UvToXy(uv);
+  return ComputeWhiteChromaticity(temperature) + ConvertUvToXy(tinted_uv) - ConvertUvToXy(uv);
 }
 
-float3 XyToXyz(float2 xy) {
+float3 ConvertXyToXyz(float2 xy) {
   return xy.y < 1e-6f ? 0.f : float3(xy.x / xy.y, 1.f, (1.f - xy.x - xy.y) / xy.y);
 }
 
-float3 LmsScale(float2 source_white, float2 target_white) {
-  return mul(XYZ_TO_LMS, XyToXyz(target_white)) / mul(XYZ_TO_LMS, XyToXyz(source_white));
+float3 ComputeLmsScale(float2 source_white, float2 target_white) {
+  return mul(XYZ_TO_LMS, ConvertXyToXyz(target_white)) / mul(XYZ_TO_LMS, ConvertXyToXyz(source_white));
 }
 
 float3 AdaptWhite(float3 color, float3 lms_scale) {
@@ -103,7 +103,7 @@ float3 AdaptWhite(float3 color, float3 lms_scale) {
 }
 
 float3 ApplyWhiteBalance(float3 color, SlotBuffer wb, uint slot) {
-  Texture2D<float4> measurement = ResourceDescriptorHeap[SlotDescriptor(slot)];
+  Texture2D<float4> measurement = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
   float2 measured = lerp(measurement.Load(int3(1, 0, 0)).xy, measurement.Load(int3(1, 1, 0)).xy, wb.Float(WB_MEASURED_BLEND));
   float2 range = wb.Float2(WB_MEASURED_RANGE);
   float2 tint_remap = wb.Float2(WB_MEASURED_TINT_REMAP);
@@ -113,9 +113,9 @@ float3 ApplyWhiteBalance(float3 color, SlotBuffer wb, uint slot) {
   temperature = lerp(temperature, override.x, override.y);
   float tint = lerp(wb.Float(WB_TINT), clamp(mad(tint_remap.x, measured.y, tint_remap.y), -1.f, 1.f), amount.y);
 
-  float2 source_white = TintedWhite(temperature, tint);
+  float2 source_white = ComputeTintedWhite(temperature, tint);
   if (wb.Uint(WB_USE_MIRED) == 0u) {
-    color = AdaptWhite(color, LmsScale(source_white, ReferenceWhite(wb.Float(WB_REFERENCE))));
+    color = AdaptWhite(color, ComputeLmsScale(source_white, ComputeReferenceWhite(wb.Float(WB_REFERENCE))));
   } else {
     // Move the target toward D65 in mired, offset it, and strengthen the
     // adaptation by how far the target was clamped.
@@ -123,8 +123,8 @@ float3 ApplyWhiteBalance(float3 color, SlotBuffer wb, uint slot) {
     float mired = mad(1e6f / max(1.f, temperature) - 1e6f / 6500.f, 1.f - mired_params.x, 1e6f / 6500.f) + 300.f * mired_params.y;
     float target_mired = clamp(mired, 1e6f / 20000.f, 1e6f / 1500.f);
     float strength = 1.f + saturate(abs(mired - target_mired) * (1.f / 80.f));
-    float2 target_white = WhiteChromaticity(1e6f / max(1e-6f, target_mired));
-    color = AdaptWhite(color, pow(LmsScale(source_white, target_white), strength));
+    float2 target_white = ComputeWhiteChromaticity(1e6f / max(1e-6f, target_mired));
+    color = AdaptWhite(color, pow(ComputeLmsScale(source_white, target_white), strength));
   }
 
   if (wb.Uint(WB_USE_ZONES) != 0u) {
@@ -137,18 +137,18 @@ float3 ApplyWhiteBalance(float3 color, SlotBuffer wb, uint slot) {
     [unroll]
     for (uint zone = 0; zone < 3; ++zone) {
       float3 white = wb.Float3(WB_ZONES + zone * 12u);  // temperature, reference, tint
-      balanced += weights[zone] * AdaptWhite(color, LmsScale(TintedWhite(white.x, white.z), ReferenceWhite(white.y)));
+      balanced += weights[zone] * AdaptWhite(color, ComputeLmsScale(ComputeTintedWhite(white.x, white.z), ComputeReferenceWhite(white.y)));
     }
     color = balanced;
   }
   return color;
 }
 
-float4 ZoneFloat4(SlotBuffer params, uint zone, uint offset) {
+float4 LoadZoneFloat4(SlotBuffer params, uint zone, uint offset) {
   return asfloat(params.Uint4(zone + offset));
 }
 
-float3 CorrectLinear(float3 color, SlotBuffer params) {
+float3 ApplyLinearCorrection(float3 color, SlotBuffer params) {
   float luma = dot(color, BT709_LUMA);
   float3 ranges = params.Float3(GRADE_LINEAR_CORRECTION + CORRECTION_RANGES);  // shadow end, highlight start, end
   float shadows_out = smoothstep(0.f, ranges.x, luma);
@@ -159,11 +159,11 @@ float3 CorrectLinear(float3 color, SlotBuffer params) {
   [unroll]
   for (uint z = 0; z < 3; ++z) {
     uint zone = GRADE_LINEAR_CORRECTION + z * CORRECTION_ZONE_SIZE;
-    float4 saturation = ZoneFloat4(params, zone, ZONE_SATURATION);
-    float4 contrast = ZoneFloat4(params, zone, ZONE_CONTRAST);
-    float4 offset = ZoneFloat4(params, zone, ZONE_OFFSET);
-    float4 gamma = ZoneFloat4(params, zone, ZONE_GAMMA);
-    float4 gain = ZoneFloat4(params, zone, ZONE_GAIN);
+    float4 saturation = LoadZoneFloat4(params, zone, ZONE_SATURATION);
+    float4 contrast = LoadZoneFloat4(params, zone, ZONE_CONTRAST);
+    float4 offset = LoadZoneFloat4(params, zone, ZONE_OFFSET);
+    float4 gamma = LoadZoneFloat4(params, zone, ZONE_GAMMA);
+    float4 gain = LoadZoneFloat4(params, zone, ZONE_GAIN);
     float pivot = params.Float(zone + ZONE_PIVOT);
     float3 value = max(0.f, lerp(luma, color, saturation.rgb * saturation.w));
     value = offset.rgb + mad(pivot, pow(value / pivot, contrast.rgb * contrast.w), offset.w);
@@ -173,7 +173,7 @@ float3 CorrectLinear(float3 color, SlotBuffer params) {
   return corrected;
 }
 
-float3 CorrectLog(float3 color, SlotBuffer params) {
+float3 ApplyLogCorrection(float3 color, SlotBuffer params) {
   float luma = dot(color, BT709_LUMA);
   float luma_code = quasilog::Encode(luma.xxx).x;
   float3 ranges = params.Float3(GRADE_LOG_CORRECTION + CORRECTION_RANGES);
@@ -188,15 +188,15 @@ float3 CorrectLog(float3 color, SlotBuffer params) {
   [unroll]
   for (uint z = 0; z < 3; ++z) {
     uint zone = GRADE_LOG_CORRECTION + z * CORRECTION_ZONE_SIZE;
-    float4 value = ZoneFloat4(params, zone, ZONE_SATURATION);
+    float4 value = LoadZoneFloat4(params, zone, ZONE_SATURATION);
     saturation += weights[z] * value.rgb * value.w;
-    value = ZoneFloat4(params, zone, ZONE_OFFSET);
+    value = LoadZoneFloat4(params, zone, ZONE_OFFSET);
     offset += weights[z] * (value.rgb + value.w);
-    value = ZoneFloat4(params, zone, ZONE_GAIN);
+    value = LoadZoneFloat4(params, zone, ZONE_GAIN);
     exposure += weights[z] * (value.rgb + value.w);
-    value = ZoneFloat4(params, zone, ZONE_CONTRAST);
+    value = LoadZoneFloat4(params, zone, ZONE_CONTRAST);
     contrast += weights[z] * value.rgb * value.w;
-    value = ZoneFloat4(params, zone, ZONE_GAMMA);
+    value = LoadZoneFloat4(params, zone, ZONE_GAMMA);
     log_gamma += weights[z] * log2(max(1e-6f, value.rgb * value.w));
     pivot += weights[z] * params.Float(zone + ZONE_PIVOT);
   }
@@ -210,15 +210,15 @@ float3 CorrectLog(float3 color, SlotBuffer params) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer params = LoadSlotBuffer(slot + 96u);
   SlotBuffer wb = LoadSlotBuffer(slot + 64u);
 
   float3 color = quasilog::Decode(SV_DispatchThreadID * params.Float(GRADE_LUT_SIZE));
   if (wb.Uint(WB_ENABLED) != 0u) color = ApplyWhiteBalance(color, wb, slot);
-  if (params.Uint(GRADE_USE_LINEAR_CORRECTION) != 0u) color = CorrectLinear(color, params);
-  if (params.Uint(GRADE_USE_LOG_CORRECTION) != 0u) color = CorrectLog(color, params);
+  if (params.Uint(GRADE_USE_LINEAR_CORRECTION) != 0u) color = ApplyLinearCorrection(color, params);
+  if (params.Uint(GRADE_USE_LOG_CORRECTION) != 0u) color = ApplyLogCorrection(color, params);
 
-  RWTexture3D<float4> output = ResourceDescriptorHeap[SlotDescriptor(slot + 32u)];
+  RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
   output[SV_DispatchThreadID] = float4(max(0.f, quasilog::Encode(color)), 1.f);
 }

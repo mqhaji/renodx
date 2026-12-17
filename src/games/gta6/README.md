@@ -225,7 +225,7 @@ shader passes the exposure as a scale and in EV. In order:
      vertex shader's EV, an exposure image's and the pixel's, a Hable-style
      filmic curve, and later a piecewise sRGB-shaped encode
 8. vignette: an ellipse into a 1D ramp, blended toward a color, on
-   `x / (k + x)` when k is above 1
+   `x / (white + x)` when white is above 1
 9. `Noise`: procedural film grain: eight sine hashes of the moving screen
    position, averaged, then blended in additively, as soft light or as
    overlay
@@ -419,7 +419,9 @@ than encoded values:
    scales the scene first in all but SDR.
 2. The composite runs its last effects (vignette, film grain, night shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
-   then returns to linear AP1 nits before the dither. The blur behind menus
+   then returns to linear AP1 nits before the dither. The vignette and
+   grain blend on `x / (white + x)` in HDR, with white in nits; the mod
+   encodes that white point the same way. The blur behind menus
    and PS_LateComposite run on the linear frame, as in the game's HDR.
 3. The UI blit scales the UI to UI Brightness. The GPU blends it onto the
    linear frame with the game's alpha power, so see-through UI blends in

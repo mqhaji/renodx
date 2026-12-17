@@ -4,13 +4,13 @@
 
 [numthreads(8, 8, 1)]
 void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer params = LoadSlotBuffer(slot + 32u);
   uint2 size = params.Uint4(GRADE_LUT_SIZE).xy;
   if (any(SV_DispatchThreadID >= size.y)) return;
 
   float3 color = quasilog::Decode(SV_DispatchThreadID * asfloat(size.x));
 
-  RWTexture3D<float4> output = ResourceDescriptorHeap[SlotDescriptor(slot)];
+  RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
   output[SV_DispatchThreadID] = float4(quasilog::Encode(color), 1.f);
 }

@@ -12,7 +12,7 @@ cbuffer cb0 : register(b0) {
 };
 
 // The pass's first slot is word 5.
-uint PassSlot() {
+uint GetPassSlot() {
   return root_constants[1].y;
 }
 #else
@@ -21,7 +21,7 @@ cbuffer cb0 : register(b0) {
 };
 
 // Word 9 picks a row, counted from row 2; the pass's first slot is its .x.
-uint PassSlot() {
+uint GetPassSlot() {
   return root_constants[2u + root_constants[2].y].x;
 }
 #endif
@@ -38,7 +38,7 @@ static const uint HEAP_SIZE = 1000000u;  // D3D12 tier 1-2 shader-visible heap l
 static const uint FALLBACK_BUFFER_INDEX = 606783u;
 static const uint PARAM_BASE_COUNT = 1u << 21;  // entries in t253
 
-uint SlotDescriptor(uint slot) {
+uint GetSlotDescriptor(uint slot) {
   return min(t252_space1.Load((slot >> 5) << 2), HEAP_SIZE - 1u);
 }
 
@@ -87,9 +87,9 @@ SlotBuffer LoadParamBuffer(uint slot) {
 
 // The engine's blue noise (64x64, 32 slices) at a pixel, mapped to -1..1.
 // Triangular reshapes it to a triangular distribution.
-float BlueNoise(Texture2DArray<float4> noise_texture, uint2 position, uint slice, bool triangular) {
+float SampleBlueNoise(Texture2DArray<float4> noise_texture, uint2 position, uint slice, bool use_triangular) {
   float noise = noise_texture.Load(int4(position & 63u, slice, 0)).x * 2.f - 1.f;
-  return triangular ? sign(noise) * (1.f - sqrt(1.f - abs(noise))) : noise;
+  return use_triangular ? sign(noise) * (1.f - sqrt(1.f - abs(noise))) : noise;
 }
 
 #endif  // SRC_GAMES_GTA6_COMMON_HLSLI_

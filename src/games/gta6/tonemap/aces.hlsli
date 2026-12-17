@@ -41,7 +41,7 @@ float CubicBasisShaper(float x, float w) {
 
 // ACES 1.3 reference gamut compression in AP1, with the game's limits,
 // thresholds and power per channel (cyan, magenta, yellow).
-float3 AcesGamutCompress(float3 rgb, float3 limits, float3 thresholds, float power) {
+float3 ApplyAcesGamutCompression(float3 rgb, float3 limits, float3 thresholds, float power) {
   float ach = max(max(rgb.r, rgb.g), rgb.b);
   float3 dist = ach != 0.f ? (ach - rgb) / abs(ach) : 0.f;
 
@@ -66,13 +66,13 @@ float SegmentedSplineC5Fwd(float x) {
   if (log_x <= LOG_MIN_X) {
     log_y = log10(0.0001f);
   } else if (log_x < LOG_MAX_X) {
-    bool low = log_x < LOG_MID_X;
-    float knot_coord = low ? 3.f * (log_x - LOG_MIN_X) / (LOG_MID_X - LOG_MIN_X)
-                           : 3.f * (log_x - LOG_MID_X) / (LOG_MAX_X - LOG_MID_X);
+    bool is_below_mid = log_x < LOG_MID_X;
+    float knot_coord = is_below_mid ? 3.f * (log_x - LOG_MIN_X) / (LOG_MID_X - LOG_MIN_X)
+                                    : 3.f * (log_x - LOG_MID_X) / (LOG_MAX_X - LOG_MID_X);
     int j = int(knot_coord);
     float t = knot_coord - j;
-    float3 cf = low ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
-                    : float3(COEFS_HIGH[j], COEFS_HIGH[j + 1], COEFS_HIGH[j + 2]);
+    float3 cf = is_below_mid ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
+                             : float3(COEFS_HIGH[j], COEFS_HIGH[j + 1], COEFS_HIGH[j + 2]);
     log_y = dot(float3(t * t, t, 1.f), mul(renodx::tonemap::aces::M, cf));
   } else {
     log_y = log10(10000.f);
@@ -100,13 +100,13 @@ float SegmentedSplineC9Fwd48Nits(float x, float coefs_high[10], float log_max_x,
   if (log_x <= log_min_x) {
     log_y = log10(0.02f);
   } else if (log_x < log_max_x) {
-    bool low = log_x < log_mid_x;
-    float knot_coord = low ? 7.f * (log_x - log_min_x) / (log_mid_x - log_min_x)
-                           : 7.f * (log_x - log_mid_x) / (log_max_x - log_mid_x);
+    bool is_below_mid = log_x < log_mid_x;
+    float knot_coord = is_below_mid ? 7.f * (log_x - log_min_x) / (log_mid_x - log_min_x)
+                                    : 7.f * (log_x - log_mid_x) / (log_max_x - log_mid_x);
     int j = int(knot_coord);
     float t = knot_coord - j;
-    float3 cf = low ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
-                    : float3(coefs_high[j], coefs_high[j + 1], coefs_high[j + 2]);
+    float3 cf = is_below_mid ? float3(COEFS_LOW[j], COEFS_LOW[j + 1], COEFS_LOW[j + 2])
+                             : float3(coefs_high[j], coefs_high[j + 1], coefs_high[j + 2]);
     log_y = dot(float3(t * t, t, 1.f), mul(renodx::tonemap::aces::M, cf));
   } else {
     log_y = slope_high * (log_x - log_max_x) + 0.5f * (coefs_high[7] + coefs_high[8]);

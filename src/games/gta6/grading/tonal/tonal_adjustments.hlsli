@@ -22,7 +22,7 @@ float3 ApplyAdjustmentSet(float3 color, uint set, SlotBuffer params) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer params = LoadSlotBuffer(slot + 32u);
   uint2 size = params.Uint4(GRADE_LUT_SIZE).xy;
   if (any(SV_DispatchThreadID >= size.y)) return;
@@ -33,6 +33,6 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
     graded += params.Float(GRADE_WEIGHTS + set * 16u) * ApplyAdjustmentSet(color, set, params);
   }
 
-  RWTexture3D<float4> output = ResourceDescriptorHeap[SlotDescriptor(slot)];
+  RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
   output[SV_DispatchThreadID] = float4(quasilog::Encode(graded), 1.f);
 }

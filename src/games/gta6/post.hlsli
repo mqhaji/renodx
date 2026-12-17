@@ -11,7 +11,7 @@
 // the game does (some as one mad from the pixel position).
 
 // Luminance with the exposure's weights (SMPTE 240M), in the game's order.
-float ExposureLuminance(float3 color) {
+float ComputeExposureLuminance(float3 color) {
   precise float luminance = mad(0.0721f, color.b, mad(0.2125f, color.r, 0.7154f * color.g));
   return luminance;
 }
@@ -20,7 +20,7 @@ float ExposureLuminance(float3 color) {
 // middle, bottom) and one across it (left, middle, right). Each point is a
 // color plus a gain times one exposure channel, floored; the middle can be
 // pulled toward the ends' average. The parameters start at `base`.
-float3 ScreenTintDown(SlotBuffer params, uint base, float3 exposure, float position, float texel_size) {
+float3 ComputeScreenTintDown(SlotBuffer params, uint base, float3 exposure, float position, float texel_size) {
   float4 top_point = params.Float4(base + 64u);     // w: top weight offset
   float4 middle_point = params.Float4(base + 80u);  // w: where the lower half starts
   float4 bottom_point = params.Float4(base + 96u);  // w: bottom weight offset
@@ -42,7 +42,7 @@ float3 ScreenTintDown(SlotBuffer params, uint base, float3 exposure, float posit
   return mad(lower - upper, v, upper);
 }
 
-float3 ScreenTintAcross(SlotBuffer params, uint base, float3 exposure, float position, float texel_size) {
+float3 ComputeScreenTintAcross(SlotBuffer params, uint base, float3 exposure, float position, float texel_size) {
   float4 left_point = params.Float4(base + 128u);    // x: the down curve's bottom gain
   float4 middle_point = params.Float4(base + 144u);  // x: left weight offset
   float4 right_point = params.Float4(base + 160u);   // x: where the right half starts
@@ -66,7 +66,7 @@ float3 ScreenTintAcross(SlotBuffer params, uint base, float3 exposure, float pos
 // Scaled squared distance from a rotated ellipse, offset so its edge is 0:
 // center and axis scales at `base`, the rotation at +32, the edge and the
 // scale at +48 (x, w).
-float EllipseDistance(SlotBuffer params, uint base, float2 position, float2 texel_size) {
+float ComputeEllipseDistance(SlotBuffer params, uint base, float2 position, float2 texel_size) {
   float4 center = params.Float4(base);
   float4 rotation = params.Float4(base + 32u);
   float4 edge = params.Float4(base + 48u);
@@ -77,7 +77,7 @@ float EllipseDistance(SlotBuffer params, uint base, float2 position, float2 texe
 
 // Eases out from the ellipse's edge: 1 - 2^(-10 d) up to d = 1, then nearly 1
 // plus 2^(10 (d - 2)).
-float EllipseMask(float distance) {
+float ComputeEllipseMask(float distance) {
   distance = max(0.f, distance);
   return distance < 1.f ? 1.f - exp2(-10.f * distance)
                         : 0.9980499744f + (distance > 1.f ? exp2(10.f * (distance - 2.f)) : 0.f);

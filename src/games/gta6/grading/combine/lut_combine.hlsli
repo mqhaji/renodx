@@ -14,14 +14,14 @@ static const uint BASE_LUT = 15;
 static const uint LUT_SLOTS[16] = { 96, 0, 224, 320, 64, 384, 416, 128, 448, 192, 480, 288, 352, 160, 256, 32 };
 
 float3 SampleLut(uint slot, uint lut, float3 code, SlotBuffer params) {
-  Texture3D<float4> texture = ResourceDescriptorHeap[SlotDescriptor(slot + LUT_SLOTS[lut])];
+  Texture3D<float4> texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + LUT_SLOTS[lut])];
   float2 remap = params.Float2(GRADE_LUT_REMAP + lut * 16u);
   return quasilog::Decode(texture.SampleLevel(s0, mad(remap.x, code, remap.y), 0.f).rgb);
 }
 
 [numthreads(8, 8, 1)]
 void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
-  uint slot = PassSlot();
+  uint slot = GetPassSlot();
   SlotBuffer params = LoadSlotBuffer(slot + 544u);
   uint2 size = params.Uint4(GRADE_LUT_SIZE).xy;
   if (any(SV_DispatchThreadID >= size.y)) return;
@@ -40,6 +40,6 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
     graded += params.Float(GRADE_WEIGHTS + lut * 16u) * SampleLut(slot, lut, code, params);
   }
 
-  RWTexture3D<float4> output = ResourceDescriptorHeap[SlotDescriptor(slot + 512u)];
+  RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot + 512u)];
   output[SV_DispatchThreadID] = float4(quasilog::Encode(graded), 1.f);
 }
