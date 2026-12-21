@@ -23,7 +23,7 @@ float4 main(
 
   // The mod's tone mappers write the frame in the nits it should show.
   float3 ap1 = max(0.f, frame.rgb);
-  if (RENODX_TONE_MAP_TYPE == renodx::draw::TONE_MAP_TYPE_VANILLA) {
+  if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_VANILLA) {
     // --- Brightness mapping (the UI blit applies its inverse) ---
     // The game's values make this black + ratio * (x - black): paper white
     // scales the tone-mapped frame, so the peak only lands at paper white 50.

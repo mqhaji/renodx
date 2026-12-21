@@ -27,7 +27,7 @@ float4 main(
                             : pow(ui.rgb, 2.2f);
   float3 ap1 = mul(renodx::color::AP0_TO_AP1_MAT, ap0::from::BT709(linear_bt709));
 
-  if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
+  if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA) {
     // The output pass shows the mod's tone mappers' frames as is.
     ap1 *= RENODX_GRAPHICS_WHITE_NITS;
   } else {

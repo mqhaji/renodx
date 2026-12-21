@@ -37,15 +37,15 @@ flowchart TB
   subgraph hdr["HDR"]
     direction TB
     hdr_builder("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xE73565EE</b> &nbsp;tone-map LUT builder<span style='float:right;background:#0f3b36;color:#5eead4;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>compute</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>QuasiLog &rarr; BT.709 &rarr; AP0, gamut compression<br/>RRT glow, red modifier and saturation<br/>ACES 1.1 SSTS from black level to peak, mid grey from paper white<br/>chroma boost, ODT saturation</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>3D LUT: QuasiLog input &rarr;<br/>linear AP1 nits<br/>r16g16b16a16_float, 64³</td></tr></table></div>")
-    hdr_post("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xA3630520</b> &nbsp;post composite<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_CompositeNMB; also Composite, Noise, NMBNoise</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>scene, NMB layer, screen tint, masked blend<br/>LUT path: local exposure (bilateral grid),<br/>bloom, contrast, 1D curves, grading LUT,<br/>depth and mask LUT blends, tone-map LUT<br/>vignette, night shift, overlay, dither<br/>targets matched by size and draw order:<br/>scene r16g16b16a16_float; bloom r11g11b10_float, 1920×1080;<br/>exposure r32g32b32a32_float, 1×1; luminance r16_float, 480×270</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r11g11b10_float<br/>linear AP1 nits</td></tr></table></div>")
-    hdr_blur("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xD9090F00</b> &nbsp;menu blur chain<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>the post output, downsampled and blurred<br/>menus: to 240×135 with 0x9857C620, 0x0A005490, 0x5B93247C,<br/>0x17C2F080, 0xD8666CE5, 0xD4BA1C55; then 0x17BAEC4E<br/>photo mode: 1920×1080 to 480×270</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>blended onto the post output (0xFBE3A61D), r11g11b10_float</td></tr></table></div>")
+    hdr_post("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xA3630520</b> &nbsp;post composite<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_CompositeNMB; also Composite, Noise, NMBNoise,<br/>MaskedLUTs, NMBMaskedLUTs</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>scene, NMB layer, screen tint, masked blend<br/>LUT path: local exposure (bilateral grid),<br/>bloom, contrast, 1D curves, grading LUT,<br/>depth and mask LUT blends, tone-map LUT<br/>vignette, night shift, overlay, dither<br/>targets matched by size and draw order:<br/>scene r16g16b16a16_float; bloom r11g11b10_float, 1920×1080;<br/>exposure r32g32b32a32_float, 1×1; luminance r16_float, 480×270</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r11g11b10_float<br/>linear AP1 nits</td></tr></table></div>")
+    hdr_blur("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xD9090F00</b> &nbsp;menu blur chain<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>the post output, downsampled and blurred; 0xD9090F00 draws<br/>a noise mask for the blur amount<br/>menus: two blurs, 0x9857C620, 0x0A005490, 0x5B93247C, 0x17C2F080,<br/>then 0x9857C620, 0xD8666CE5, 0x5B93247C, 0xD4BA1C55,<br/>each blended back; then 0x17BAEC4E<br/>(PS_LateComposite: vignette and grain again)<br/>photo mode: 1920×1080 to 480×270<br/>weapon wheel: the second blur, then 0xDAF86E13 and<br/>0x30D3D32A tone map copies for the UI's blur</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>blended onto the post output (0xFBE3A61D), r11g11b10_float</td></tr></table></div>")
     copy("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0x6AAA06F4</b> &nbsp;copy to the game target<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>r11g11b10_float</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r11g11b10_float<br/>game target</td></tr></table></div>")
     calibration("<div style='width:560px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xB2ED20D8</b> &nbsp;calibration page<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_BlitHDRPaperwhiteCalibration</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>backdrop 0xFD181791: buffer color × vertex color<br/>paper-white image, tone mapped with the menu's slider values</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>alpha blend onto the game target,<br/>linear AP1</td></tr></table></div>")
     ui_target("<div style='width:560px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>UI</b> &nbsp;sprites into the UI target<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>0xEA350444 clears it<br/>UI textures</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r8g8b8a8_unorm UI target,<br/>premultiplied</td></tr></table></div>")
     hdr_ui("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0x6CE09AF2</b> &nbsp;UI blit<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_BlitUISDRToBackbuffer</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>UI target, decoded as sRGB or gamma 2.2, to AP1<br/>inverse brightness mapping: paper white, black level<br/>dither noise</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>AP1, premultiplied blend onto<br/>the game target, through the<br/>output pass's inverse</td></tr></table></div>")
     output("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xB6E64585</b> &nbsp;brightness, shoulder, BT.2020, PQ<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_BlitHDRACES</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>game target, linear AP1<br/>brightness mapping: paper-white ratio around the black level<br/>highlight shoulder to the peak<br/>BT.2020, PQ encode, dither noise</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r10g10b10a2_unorm<br/>BT.2020 PQ</td></tr></table></div>")
     hdr_swap[/"<div style='width:640px;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b>Swap chain</b>: r10g10b10a2_unorm, BT.2020 PQ</div>"/]
-    hdr_builder --> hdr_post --> copy --> hdr_ui --> output -- copy --> hdr_swap
+    hdr_builder --> hdr_post --> copy --> hdr_ui --> output -- emulator copy --> hdr_swap
     hdr_post -. menus .-> hdr_blur -.-> copy
     copy -. HDR calibration menu .-> calibration -.-> hdr_ui
     ui_target --> hdr_ui
@@ -54,12 +54,12 @@ flowchart TB
   subgraph sdr["SDR"]
     direction TB
     sdr_builder("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xF060605F</b> &nbsp;tone-map LUT builder<span style='float:right;background:#0f3b36;color:#5eead4;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>compute</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>CS_BakeACESWithGamutCompressLUT_QuasiLogShaper</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>QuasiLog &rarr; BT.709 &rarr; AP0, gamut compression<br/>RRT glow, red modifier and saturation<br/>fixed ACES 1.0 RRT + 48-nit ODT<br/>chroma boost, dim surround, ODT saturation<br/>power encode, gamma from the brightness slider</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>3D LUT: QuasiLog input &rarr;<br/>display-encoded<br/>r16g16b16a16_float, 64³</td></tr></table></div>")
-    sdr_post("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xA3630520</b> &nbsp;post composite<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_CompositeNMB; also Composite, Noise, NMBNoise</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>scene, NMB layer, screen tint, masked blend<br/>LUT path: local exposure (bilateral grid),<br/>bloom, contrast, 1D curves, grading LUT,<br/>depth and mask LUT blends, tone-map LUT<br/>vignette, night shift, overlay, dither</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r10g10b10a2_unorm<br/>display-encoded</td></tr></table></div>")
-    sdr_blur("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xD9090F00</b> &nbsp;menu blur chain<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>the post output, downsampled and blurred<br/>menus: to 240×135 with 0x9857C620, 0x0A005490, 0x5B93247C,<br/>0x17C2F080, 0xD8666CE5, 0xD4BA1C55; then 0x17BAEC4E<br/>photo mode: 1920×1080 to 480×270</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>blended onto the post output (0xFBE3A61D), r10g10b10a2_unorm</td></tr></table></div>")
+    sdr_post("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xA3630520</b> &nbsp;post composite<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_CompositeNMB; also Composite, Noise, NMBNoise,<br/>MaskedLUTs, NMBMaskedLUTs</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>scene, NMB layer, screen tint, masked blend<br/>LUT path: local exposure (bilateral grid),<br/>bloom, contrast, 1D curves, grading LUT,<br/>depth and mask LUT blends, tone-map LUT<br/>vignette, night shift, overlay, dither</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r10g10b10a2_unorm<br/>display-encoded</td></tr></table></div>")
+    sdr_blur("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xD9090F00</b> &nbsp;menu blur chain<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>the post output, downsampled and blurred; 0xD9090F00 draws<br/>a noise mask for the blur amount<br/>menus: two blurs, 0x9857C620, 0x0A005490, 0x5B93247C, 0x17C2F080,<br/>then 0x9857C620, 0xD8666CE5, 0x5B93247C, 0xD4BA1C55,<br/>each blended back; then 0x17BAEC4E<br/>(PS_LateComposite: vignette and grain again)<br/>photo mode: 1920×1080 to 480×270<br/>UI blur: 0x16FA09EF copies the frame,<br/>then the pyramid</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>blended onto the post output (0xFBE3A61D), r10g10b10a2_unorm</td></tr></table></div>")
     dither("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xC3272533</b> &nbsp;blue-noise dither<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_CopyDithering</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>r10g10b10a2_unorm<br/>64×64 blue noise</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r8g8b8a8_unorm back buffer</td></tr></table></div>")
-    sdr_ui("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>UI</b> &nbsp;sprites, e.g. 0x72F3CBB3<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>UI textures</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>premultiplied blend<br/>onto the back buffer</td></tr></table></div>")
+    sdr_ui("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0x72F3CBB3</b> &nbsp;UI composite<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>UI target: 0xEA350444 clears it,<br/>then the UI sprites<br/>times vertex color</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>premultiplied blend<br/>onto the back buffer,<br/>display-encoded</td></tr></table></div>")
     sdr_swap[/"<div style='width:640px;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b>Swap chain</b>: r8g8b8a8_unorm, gamma 2.4 power by default</div>"/]
-    sdr_builder --> sdr_post --> dither --> sdr_ui -- copy --> sdr_swap
+    sdr_builder --> sdr_post --> dither --> sdr_ui -- emulator copy --> sdr_swap
     sdr_post -. menus .-> sdr_blur -.-> dither
   end
 
@@ -79,7 +79,8 @@ the tone-map LUT builders run when the settings change, the blur behind
 menus, and the calibration page only in the HDR calibration menu. The
 composite applies its last effects (vignette, film grain, night shift,
 overlay, dither) after the tone-map LUT, so in SDR they work on
-display-encoded values and in HDR on linear nits. The bindless heap hides
+display-encoded values and in HDR on linear nits; behind menus,
+0x17BAEC4E runs the vignette and grain again. The bindless heap hides
 which grading pass reads which LUT. The grading passes and the HDR path
 come from HDR snapshots, one in the calibration menu; the SDR path comes
 from photo mode and the menus. A rendered copy of the chart is
@@ -91,8 +92,8 @@ Shader files are named after the game's shaders, and `addon.cpp` maps each
 shader's PC build hash to its file. The names come from the game's shader
 archive, which holds Xbox Series machine code; the PC build runs
 translations of it, so its hashes differ. [NAMES.md](NAMES.md) has how
-each runtime shader was matched to its archived program. 0x6AAA06F4 (copy)
-and the UI sprite shaders have too little code to match and have no names.
+each runtime shader was matched to its archived program. The UI sprite
+shaders have too little code to match and have no names.
 
 Variants of one shader share a header and set its options with defines,
 one file per variant.
@@ -100,7 +101,7 @@ one file per variant.
 | Path | Contents |
 |---|---|
 | `addon.cpp` | The add-on: settings, display peak detection, shader replacement |
-| `shared.h` | The settings struct, its constant buffer (`b0, space50`) and `RENODX_*` macros |
+| `shared.h` | The settings struct, its constant buffer (`b0, space50`), `RENODX_*` macros and the Tone Mapper values |
 | `common.hlsli` | Included by every shader: `shared.h`, the game's root constants and sampler, and bindless access (slot table, parameter buffers, descriptors) |
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
@@ -112,11 +113,11 @@ one file per variant.
 | `grading/combine/` | Look LUT blends, 6 variants of `lut_combine.hlsli` |
 | `grading/tonal/` | Tonal adjustment blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
-| `composite/` | The post composite, 4 variants of `composite.hlsli` |
+| `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
 | `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Prism)'s settings (`prism.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass and the buffers it shares with the UI blit (`output.hlsli`) |
-| `ui/` | The HDR UI color LUT and the HDR UI blit |
+| `ui/` | The HDR UI color LUT, the HDR UI blit, and the UI blur's tone-mapped copies of the frame (`blur.hlsli`) |
 
 ## Grading passes (`grading/`)
 
@@ -184,19 +185,21 @@ bin). The composite's local exposure reads this grid.
 
 **PS_Composite** turns the lit scene into the tone-mapped frame. The game
 has 12 variants (`Composite`, plus combinations of `NMB`, `Noise`, `DM`
-and `MaskedLUTs`). Four were seen running; the mod replaces them, one file
-per variant of `composite.hlsli`:
+and `MaskedLUTs`). The game picks one from its NMB, grain and masked-LUT
+flags, which never select `DM`, and masked LUTs always come with grain
+([CPU.md](CPU.md)). That leaves six; the mod replaces them, one file per
+variant of `composite.hlsli`:
 
-| Shader | NMB layer | Grain |
-|---|---|---|
-| PS_Composite 0xB8B71365 | | |
-| PS_CompositeNMB 0xA3630520 | yes | |
-| PS_CompositeNoise 0x5F2BE434 | | yes |
-| PS_CompositeNMBNoise 0x29A5A2EE | yes | yes |
+| Shader | NMB layer | Grain | Masked LUTs |
+|---|---|---|---|
+| PS_Composite 0xB8B71365 | | | |
+| PS_CompositeNMB 0xA3630520 | yes | | |
+| PS_CompositeNoise 0x5F2BE434 | | yes | |
+| PS_CompositeNMBNoise 0x29A5A2EE | yes | yes | |
+| PS_CompositeMaskedLUTs 0x012C303E | | yes | yes |
+| PS_CompositeNMBMaskedLUTs 0xE3F2CF40 | yes | yes | yes |
 
-One function draws the composite, with one of three passes of the game's
-`postfx` effect ([CPU.md](CPU.md)). The `DM` and `MaskedLUTs` variants
-were never seen and aren't among the shaders the game created in testing.
+The two `MaskedLUTs` variants run in focus mode.
 0xB8B71365 reads its slots from root row 2; the others from the row that
 word 10 picks. Its name is inferred ([NAMES.md](NAMES.md)). The vertex
 shader passes the exposure as a scale and in EV. In order:
@@ -218,8 +221,11 @@ shader passes the exposure as a scale and in EV. In order:
      3. optional contrast around a pivot: `pivot * (x / pivot)^contrast`
      4. optional per-channel 1D curves, extended linearly past their range
      5. the 33³ grading LUT, QuasiLog encoded
-     6. optional blends toward two more 3D LUTs: one by a depth window, one
-        by a depth window times the luminance of a mask texture
+     6. optional blends toward more 3D LUTs. `MaskedLUTs` first blends in
+        six, each by a channel of two mask textures times the luminance of
+        a third, and by its own depth window. Then one by a depth window,
+        and one by a depth window times the luminance of a mask texture
+        (times what the six masks leave, in `MaskedLUTs`)
      7. the tone-map LUT; the composite writes whatever it holds
    - **Legacy path** (never seen): a per-pixel exposure blended from the
      vertex shader's EV, an exposure image's and the pixel's, a Hable-style
@@ -234,6 +240,11 @@ shader passes the exposure as a scale and in EV. In order:
 11. a screen overlay texture with a perspective-like distortion
 12. blue-noise dither; one flag makes it triangular and skips the clamp to
     0..1. Alpha is the frame's luminance.
+
+**PS_LateComposite** 0x17BAEC4E runs steps 8 and 9 again on the frame
+behind menus, with the same parameter layout. Its slots, from the row that
+word 10 picks: 0 vignette ramp, 64 scene, 128 parameters. It keeps the
+scene's alpha.
 
 ## Tone-map LUT builders (`tonemap/lut/`)
 
@@ -290,17 +301,37 @@ four places ([CPU.md](CPU.md)):
    follow; in SDR the UI draws onto the back buffer
 
 Everything between the composite and that copy runs in both modes on
-whatever the composite wrote. In the calibration-menu snapshot that is a
-blur: 0xD9090F00, then downsamples and blurs to 240×135 (0x9857C620,
-0x0A005490, 0x5B93247C, 0x17C2F080, 0xD8666CE5, 0xD4BA1C55), blended back
-onto the composite's output by 0xFBE3A61D, then 0x17BAEC4E
-(PS_LateComposite: a 1D ramp and procedural film grain, with no clamp) into
-a second full-size target. 0x0A005490 and
-0x17C2F080 weight by BT.709 luminance, so they see linear nits in HDR and
-encoded values in SDR. In photo mode the blur runs from 1920×1080 down to
-480×270 (0x9857C620, 0xD8666CE5, 0x5B93247C, 0xD4BA1C55, then 0xFBE3A61D),
-and 0x89AD6DD4 and 0xC49B52C3 then pass the frame through a second
-full-size target and back.
+whatever the composite wrote. In the pause menu that is two blurs, each
+blended back onto the composite's output by 0xFBE3A61D: 0xD9090F00, then
+0x9857C620 down to 1920×1080, 0x0A005490, 0x5B93247C and 0x17C2F080; then
+0x9857C620, 0xD8666CE5, 0x5B93247C and 0xD4BA1C55. Then 0x17BAEC4E
+(PS_LateComposite: the composite's vignette and film grain again, with no
+clamp) writes a second full-size target. The calibration menu runs the
+same shaders down to 240×135; the map menu runs none of them. The weapon
+wheel runs the second blur only, then PS_PassthroughCopyWithTonemapping
+(0xDAF86E13) and PS_GaussianPyramidAnalysisWithTonemapping (0x30D3D32A)
+tone map copies of the frame for the UI's blur shaders: a Reinhard
+shoulder on AP1 luminance toward a white value from their buffer, BT.709,
+divided by that white and clamped to 0..1, then a power. 0xD9090F00 reads
+no textures: it draws gradient noise from a permutation table, the same
+value in every channel. 0x0A005490 and 0x17C2F080 take their blur amount
+per pixel from a mask in their first slot (its luminance with the
+exposure's weights, or its red, clamped to 0..1 and optionally inverted,
+at a scaled and offset UV), which fits that noise rather than the frame,
+so the blur amount doesn't depend on how the frame is encoded. In photo
+mode the blur runs from 1920×1080 down to 480×270 (0x9857C620, 0xD8666CE5,
+0x5B93247C, 0xD4BA1C55, then 0xFBE3A61D), and 0x89AD6DD4 and 0xC49B52C3
+then pass the frame through a second full-size target and back. Focus
+mode, paused, adds a radial chromatic aberration (0x4C8376A2), a radial
+blur in two separable passes (0xF231CFAC, 0x537A6B19) and a lens
+distortion with chromatic aberration (0x986E0C9A) before the pause menu's
+second blur; they only resample and average the frame. A snapshot with no
+menu open has no blur: 0xFD181791 (buffer color times vertex color, no
+blending) draws onto the composite's target just before and just after the
+composite, and the only other passes before the copy are a depth max
+downsample (0x72CE4962) and the exposure adaptation (0xBEFB4E0E), neither
+of which depends on the mode. A cinematic-camera frame, with its black
+bars, runs the same passes.
 
 ## Targets in an HDR frame
 
@@ -319,7 +350,7 @@ composite reads its inputs through the slot table, so the rows marked
 | Blur behind menus | `r11g11b10_float` | 1920×1080 to 480×270 | see above |
 | Game target | `r11g11b10_float` | 3840×2160 | 0x6AAA06F4, then the calibration pages and the UI blit |
 | UI target | `r8g8b8a8_unorm` | 3840×2160 | 0xEA350444 clears it, then the UI |
-| Output | `r10g10b10a2_unorm` | 3840×2160 | 0xB6E64585; copied to the swap chain |
+| Output | `r10g10b10a2_unorm` | 3840×2160 | 0xB6E64585; the emulator copies it to its swap chain |
 
 Compute shaders write the LUTs and the local exposure grid through the slot
 table, so the snapshot doesn't show their formats. Their creation code
@@ -343,7 +374,7 @@ four are probably loaded from the game's files rather than created in code.
   bakes the tone-map LUT.
 - **The composite** (`composite/`) writes `r11g11b10_float`, linear AP1
   nits.
-- **0x6AAA06F4** (not in the mod) copies the frame to the game target
+- **PS_Copy 0x6AAA06F4** (not in the mod) copies the frame to the game target
   (`r11g11b10_float`) that the calibration pages, the UI blit and the
   output pass use.
 - **Calibration pages** draw onto the game target with alpha blending: a
@@ -363,11 +394,12 @@ four are probably loaded from the game's files rather than created in code.
   2. a highlight shoulder on AP1 luminance from 0.9 × peak, strength 0.5
   3. AP1 → XYZ, D60 → D65, XYZ → BT.2020
   4. PQ encode, then dither
-  5. writes `r10g10b10a2_unorm`, which is copied to the swap chain
+  5. writes `r10g10b10a2_unorm`. The emulator copies it to its swap chain
+     after ReShade's overlay; that copy isn't the game's.
 
 ## SDR path
 
-0x6AAA06F4, 0xEA350444, 0x6CE09AF2 and 0xB6E64585 don't run.
+0x6AAA06F4, 0x6CE09AF2 and 0xB6E64585 don't run.
 
 - **CS_BakeACESWithGamutCompressLUT_QuasiLogShaper 0xF060605F** bakes the
   tone-map LUT. The chroma boost reads the 48-nit cinema range as 100 nits.
@@ -378,8 +410,17 @@ four are probably loaded from the game's files rather than created in code.
 - **PS_CopyDithering 0xC3272533** (not in the mod): adds 64×64
   blue-noise dither (amplitude from its buffer) and writes the
   `r8g8b8a8_unorm` back buffer.
-- **UI**: drawn straight onto the back buffer with premultiplied alpha (for
-  example 0x72F3CBB3, a tinted sprite), then copied to the swap chain.
+- **UI blur**: PS_PassthroughCopy (0x16FA09EF, a plain copy) copies the
+  display-encoded frame to a 1920×1088 `r10g10b10a2_unorm` target, and
+  0x5B93247C and 0xD4BA1C55 build the pyramid that the UI's blur shaders
+  read (the minimap's 0x37857826, for one). HDR runs the tone-mapping pair
+  instead.
+- **UI**: 0xEA350444 clears an `r8g8b8a8_unorm` UI target and the UI
+  sprites draw into it, as in HDR. 0x72F3CBB3 multiplies it by the vertex
+  color and blends it onto the back buffer with premultiplied alpha, so
+  see-through UI blends with the display-encoded frame; in HDR it blends
+  in linear. The emulator then copies the back buffer to its swap chain,
+  after ReShade's overlay.
 
 ## Game settings
 
@@ -419,14 +460,25 @@ than encoded values:
    scales the scene first in all but SDR.
 2. The composite runs its last effects (vignette, film grain, night shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
-   then returns to linear AP1 nits before the dither. The vignette and
-   grain blend on `x / (white + x)` in HDR, with white in nits; the mod
-   encodes that white point the same way. The blur behind menus
-   and PS_LateComposite run on the linear frame, as in the game's HDR.
-3. The UI blit scales the UI to UI Brightness. The GPU blends it onto the
+   then returns to linear AP1 nits before the dither. These effects use
+   SDR's values where the game sets them by mode: no `x / (white + x)`
+   compression for the vignette and grain, and SDR's grain strength. The
+   soft-light grain keeps the sign of channels outside BT.709, where the
+   game's square root gives NaN.
+   PS_LateComposite, which runs the vignette and grain again after the blur
+   behind menus, does the same. The blur runs on the linear frame, as in
+   the game's HDR.
+3. The UI blur's copies of the frame (PS_PassthroughCopyWithTonemapping,
+   PS_GaussianPyramidAnalysisWithTonemapping, behind the weapon wheel)
+   skip the game's grade and shoulder and clip the frame at Game
+   Brightness, then encode it with the game's power. SDR copies its
+   display-encoded frame unchanged.
+4. The UI blit scales the UI to UI Brightness. The GPU blends it onto the
    linear frame with the game's alpha power, so see-through UI blends in
-   linear, as in the game's HDR.
-4. The output pass encodes BT.2020 PQ without the brightness mapping and
+   linear, as in the game's HDR. SDR blends it with the display-encoded
+   frame; matching that would need the frame gamma-encoded in its
+   `r11g11b10_float` target or the UI target bound for the output pass.
+5. The output pass encodes BT.2020 PQ without the brightness mapping and
    the shoulder.
 
 **SDR** shows the game's SDR image as a gamma 2.4 display with white at
@@ -554,12 +606,16 @@ compared:
   reach the peak at the LUT top. Over the same grid, nothing leaves
   BT.2020 or passes the peak at the default sliders or with any one slider
   at 0 or 2, and none gives NaN.
-- The composites: bit-exact on WARP, each over 32 random sets of
-  textures, LUTs and parameters that toggle every branch. On a GPU, one
+- The composites: bit-exact on WARP, each over 64 random sets of
+  textures, LUTs and parameters that toggle every branch; where the game's
+  soft-light grain gives NaN, Vanilla does too. On a GPU, one
   channel of one pixel in one set differed by 1e-4 for the NMB variants,
   where the driver compiles the two shaders differently; the game's shader
   against itself matches. The composite's grading-LUT constants are the
   game's literals: a last-bit difference moves the LUT's filtering.
+- The UI blur's copies: bit-exact on WARP over 64 random sets each, with
+  the game's literal AP1 -> XYZ -> BT.709 matrices; renodx::color's differ
+  in the last place.
 
 The calibration page, the UI blit and the output pass were not run in a
 harness; their root-constant reads compile to the same loads as the game's.

@@ -1,12 +1,6 @@
 #ifndef SRC_GAMES_GTA6_SHARED_H_
 #define SRC_GAMES_GTA6_SHARED_H_
 
-// Tone mapper values: 0 Vanilla, 1 RenoDX (Vanilla+), 2 RenoDX (Prism),
-// 3 RenoDX (PsychoV), 4 SDR.
-#define TONE_MAP_TYPE_PRISM   2
-#define TONE_MAP_TYPE_PSYCHOV 3
-#define TONE_MAP_TYPE_SDR     4
-
 // Must be 32-bit aligned; rows of four floats.
 struct ShaderInjectData {
   float peak_white_nits;
@@ -58,5 +52,13 @@ cbuffer shader_injection : register(b0, space50) {
 #include "../../shaders/renodx.hlsl"
 
 #endif
+
+// The Tone Mapper setting's values. After renodx.hlsl, whose draw.hlsl
+// declares its own TONE_MAP_TYPE_VANILLA.
+#define TONE_MAP_TYPE_VANILLA      0
+#define TONE_MAP_TYPE_VANILLA_PLUS 1
+#define TONE_MAP_TYPE_PRISM        2
+#define TONE_MAP_TYPE_PSYCHOV      3
+#define TONE_MAP_TYPE_SDR          4
 
 #endif  // SRC_GAMES_GTA6_SHARED_H_

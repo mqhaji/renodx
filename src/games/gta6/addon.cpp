@@ -34,6 +34,9 @@ renodx::mods::shader::CustomShaders custom_shaders = {
     GameShader(0xA3630520, PS_CompositeNMB),
     GameShader(0x5F2BE434, PS_CompositeNoise),
     GameShader(0xB8B71365, PS_Composite),
+    GameShader(0x012C303E, PS_CompositeMaskedLUTs),
+    GameShader(0xE3F2CF40, PS_CompositeNMBMaskedLUTs),
+    GameShader(0x17BAEC4E, PS_LateComposite),
 
     // exposure/
     GameShader(0xDFCB7CEA, CS_ComputeLuminanceBilateralGrid),
@@ -77,12 +80,14 @@ renodx::mods::shader::CustomShaders custom_shaders = {
     // ui/
     GameShader(0xC76F92F5, CS_BakeHDRUIColorLUT_Custom),
     GameShader(0x6CE09AF2, PS_BlitUISDRToBackbuffer),
+    GameShader(0xDAF86E13, PS_PassthroughCopyWithTonemapping),
+    GameShader(0x30D3D32A, PS_GaussianPyramidAnalysisWithTonemapping),
 };
 #undef GameShader
 
 // Vanilla and SDR keep the game's image, so the RenoDX sliders don't apply.
 const auto is_renodx_tone_map = []() {
-  return shader_injection.tone_map_type != 0.f && shader_injection.tone_map_type != TONE_MAP_TYPE_SDR;
+  return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA && shader_injection.tone_map_type != TONE_MAP_TYPE_SDR;
 };
 
 // Prism and PsychoV take the grading sliders.
@@ -113,7 +118,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Sets the value of 100% white in nits",
         .min = 48.f,
         .max = 500.f,
-        .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+        .is_enabled = []() { return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA; },
     },
     new renodx::utils::settings::Setting{
         .key = "ToneMapUINits",
@@ -124,7 +129,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Sets the brightness of UI and HUD elements in nits",
         .min = 48.f,
         .max = 500.f,
-        .is_enabled = []() { return shader_injection.tone_map_type != 0.f; },
+        .is_enabled = []() { return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA; },
     },
     new renodx::utils::settings::Setting{
         .key = "ToneMapType",

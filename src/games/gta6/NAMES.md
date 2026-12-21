@@ -27,7 +27,6 @@ instruction by instruction from the code offset at 0xC0 of the payload
 
 | Hash | Name |
 |---|---|
-| 0xC76F92F5 | CS_BakeHDRUIColorLUT_Custom |
 | 0x34B8CBD0 | CS_BakeHDRColorLUT_Custom |
 | 0xB704A582 | CS_BakeColorLUT_Custom |
 | 0x9622FE76, 0x06870112 | CS_BakeLUT_2DBezier_2Segment_{LinearShaper, LogShaper} |
@@ -37,7 +36,6 @@ instruction by instruction from the code offset at 0xC0 of the payload
 | 0xC3272533 | PS_CopyDithering |
 | 0xE8926056 | CS_CopyWindFieldToCpuReadableResource |
 | 0xA89A1D53 | LuminanceFromHDRBinkCS |
-| 0x17BAEC4E | PS_LateComposite |
 | 0x7730C892 | PS_BlitHDRBlackLevelCalibration (4 of 5 literals) |
 
 The table lists shaders the mod doesn't replace. The mod's shader files
@@ -45,8 +43,11 @@ carry their names, each matched the same way, except 0xB8B71365: no
 archived program matches it exactly, and its name, PS_Composite, comes from
 its code. It computes the same image as PS_CompositeNMB without the NMB
 layer (the mod's rewrite of both is bit-exact against each), and it reads
-its slots from a fixed root row. 0x6AAA06F4 (a copy) and the UI sprite
-shaders have no literals and too few instructions to tell apart.
+its slots from a fixed root row. 0x012C303E matches PS_CompositeMaskedLUTs
+and 0xE3F2CF40 PS_CompositeNMBMaskedLUTs, each on 57 of its 58 literals;
+the masked-LUT passes always add grain (CPU.md). The UI sprite shaders have
+no literals and too few instructions to tell apart. 0x6AAA06F4 is named by
+the pass the exe draws (below).
 
 ## Tone-map LUT builders (`postfx_aces`)
 
@@ -68,33 +69,46 @@ shaders have no literals and too few instructions to tell apart.
   `PS_LUT3DBlend{4, 8, 16}`, `PS_LUT3DBlend{4, 8, 16}WithTonalAdjustments`,
   `PS_UIColorLUT`
 
-## Post composite
+## Post passes (`postfx`)
 
-- `PS_Composite`, `PS_CompositeNMB`, `PS_CompositeNoise`, `PS_CompositeDM`,
-  `PS_CompositeMaskedLUTs`, `PS_CompositeNMBNoise`, `PS_CompositeNMBDM`,
-  `PS_CompositeNMBMaskedLUTs`, `PS_CompositeNoiseDM`,
-  `PS_CompositeDMMaskedLUTs`, `PS_CompositeNMBNoiseDM`,
-  `PS_CompositeNMBDMMaskedLUTs`
-- `PS_EarlyComposite` (with `_Downsample`, `_HeatHaze_Simple`,
-  `_HeatHaze_Double` variants), `PS_LateComposite`
+The effect's one technique, `PostFx`, in archive order. The exe draws these
+passes by number (CPU.md).
+
+| Pass | Name |
+|---|---|
+| 0-3 | `PS_Composite`, `PS_CompositeNMB`, `PS_CompositeNoise`, `PS_CompositeNMBNoise` |
+| 4-7 | the same four with `DM` |
+| 8-11 | `PS_CompositeMaskedLUTs`, `PS_CompositeNMBMaskedLUTs`, `PS_CompositeDMMaskedLUTs`, `PS_CompositeNMBDMMaskedLUTs` |
+| 12-17 | `PS_EarlyComposite` and `PS_EarlyComposite_HeatHaze_{Simple, Double}`, each with a `_Downsample` version |
+| 18 | `CS_DepthUpscale` |
+| 19, 20 | `PS_SimpleTonemap`, `PS_HDRPassThroughRGB` |
+| 21 | `PS_JustExposure` |
+| 22-24 | `PS_CalculateExposure`, `PS_ResetExposure`, `PS_SetExposurePrevious` |
+| 25, 26 | `PS_Copy` (0x6AAA06F4), `PS_CopyPoint` |
+| 27 | `PS_LensDistortion` |
+| 28 | `PS_NoExposure` |
+| 29 | `PS_LateComposite` (0x17BAEC4E) |
+| 30 | `PS_UIColorLUT` |
+| 31 | `PS_ScriptImageCapture` |
+| 32 | `PS_CopyDithering` (0xC3272533) |
+
+## Other composites and tone maps
+
 - `PS_AIFComposite` with `WithLUT`, `WithNoise`, `WithVignetting` and their
   combinations
-- `PS_ToneMap`, `PS_SimpleTonemap`, `PS_PassthroughCopyWithTonemapping`,
+- `PS_ToneMap`, `PS_PassthroughCopyWithTonemapping`,
   `PS_GaussianPyramidAnalysisWithTonemapping`
-- `PS_CopyDithering`, `PS_TAA2_SpatialUpscaleWithDithering`
+- `PS_TAA2_SpatialUpscaleWithDithering`
 
 ## Output and calibration blits
 
 - `PS_BlitHDRACES`, `PS_BlitUISDRToBackbuffer`
-- `PS_BlitHDRBackbufferToSDR`, `PS_BlitHDRGameScreenshotToSRGB`,
-  `PS_HDRPassThroughRGB`
+- `PS_BlitHDRBackbufferToSDR`, `PS_BlitHDRGameScreenshotToSRGB`
 - `PS_BlitHDRPaperwhiteCalibration`, `PS_BlitHDRBlackLevelCalibration`,
   `PS_BlitHDRPeakBrightnessCalibration`, `PS_BlitCalibration`
 
-## Exposure and histograms
+## Histograms
 
-- `PS_CalculateExposure`, `PS_JustExposure`, `PS_NoExposure`,
-  `PS_ResetExposure`, `PS_SetExposurePrevious`
 - `CS_ComputeHistogram`, `CS_BuildHistogramSlices`,
   `CS_BuildHistogramU8Technique`, `CS_CollapseHistogramSlices64`,
   `CS_TraverseHistogram`, `CS_ApplyHistogramCutOff`, `CS_ResetHistogram`

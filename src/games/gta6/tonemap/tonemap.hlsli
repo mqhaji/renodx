@@ -234,7 +234,7 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // Game Brightness: SDR's image, clipped to BT.709 as its display encode does,
 // or Vanilla+'s, Prism's or PsychoV's tone scale.
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
-  if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA) {
+  if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA) {
     bool use_sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
     bool use_prism = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM;
     bool use_psychov = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV;

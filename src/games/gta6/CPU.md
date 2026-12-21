@@ -200,14 +200,65 @@ copy):
 
 Render-settings defaults are written at 0x1428db9xx.
 
+## Post-pass order
+
+0x1417bd7f0 runs the post chain in this order. Effects were named from the
+technique lookups each callee reaches; *inferred* marks names not proven.
+Offsets are into the render-settings slot.
+
+1. Setup: UpdateToneMap (preset `HDR ? 2 : 0`), the NMB flag, the first
+   parameter fills.
+2. Before AA: TAA utilities, the heat-haze mask, scattering transmittance,
+   trail shapes, the entity-mask clears and fog (entity masks on), the screen
+   trail.
+3. AA: TemporalAA, or the TAA2 path when 0x145400180 says so (*inferred*:
+   the upscaler path).
+4. Hair resolve; the bloom downsamples (and corona compute); MotionBlur, only
+   with the NMB flag; the exposure pass (below); lens flares; the bloom
+   upsample; turbulent displacement noise; the bilateral grid for local
+   exposure.
+5. The composite's parameter fills (grain, night shift, both vignettes,
+   overlay, the lens-distortion vector at `+0x3c0`), then the composite
+   (below) and the draw lists onto its target.
+6. After the composite, each step swapping the target with a temporary:
+   pass 18 (`CS_DepthUpscale`); entity highlights; the post-fx mask; a TAA
+   sharpen (*inferred*); pass 0x1b (`PS_LensDistortion`) when the vector at
+   `+0x3c0` is nonzero; turbulent displacement; mosaic; blurred edges; the
+   telescopic sight; timed fades.
+7. The late composite: a second vignette fill (`+0x19e0`), a second grain
+   fill (`+0x1ba0`), then pass 0x1d (`PS_LateComposite`), when the vignette
+   strength at `+0x1a10` is above 0 or the byte `+0x1bac` is set, among other
+   flags.
+8. The radar, then the copy (below): pass 0x1a (`PS_CopyPoint`) when the
+   render size differs from the output size on the upscale path, else pass
+   0x19 or 0x20.
+
+Only the final copy checks `IsHdrOutput` directly. Elsewhere the modes
+differ through the parameter fills, the target format (the composite's
+target is `r11g11b10_float` in HDR and `r10g10b10a2_unorm` in SDR; the late
+composite and the lens distortion pick their pipeline by it) and the
+telescopic sight, which has its own HDR pipelines. Exposure, bloom, lens
+flares, motion blur, TAA and the bilateral grid have no mode checks. Depth of
+field and the early composite (passes 12-17) aren't drawn here.
+
 ## Composite draw
 
-- 0x1425f32e0, called from the post-pass function 0x1417bd7f0 at
-  0x1417bf438, draws the composite. 0x1406fdc30 first binds its textures and
-  fills its parameters (the tone-map LUT 0x14765a670 by name hash
-  0xe34dd70e).
-- Pass: 0x18 when the byte 0x14ab6cbd8 is set, else `0x16 | (settings[0x244]
-  & 1)`. The settings are the current render-settings slot.
+- The post-pass function 0x1417bd7f0 picks the composite's pass at
+  0x1417c007e as `table[flags]` (table 0x1462ff040) and draws it at
+  0x1417c08e7. Flags:
+  - bit 0, NMB: 0x14088dc60.
+  - bit 1, noise: the grain strength is above 0, or 0x140c3ab10 is true.
+  - bit 3, masked LUTs: 0x140633770 is true and byte `+0x753` of its object
+    is set; two mask targets are bound.
+  - The table is 0-7, then 8, 9, 8, 9, 10, 11, 10, 11: the masked-LUT
+    passes ignore the noise bit because they always add grain. Bit 2 (the
+    `dm` passes) is never set here.
+- 0x1425f32e0, called at 0x1417bf438, draws the exposure pass: 0x18
+  (`pp_exposure_set_previous`) when the byte 0x14ab6cbd8 is set, else 0x17
+  (`pp_exposure_reset`) when bit 0 of render settings `+0x244` is set, else
+  0x16 (`pp_exposure`, PS_CalculateExposure). 0x1406fdc30 first binds the
+  post textures and fills the shared parameters (the tone-map LUT
+  0x14765a670 by name hash 0xe34dd70e).
   - A timed event callback (0x144c7a790) sets 0x14ab6cbd8.
   - 0x142361930 saves it, and 0x142361f20 restores it and clears bit 0 of
     `+0x244`.
@@ -216,12 +267,48 @@ Render-settings defaults are written at 0x1428db9xx.
   from `platform:/shaders/v2` (0x1415060c0).
   - 0x141b92120 builds one pipeline per pass and target format into the
     table at 0x147b97850 (16 bytes each), which 0x1428fd4a0 reads.
-  - 0x141506cf0 maps the effect and pass to a fixed pass record, so each pass
-    has one program.
-  - The four composites seen don't map one-to-one onto these three passes;
-    which pass is which is open.
+  - 0x141506cf0 maps a technique and pass to a pass record: the technique's
+    first pass (bits 15-23 of its word) plus the pass. `postfx` has one
+    technique, so pass numbers follow the archive's order (NAMES.md).
+  - Other callers of 0x1428fd4a0: 0x19 (`pp_copy`) and 0x20
+    (`pp_copy_dithering`) at the end of the post-pass function, 0x1a
+    (`pp_copy_point`) at 0x1417c1d85, 0x19 twice in 0x140119xxx, and 0x1f
+    (`pp_ScriptImageCapture`) at 0x1425f29aa.
+  - 0x1425f3da0 dispatches pass 18 (`pp_depth_upscale`, compute) directly.
 - 0x1429037e0 also calls the parameter fill (through 0x1406fdbf0), but it
   dispatches compute work (14×14 and 8×8 tiles), not the composite.
+- The composite's parameter buffer (0x570 bytes, cleared first) sits at
+  `rsp + 0x830` in 0x1417bd7f0. Blocks that the mod's SDR effects care about,
+  at their buffer offsets:
+  - 0x60, film grain, 0x140c3ab50: in HDR the `x / (white + x)` compression
+    is on with white = peak nits (0x149162c68), and the strength is scaled by
+    0.5 (soft light, overlay) or 0.05 (additive). In SDR compression is off,
+    white is 1 and the strength is unscaled.
+  - 0x210, vignette, 0x14067e110 from render settings +0x19a0: white
+    (0x248) is 0 unless the byte 0x147659a82 is 1 in HDR; then it is 0.1 ×
+    0x141d992d0, the tone curve at 0.18 · 2^3.8 (0x145b89440) over the output
+    scale divisor, cached at its first call.
+  - 0x180, dither amplitudes, 0x140ac5280: from the target's bit depths, per
+    mode.
+  - 0x450 night shift (0x1425f2a30) and 0x480 overlay (0x141fb4190): the same
+    in both modes.
+- Other mode-related calls in 0x1417bd7f0 after the composite:
+  - 0x14172dd60 (`rcx += 0x1270`) draws a draw list from the render settings
+    (+0xbef0 to +0xf060, 0x710 apart, the count 0x700 after each) with a
+    per-view buffer from 0x141f8e280: 0x1C0 bytes, +0x190 is HDR, +0x1a8 the
+    list's scale times the view's +0xb4. Its third argument picks the scale:
+    1 gives 1, 0 gives 0x141d992d0, in either mode; the mode reaches the
+    shaders only through +0x190. The lists at +0xbef0 and +0xf060 take 0;
+    +0xc600, +0xdb30 and +0xe240 take 1. 0x1411a2940 runs the same fill.
+  - 0x1429009a0 picks one of two pipelines per pass by the mode: targets
+    `r11g11b10_float` (0x149588a38) in HDR, `r10g10b10a2_unorm`
+    (0x149588a08) in SDR. The values are the same.
+  - 0x1425f31e0, before the dither fill, doesn't check the mode.
+- 0x1439f9170 returns 0x141d992d0 in HDR and 1 in SDR. Eight functions put
+  it in their draw buffers, among them the radar's (0x143376070 and
+  0x1439fa4a0, with buffer ids from the `radar` effect's setup at
+  0x1415ddb40 and 0x1415e1aa0); the others are 0x143377fc0, 0x1433793c0,
+  0x14337b160, 0x1439edd60, 0x1439f8ac0 and 0x1439febd0.
 
 ## Output pass buffers
 
@@ -335,3 +422,16 @@ Every SDR/HDR branch below uses it.
   in the mod read none of them.
 - Where the composite's branch flag (offset 1296, `.y`) is set: the LUT branch
   was picked in every capture.
+- What the draw lists that 0x14172dd60 scales by 0x141d992d0 hold, and
+  which shaders read the scale; no capture has drawn them, and no shader in
+  the runtime dump reads the per-view buffer's +0x190 and +0x1a8.
+- Where 0x1439f9170's scale reaches the radar. A gameplay capture draws
+  the radar into 994×624 `b8g8r8a8_unorm` targets before the UI, with
+  pixel shaders 0xC19E8802, 0x861664D2, 0x3677F433 (the map), 0x13DBA18E,
+  0xEAE9E132 and 0xF588D161. None scales its output by a buffer value, so
+  the scale can only reach them through colors in their buffers or vertex
+  colors, and those targets clamp it to 0..1. The map menu adds 0xAF1DEB98
+  (vertex color into a full-size `b8g8r8a8_unorm` mask) and 0xE19989E1 (a
+  180-tap average of that mask), neither scaled. The UI draws that follow
+  (0x657D2E9C first) blend onto the UI target, which the UI blit maps
+  like the rest of the UI.

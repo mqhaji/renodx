@@ -18,18 +18,20 @@
 //   COMPOSITE_NOISE: 1 adds the texture grain and the procedural film grain.
 //   COMPOSITE_ROW_2: 1 reads the slots from root row 2; else word 10 picks
 //     the row, counted from row 2.
+//   COMPOSITE_MASKED_LUTS: 1 blends in six more LUTs before the depth LUT.
 //
 // Slots from the pass's first slot: 0 exposure weights, 32 filmic curve,
-// 96 LUT blends, 128 exposure, 160 vignette, 192 masked LUT, 256 exposure
-// image, 320 NMB layer, 448 exposure curve, 576 grading LUT, 608 grain,
-// 704 curves, 768 depth LUT, 928 blurred luminance, 992 tone-map LUT,
-// 1024 depth, 1056 overlay, 1120 LUT mask, 1152 blend image, 1184 local
-// exposure grid, 1216 scene, 1248 bloom, 1280 output flags, 1312 bloom
-// jitter, 1344 parameters. From the frame's slot: 128 scene scale, 192 frame
-// index, 672 blue noise.
+// 96 LUT blends, 128 exposure, 160 vignette, 192 masked LUT, 224 masked
+// LUTs' luminance mask, 256 exposure image, 320 NMB layer, 352 and 416
+// masked LUTs' masks, 384, 480, 512, 640, 864 and 1088 masked LUTs,
+// 448 exposure curve, 576 grading LUT, 608 grain, 704 curves, 768 depth LUT,
+// 928 blurred luminance, 992 tone-map LUT, 1024 depth, 1056 overlay,
+// 1120 LUT mask, 1152 blend image, 1184 local exposure grid, 1216 scene,
+// 1248 bloom, 1280 output flags, 1312 bloom jitter, 1344 parameters. From
+// the frame's slot: 128 scene scale, 192 frame index, 672 blue noise.
 
-#include "../post.hlsli"
 #include "../quasilog.hlsli"
+#include "./effects.hlsli"
 
 SamplerState s1 : register(s1);
 SamplerState s2 : register(s2);
@@ -43,26 +45,6 @@ static const float GRADE_LUT_OFFSET = 0.592205286f;
 
 float3 ComputeLutCoordinate(float3 code, float size) {
   return mad((size - 1.f) * (1.f / size), code, 0.5f * (1.f / size));
-}
-
-float ComputeBt709Luminance(float3 color) {
-  return mad(0.0722f, color.b, mad(0.2126f, color.r, 0.7152f * color.g));
-}
-
-// x / (white + x) and its inverse.
-float3 ApplyReinhard(float3 color, float white) {
-  return color * (1.f / (white + color));
-}
-
-float3 InvertReinhard(float3 color, float white) {
-  return white * color * (1.f / max(1e-6f, 1.f - color));
-}
-
-// The game's HDR gives the white point of x / (white + x) in nits. When the
-// effects run on SDR-encoded values (gamma 2.4, 1 at Game Brightness), the
-// white point is encoded the same way.
-float EncodeWhiteForEffects(float white_nits, bool use_sdr_effects) {
-  return use_sdr_effects ? pow(white_nits / RENODX_DIFFUSE_WHITE_NITS, 1.f / 2.4f) : white_nits;
 }
 
 // Exposure in EV that brings a luminance to the target, then limited and
@@ -99,21 +81,6 @@ float ComputeDepthWeight(SlotBuffer blends, uint offset, float depth) {
   float bias = blends.Float(offset + 16u);
   return saturate((end > depth ? saturate((depth - start) * rise) : saturate(1.f - fall * (depth - end))) + bias);
 }
-
-#if COMPOSITE_NOISE
-static const float FILM_GRAIN_OFFSETS[8] = { 0.07f, 0.11f, 0.13f, 0.17f, 0.19f, 0.23f, 0.29f, 0.31f };
-
-// frac(sin(dot(p, (25.9796, 156.466))) * 43758.5469), with the sine in turns
-// reduced to -0.5..0.5 as the console computes it: the hash amplifies any
-// rounding difference.
-float ComputeSineHash(float2 p) {
-  precise float angle = mad(25.97960090637207f, p.x, 156.46600341796875f * p.y);
-  precise float turns = mad(angle, 0.15915493667125702f, -trunc(angle * 0.15915493667125702f));
-  turns -= round(turns);
-  precise float sine = abs(turns) == 0.5f ? 0.f : sin(turns * 6.2831854820251465f);
-  return min(frac(43758.546875f * sine), 0.99999994f);
-}
-#endif
 
 float4 main(
     precise noperspective float4 SV_Position: SV_Position,
@@ -272,6 +239,32 @@ float4 main(
       float4 depth_params = params.Float4(0);
       float depth = depth_params.z * (1.f / (depth_params.w + 1.f - depth_texture.SampleLevel(s0, uv, 0.f).x));
 
+      // The last masked LUT takes what the six masks leave.
+      float mask_remaining = 1.f;
+#if COMPOSITE_MASKED_LUTS
+      // Each LUT is weighted by its mask channel times a luminance mask, and
+      // by its own depth window.
+      Texture2D<float4> luminance_mask_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 224u)];
+      Texture2D<float4> masks_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 352u)];
+      Texture2D<float4> more_masks_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 416u)];
+      float strength = blends.Float(4);
+      float luminance_mask = ComputeBt709Luminance(luminance_mask_texture.Sample(s1, uv).rgb);
+      float4 masks = saturate(strength * masks_texture.Sample(s0, uv));
+      float2 more_masks = saturate(strength * more_masks_texture.Sample(s0, uv).xy);
+      float lut_masks[6] = { masks.x, masks.y, masks.z, masks.w, more_masks.x, more_masks.y };
+      static const uint MASKED_LUT_SLOTS[6] = { 640u, 512u, 1088u, 384u, 864u, 480u };
+      [unroll]
+      for (uint i = 0; i < 6u; ++i) {
+        float weight = luminance_mask * lut_masks[i];
+        if (weight != 0.f) {
+          Texture3D<float4> lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + MASKED_LUT_SLOTS[i])];
+          float3 lut_code = lut.SampleLevel(s1, ComputeLutCoordinate(code, 33.f), 0.f).rgb;
+          code = mad((lut_code - code) * weight, ComputeDepthWeight(blends, 56u + 20u * i, depth), code);
+        }
+      }
+      mask_remaining = saturate(1.f - (masks.x + masks.y + masks.z + masks.w + more_masks.x + more_masks.y));
+#endif
+
       Texture3D<float4> depth_lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + 768u)];
       float3 depth_code = depth_lut.SampleLevel(s1, ComputeLutCoordinate(code, 33.f), 0.f).rgb;
       code = mad(depth_code - code, ComputeDepthWeight(blends, 16u, depth), code);
@@ -280,11 +273,11 @@ float4 main(
       Texture2D<float4> mask_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1120u)];
       float3 masked_code = masked_lut.SampleLevel(s1, ComputeLutCoordinate(code, 33.f), 0.f).rgb;
       float mask = ComputeBt709Luminance(mask_texture.Sample(s1, uv).rgb);
-      code = mad((masked_code - code) * ComputeDepthWeight(blends, 36u, depth), mask, code);
+      code = mad((masked_code - code) * ComputeDepthWeight(blends, 36u, depth), mask * mask_remaining, code);
     }
 
     // RenoDX's tone mappers blend the graded color toward the ungraded one in linear.
-    if (RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR) {
+    if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR) {
       code = quasilog::Encode(lerp(color, quasilog::Decode(code), RENODX_COLOR_GRADE_STRENGTH));
     }
 
@@ -297,27 +290,9 @@ float4 main(
     color = tonemap_lut.SampleLevel(s1, ComputeLutCoordinate(tonemap_code, lut_params.z), 0.f).rgb;
   }
 
-  bool use_sdr_effects = use_luts && RENODX_TONE_MAP_TYPE != renodx::draw::TONE_MAP_TYPE_VANILLA;
-  if (use_sdr_effects) {
-    color = renodx::color::gamma::EncodeSafe(mul(renodx::color::AP1_TO_BT709_MAT, color) / RENODX_DIFFUSE_WHITE_NITS, 2.4f);
-  }
-
-  // --- Vignette: an ellipse into a 1D ramp, blended toward a color ---
-  // With a white above 1 the blend runs on x / (white + x).
-  float4 vignette = params.Float4(544);  // xyz: color, w: strength
-  if (asint(vignette.w) != 0) {
-    Texture1D<float4> vignette_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 160u)];
-    float amount = vignette.w * vignette_texture.Sample(s1, saturate(ComputeEllipseDistance(params, 528u, uv, 1.f))).w;
-    float white = params.Float4(576).z;
-    float compression_white = EncodeWhiteForEffects(white, use_sdr_effects);
-    float3 target = vignette.rgb;
-    if (white > 1.f) {
-      color = ApplyReinhard(color, compression_white);
-      target = clamp(target, 0.f, 0.5f);
-    }
-    color = mad(target - color, amount, color);
-    if (white > 1.f) color = InvertReinhard(color, compression_white);
-  }
+  bool use_sdr_effects = use_luts && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA;
+  if (use_sdr_effects) color = EncodeForSdrEffects(color);
+  color = ApplyVignette(color, params, slot + 160u, s1, uv, use_sdr_effects);
 
   // --- Legacy sRGB encode ---
   SlotBuffer output_flags = LoadSlotBuffer(slot + 1280u);
@@ -328,46 +303,7 @@ float4 main(
   }
 
 #if COMPOSITE_NOISE
-  // --- Procedural film grain ---
-  // Eight sine hashes of the moving screen position, averaged, then blended
-  // in additively, as soft light or as overlay, optionally on x / (white + x).
-  float4 film = params.Float4(144);  // x: on, y: compression white, z: soft light, w: overlay
-  if (asint(film.x) != 0) {
-    float4 film_noise = params.Float4(112);  // x: time, z: offset, w: tiling
-    float4 film_blend = params.Float4(128);  // x: strength, y: less in highlights, z: compress, w: blend (else grain only)
-    float2 position = film_noise.w * uv;
-    precise float sum = 0.f;
-    [unroll]
-    for (uint i = 0; i < 8u; ++i) {
-      sum += ComputeSineHash(mad(FILM_GRAIN_OFFSETS[i], film_noise.x, position));
-    }
-    float film_grain = saturate(mad(0.125f, sum, film_noise.z));
-
-    if (asint(film_blend.w) == 0) {
-      color = film_grain;
-    } else {
-      bool use_compression = asint(film_blend.z) != 0;
-      float compression_white = EncodeWhiteForEffects(film.y, use_sdr_effects);
-      if (use_compression) color = ApplyReinhard(color, compression_white);
-      if (asint(film_blend.y) != 0) {
-        float bt709 = ComputeBt709Luminance(color);
-        film_grain = mad(bt709 * bt709 * (-0.5f * film_grain), bt709, film_grain);
-      }
-      if (asint(film.z) != 0) {
-        // Odd around 0, so channels outside BT.709 keep their sign.
-        float3 dark = color * mad(1.f - 2.f * film_grain, abs(color), 2.f * film_grain);
-        float3 light = mad(renodx::math::SignSqrt(color), 2.f * film_grain - 1.f, color * (2.f * (1.f - film_grain)));
-        color = mad(film_blend.x, (film_grain < 0.5f ? dark : light) - color, color);
-      } else if (asint(film.w) != 0) {
-        float3 dark = color * (2.f * film_grain);
-        float3 light = mad(-2.f * (1.f - color), 1.f - film_grain, 1.f);
-        color = mad(film_blend.x, select(color < 0.5f, dark, light) - color, color);
-      } else {
-        color = max(0.025f * color, film_blend.x * (film_grain - 0.5f) + color);
-      }
-      if (use_compression) color = InvertReinhard(color, compression_white);
-    }
-  }
+  color = ApplyFilmGrain(color, params, uv, use_sdr_effects);
 #endif
 
   // --- Night shift toward a rod tint in dark areas ---
@@ -394,10 +330,7 @@ float4 main(
     color = mad(overlay.w, overlay_texture.Sample(s1, overlay_uv).rgb - color, color);
   }
 
-  if (use_sdr_effects) {
-    if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR) color = saturate(color);
-    color = mul(renodx::color::BT709_TO_AP1_MAT, renodx::color::gamma::DecodeSafe(color, 2.4f) * RENODX_DIFFUSE_WHITE_NITS);
-  }
+  if (use_sdr_effects) color = DecodeFromSdrEffects(color);
 
   // --- Dither ---
   // With the flag: triangular noise and no clamp.
