@@ -25,7 +25,7 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
   float2 luminance_range = exposure.Load(int3(4, 0, 0)).yz;
   float3 exposure_2 = exposure.Load(int3(2, 0, 0)).rgb;
   float3 exposure_3 = exposure.Load(int3(3, 0, 0)).rgb;
-  float4 blend_weights = params.Float4(0);
+  float4 bloom_weights = params.Float4(0);  // x: postfx_intensity_bloom, y: postfx_vignette_bloom_intensity
   float vignette_intensity = params.Float4(32).w;
   float4 screen = params.Float4(240);  // 1 / width, 1 / height, width, height
   uint2 size = asuint(screen.zw);
@@ -35,6 +35,8 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
 
   // Word 4 is a second slot, not the pass's.
   float scale = LoadParamBuffer(root_constants[1].x + 128u).Float(0);
+  bool is_renodx_tone_map = RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR;
+  bool use_gradient_strength = is_renodx_tone_map && RENODX_DYNAMIC_GRADIENT_STRENGTH != 1.f;
 
   for (uint row = 0; row < 64u; row += 8u) {
     uint y = SV_GroupID.y * 64u + thread.y + row;
@@ -46,14 +48,23 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
 
       float2 position = float2(x, y) + 0.5f;
       float3 gradient_horizontal = ComputeHorizontalGradient(params, 16u, exposure_3, position.x, screen.x);
-      float3 color = scene.SampleLevel(s0, position * screen.xy, 0).rgb * gradient_vertical * gradient_horizontal;
+      float3 color = scene.SampleLevel(s0, position * screen.xy, 0).rgb;
+      if (use_gradient_strength) {
+        color *= lerp(1.f, gradient_vertical * gradient_horizontal, RENODX_DYNAMIC_GRADIENT_STRENGTH);
+      } else {
+        color = color * gradient_vertical * gradient_horizontal;
+      }
 
-      // Blend toward a second image by the pre-tonemap vignette mask.
-      if (asint(blend_weights.x) != 0) {
+      // Blend toward the bloom pyramid (BloomTexture) by postfx_intensity_bloom
+      // and postfx_vignette_bloom_intensity.
+      if (asint(bloom_weights.x) != 0) {
         float vignette_mask = asint(vignette_intensity) != 0 ? ComputeVignetteMask(ComputeVignetteDistance(params, 16u, position, screen.xy)) * vignette_intensity : 0.f;
-        Texture2D<float4> blend = ResourceDescriptorHeap[GetSlotDescriptor(slot + 64u)];
-        float3 blend_color = blend.SampleLevel(s0, position * screen.xy, 0).rgb;
-        color = mad(blend_color - color, saturate(mad(saturate(vignette_mask), blend_weights.y, blend_weights.x)), color);
+        if (is_renodx_tone_map) vignette_mask *= RENODX_VIGNETTE_STRENGTH;
+        Texture2D<float4> bloom_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 64u)];
+        float3 bloom = bloom_texture.SampleLevel(s0, position * screen.xy, 0).rgb;
+        float bloom_weight = saturate(mad(saturate(vignette_mask), bloom_weights.y, bloom_weights.x));
+        if (is_renodx_tone_map) bloom_weight *= RENODX_BLOOM_STRENGTH;
+        color = mad(bloom - color, bloom_weight, color);
       }
 
       float luminance = min(max(luminance_range.x, ComputeExposureLuminance(color * scale)), luminance_range.y);

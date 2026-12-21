@@ -2,9 +2,9 @@
 #define SRC_GAMES_GTA6_COMPOSITE_COMPOSITE_HLSLI_
 
 // The post composite (PS_Composite*): turns the lit scene into the tone-mapped
-// frame. Scene, postfx gradients and masked blend, scene scale, then either
+// frame. Scene, postfx gradients and bloom, scene scale, then either
 // the legacy path (per-pixel exposure and a filmic curve, encoded to sRGB) or
-// the LUT path (local exposure, bloom, contrast, curves, the grading LUT,
+// the LUT path (local exposure, lens flares, contrast, curves, the grading LUT,
 // depth and mask LUT blends, the tone-map LUT). Then vignette, scotopic shift,
 // screen overlay and dither. Alpha is the frame's luminance.
 //
@@ -26,9 +26,10 @@
 // masked LUTs' masks, 384, 480, 512, 640, 864 and 1088 masked LUTs,
 // 448 exposure curve, 576 grading LUT, 608 tiling noise, 704 curves, 768 depth LUT,
 // 928 blurred luminance, 992 tone-map LUT, 1024 depth, 1056 overlay,
-// 1120 LUT mask, 1152 blend image, 1184 local exposure grid, 1216 scene,
-// 1248 bloom, 1280 output flags, 1312 bloom jitter, 1344 parameters. From
-// the frame's slot: 128 scene scale, 192 frame index, 672 blue noise.
+// 1120 LUT mask, 1152 bloom (BloomTexture), 1184 local exposure grid, 1216 scene,
+// 1248 lens flares (LensFlareTexture), 1280 output flags, 1312 lens flare jitter,
+// 1344 parameters. From the frame's slot: 128 scene scale, 192 frame index,
+// 672 blue noise.
 
 #include "../quasilog.hlsli"
 #include "./effects.hlsli"
@@ -106,6 +107,7 @@ float4 main(
   uint noise_slice = LoadParamBuffer(frame_slot + 192u).Uint(1520) & 31u;
   Texture2DArray<float4> noise_texture = ResourceDescriptorHeap[GetSlotDescriptor(frame_slot + 672u)];
   bool use_luts = asint(params.Float4(1296).y) != 0;
+  bool is_renodx_tone_map = RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR;
 
   // --- Scene ---
   Texture2D<float4> scene_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1216u)];
@@ -115,19 +117,29 @@ float4 main(
   float4 nmb = nmb_texture.SampleLevel(s2, uv, 0.f);
   color = mad(1.f - nmb.a, color, nmb.rgb);
 #endif
-  color *= ComputeVerticalGradient(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
-  color *= ComputeHorizontalGradient(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
+  float3 gradient_vertical = ComputeVerticalGradient(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
+  float3 gradient_horizontal = ComputeHorizontalGradient(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
+  if (is_renodx_tone_map && RENODX_DYNAMIC_GRADIENT_STRENGTH != 1.f) {
+    color *= lerp(1.f, gradient_vertical * gradient_horizontal, RENODX_DYNAMIC_GRADIENT_STRENGTH);
+  } else {
+    color *= gradient_vertical;
+    color *= gradient_horizontal;
+  }
 
-  // The pre-tonemap vignette (postfx_vignette_*) feeds the image blend and
+  // The pre-tonemap vignette (postfx_vignette_*) feeds vignette bloom and
   // vignette tint.
   float4 vignette_tint = params.Float4(608);  // xyz: tint, w: intensity
   float vignette_mask = asint(vignette_tint.w) != 0 ? ComputeVignetteMask(ComputeVignetteDistance(params, 592u, uv, 1.f)) * vignette_tint.w : 0.f;
+  if (is_renodx_tone_map) vignette_mask *= RENODX_VIGNETTE_STRENGTH;
 
-  float4 blend_weights = params.Float4(80);
-  if (asint(blend_weights.x) != 0) {
-    Texture2D<float4> blend_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1152u)];
-    float3 blend = blend_texture.Sample(s1, uv).rgb;
-    color = mad(blend - color, saturate(mad(saturate(vignette_mask), blend_weights.y, blend_weights.x)), color);
+  // --- Bloom (BloomTexture) ---
+  float4 bloom_weights = params.Float4(80);  // x: postfx_intensity_bloom, y: postfx_vignette_bloom_intensity
+  if (asint(bloom_weights.x) != 0) {
+    Texture2D<float4> bloom_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1152u)];
+    float3 bloom = bloom_texture.Sample(s1, uv).rgb;
+    float bloom_weight = saturate(mad(saturate(vignette_mask), bloom_weights.y, bloom_weights.x));
+    if (is_renodx_tone_map) bloom_weight *= RENODX_BLOOM_STRENGTH;
+    color = mad(bloom - color, bloom_weight, color);
   }
 
   color *= scale;
@@ -200,13 +212,15 @@ float4 main(
       local_exposure = exp2(mad(contrast, from_grey, mad(local.w, log_scene - base, log2(QUASI_LOG_GREY) - log_scene)));
     }
 
-    // --- Bloom, jittered by blue noise ---
-    float4 bloom_params = params.Float4(64);  // x: strength, y: jitter
-    float2 jitter = LoadSlotBuffer(slot + 1312u).Float2(64) * bloom_params.y;
+    // --- Lens flares (LensFlareTexture), jittered by blue noise ---
+    float4 lens_flare_params = params.Float4(64);  // x: postfx_lens_flares_intensity, y: jitter
+    float2 jitter = LoadSlotBuffer(slot + 1312u).Float2(64) * lens_flare_params.y;
     float2 noise = float2(SampleBlueNoise(noise_texture, pixel, noise_slice, false), SampleBlueNoise(noise_texture, pixel.yx, noise_slice, false));
-    Texture2D<float4> bloom_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1248u)];
-    float3 bloom = scale * bloom_texture.Sample(s2, mad(jitter, noise, uv)).rgb;
-    color = max(0.f, mad(bloom_params.x, bloom, local_exposure * color) * TEXCOORD.z);
+    Texture2D<float4> lens_flare_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1248u)];
+    float3 lens_flare = scale * lens_flare_texture.Sample(s2, mad(jitter, noise, uv)).rgb;
+    float lens_flare_strength = is_renodx_tone_map ? lens_flare_params.x * RENODX_LENS_FLARE_STRENGTH : lens_flare_params.x;
+    color = max(0.f, mad(lens_flare_strength, lens_flare, local_exposure * color) * TEXCOORD.z);
+    float3 ungraded = color;
 
     // --- Contrast around a pivot ---
     float4 lut_params = params.Float4(1312);  // x: pivot, y: contrast on, z: tone-map LUT size
@@ -279,9 +293,11 @@ float4 main(
       code = mad((masked_code - code) * ComputeDepthWeight(blends, 36u, depth), mask * mask_remaining, code);
     }
 
-    // RenoDX's tone mappers blend the graded color toward the ungraded one in linear.
-    if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR) {
-      code = quasilog::Encode(lerp(color, quasilog::Decode(code), RENODX_COLOR_GRADE_STRENGTH));
+    // RenoDX's tone mappers blend the pre-tonemap grade (contrast, 1D curves,
+    // grading LUT, and depth and masked LUT blends) toward the ungraded color
+    // in linear.
+    if (is_renodx_tone_map && RENODX_COLOR_GRADE_STRENGTH != 1.f) {
+      code = quasilog::Encode(lerp(ungraded, quasilog::Decode(code), RENODX_COLOR_GRADE_STRENGTH));
     }
 
     // --- Tone-map LUT ---
@@ -321,6 +337,7 @@ float4 main(
   float y = max(0.f, xyz.y);
   float scotopic = mad(mad(max(0.f, xyz.z) + y, 1.f / max(0.01f, xyz.x), 1.f), 1.33f, -1.68f) * y;
   float scotopic_weight = saturate(mad(0.04f * (1.f / (0.04f + luminance)), scotopic_weights.x, scotopic_weights.y));
+  if (is_renodx_tone_map) scotopic_weight *= RENODX_SCOTOPIC_SHIFT_STRENGTH;
   color = mad(mad(scotopic_params.w * scotopic, scotopic_params.rgb, -color), scotopic_weight, color);
 
   // --- Screen overlay, with a perspective-like distortion ---

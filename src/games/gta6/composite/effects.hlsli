@@ -52,6 +52,9 @@ float3 ApplyVignette(float3 color, SlotBuffer params, uint ramp_slot, SamplerSta
   if (asint(vignette.w) != 0) {
     Texture1D<float4> vignette_texture = ResourceDescriptorHeap[GetSlotDescriptor(ramp_slot)];
     float amount = vignette.w * vignette_texture.Sample(ramp_sampler, saturate(ComputeVignetteDistance(params, 528u, uv, 1.f))).w;
+    if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR) {
+      amount *= RENODX_VIGNETTE_STRENGTH;
+    }
     float white = params.Float4(576).z;
     bool use_compression = white > 1.f && !use_sdr_effects;
     float3 target = vignette.rgb;

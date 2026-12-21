@@ -21,6 +21,12 @@ struct ShaderInjectData {
   float tone_map_blowout;
   float tone_map_deep_shadow;
   float color_grade_strength;
+  float scotopic_shift_strength;
+
+  float bloom_strength;
+  float lens_flare_strength;
+  float dynamic_gradient_strength;
+  float vignette_strength;
 };
 
 #ifndef __cplusplus
@@ -44,6 +50,11 @@ cbuffer shader_injection : register(b0, space50) {
 #define RENODX_TONE_MAP_BLOWOUT              shader_injection.tone_map_blowout
 #define RENODX_TONE_MAP_DEEP_SHADOW          shader_injection.tone_map_deep_shadow
 #define RENODX_COLOR_GRADE_STRENGTH          shader_injection.color_grade_strength
+#define RENODX_SCOTOPIC_SHIFT_STRENGTH       shader_injection.scotopic_shift_strength
+#define RENODX_BLOOM_STRENGTH                shader_injection.bloom_strength
+#define RENODX_LENS_FLARE_STRENGTH           shader_injection.lens_flare_strength
+#define RENODX_DYNAMIC_GRADIENT_STRENGTH     shader_injection.dynamic_gradient_strength
+#define RENODX_VIGNETTE_STRENGTH             shader_injection.vignette_strength
 
 // The UI blit undoes the output pass's brightness mapping so the UI lands at
 // UI brightness; 0 draws it onto the tone-mapped frame as is.
