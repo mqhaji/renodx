@@ -220,7 +220,7 @@ The variables near the tone map:
   modifier `MODULE_postfx_tonemapping_Base` sets it to 1 at every time of
   day, which fits the HDR and SDR paths running the gamut-compress LUT
   builders (0xE73565EE, 0xF060605F). Its limits (1.1465, 1.2637, 1.3096),
-  thresholds (0.8145, 0.8018, 0.8799) and power (1.1973) are the same at
+  thresholds (0.8145, 0.8018, 0.8799) and exponent (1.1973) are the same at
   every time of day in the 25 weather cycles that set them; the other two
   don't, and no modifier does, so they are constant. They are close to ACES 1.3's (1.147, 1.264, 1.312;
   0.815, 0.803, 0.880; 1.2) but not equal; the LUT builders read the

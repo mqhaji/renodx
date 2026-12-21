@@ -2,10 +2,10 @@
 #define SRC_GAMES_GTA6_COMPOSITE_COMPOSITE_HLSLI_
 
 // The post composite (PS_Composite*): turns the lit scene into the tone-mapped
-// frame. Scene, screen tint and masked blend, scene scale, then either the
-// legacy path (per-pixel exposure and a filmic curve, encoded to sRGB) or the
-// LUT path (local exposure, bloom, contrast, curves, the grading LUT, depth
-// and mask LUT blends, the tone-map LUT). Then vignette, scotopic shift,
+// frame. Scene, postfx gradients and masked blend, scene scale, then either
+// the legacy path (per-pixel exposure and a filmic curve, encoded to sRGB) or
+// the LUT path (local exposure, bloom, contrast, curves, the grading LUT,
+// depth and mask LUT blends, the tone-map LUT). Then vignette, scotopic shift,
 // screen overlay and dither. Alpha is the frame's luminance.
 //
 // The SDR and RenoDX tone mappers run the effects after the tone-map LUT on
@@ -15,7 +15,7 @@
 //
 // Each variant sets:
 //   COMPOSITE_NMB: 1 composites the NMB layer (premultiplied) over the scene.
-//   COMPOSITE_NOISE: 1 adds the texture grain and the procedural film grain.
+//   COMPOSITE_NOISE: 1 adds tiling noise (postfx_noise) and procedural film grain.
 //   COMPOSITE_ROW_2: 1 reads the slots from root row 2; else word 10 picks
 //     the row, counted from row 2.
 //   COMPOSITE_MASKED_LUTS: 1 blends in six more LUTs before the depth LUT.
@@ -24,7 +24,7 @@
 // 96 LUT blends, 128 exposure, 160 vignette, 192 masked LUT, 224 masked
 // LUTs' luminance mask, 256 exposure image, 320 NMB layer, 352 and 416
 // masked LUTs' masks, 384, 480, 512, 640, 864 and 1088 masked LUTs,
-// 448 exposure curve, 576 grading LUT, 608 grain, 704 curves, 768 depth LUT,
+// 448 exposure curve, 576 grading LUT, 608 tiling noise, 704 curves, 768 depth LUT,
 // 928 blurred luminance, 992 tone-map LUT, 1024 depth, 1056 overlay,
 // 1120 LUT mask, 1152 blend image, 1184 local exposure grid, 1216 scene,
 // 1248 bloom, 1280 output flags, 1312 bloom jitter, 1344 parameters. From
@@ -48,27 +48,29 @@ float3 ComputeLutCoordinate(float3 code, float size) {
 }
 
 // Exposure in EV that brings a luminance to the target, then limited and
-// compressed. The target is either a fit (P896, P912) or, with P1040, a key
-// over the luminance plus a gain times a fixed value or a curve of that EV.
-float ComputeExposureFromLuminance(float luminance, bool use_key, SlotBuffer params, Texture1D<float4> curve) {
+// compressed. The target is either a fit (P896, P912) or, with P1040
+// (postfx_exposure_use_key_value_mode), key_value over luminance plus
+// blend_curve_weight times a fixed value or the compensation EV curve.
+float ComputeExposureFromLuminance(float luminance, bool use_key_value_mode, SlotBuffer params, Texture1D<float4> curve) {
   float ev;
-  if (!use_key) {
+  if (!use_key_value_mode) {
     float4 fit = params.Float4(896);
     ev = mad(fit.y, log(fit.w + luminance), fit.z + mad(params.Float(912), luminance, -10.f));
   } else {
-    float4 key = params.Float4(1024);          // x: key, y: gain, z: fixed value, w: use the fixed value
-    float4 curve_range = params.Float4(1008);  // xy: input, zw: output
-    ev = log2(key.x * (1.f / max(1e-6f, luminance)));
-    float value = key.z;
-    if (asint(key.w) == 0) {
-      float input = (clamp(ev, curve_range.x, curve_range.y) - curve_range.x) * (1.f / (curve_range.y - curve_range.x));
-      value = clamp(curve.SampleLevel(s1, input, 0.f).x, curve_range.z, curve_range.w);
+    float4 key_value_params = params.Float4(1024);       // x: key_value, y: blend_curve_weight, z: compensation_ev, w: skip_curve
+    float4 compensation_ev_range = params.Float4(1008);  // xy: input_ev_min/max, zw: ev_min/max
+    ev = log2(key_value_params.x * (1.f / max(1e-6f, luminance)));
+    float value = key_value_params.z;
+    if (asint(key_value_params.w) == 0) {
+      float input = (clamp(ev, compensation_ev_range.x, compensation_ev_range.y) - compensation_ev_range.x)
+                    * (1.f / (compensation_ev_range.y - compensation_ev_range.x));
+      value = clamp(curve.SampleLevel(s1, input, 0.f).x, compensation_ev_range.z, compensation_ev_range.w);
     }
-    ev = mad(key.y, value, ev);
+    ev = mad(key_value_params.y, value, ev);
   }
-  float4 limits = params.Float4(1056);  // xy: range, z: offset, w: compression
-  ev = clamp(ev, limits.x, limits.y);
-  return clamp(limits.z + mad(limits.w * abs(ev), (float)sign(ev), ev), limits.x, limits.y);
+  float4 exposure_limits = params.Float4(1056);  // xy: exposure_min/max, z: exposure_tweak, w: compression
+  ev = clamp(ev, exposure_limits.x, exposure_limits.y);
+  return clamp(exposure_limits.z + mad(exposure_limits.w * abs(ev), (float)sign(ev), ev), exposure_limits.x, exposure_limits.y);
 }
 
 // A depth window for the LUT blends: rises from `start`, falls after `end`,
@@ -147,9 +149,9 @@ float4 main(
   if (!use_luts) {
     // --- Legacy: per-pixel exposure and a filmic curve ---
     float exposure = TEXCOORD.z;
-    bool use_key = asint(params.Float(1040)) != 0;
+    bool use_key_value_mode = asint(params.Float(1040)) != 0;
     float2 weights = params.Float4(992).zw;
-    if (use_key) {
+    if (use_key_value_mode) {
       Buffer<float4> weights_buffer = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
       weights = weights_buffer[0].xy;
     }
@@ -161,8 +163,8 @@ float4 main(
       Texture1D<float4> curve = ResourceDescriptorHeap[GetSlotDescriptor(slot + 448u)];
       float2 image_range = params.Float4(1072).yz;
       float image = clamp(ComputeExposureLuminance(scale * image_texture.Sample(s1, uv).rgb), image_range.x, image_range.y);
-      float ev = mad(weights.x, ComputeExposureFromLuminance(image, use_key, params, curve) - TEXCOORD1, TEXCOORD1);
-      ev = mad(weights.y, ComputeExposureFromLuminance(luminance, use_key, params, curve) - ev, ev);
+      float ev = mad(weights.x, ComputeExposureFromLuminance(image, use_key_value_mode, params, curve) - TEXCOORD1, TEXCOORD1);
+      ev = mad(weights.y, ComputeExposureFromLuminance(luminance, use_key_value_mode, params, curve) - ev, ev);
       exposure = exp2(ev);
     }
 

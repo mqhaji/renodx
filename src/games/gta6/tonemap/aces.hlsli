@@ -40,14 +40,14 @@ float CubicBasisShaper(float x, float w) {
 }
 
 // ACES 1.3 reference gamut compression in AP1, with the game's limits,
-// thresholds and power per channel (cyan, magenta, yellow).
-float3 ApplyAcesGamutCompression(float3 rgb, float3 limits, float3 thresholds, float power) {
+// thresholds and exponent per channel (cyan, magenta, yellow).
+float3 ApplyAcesGamutCompression(float3 rgb, float3 limits, float3 thresholds, float exponent) {
   float ach = max(max(rgb.r, rgb.g), rgb.b);
   float3 dist = ach != 0.f ? (ach - rgb) / abs(ach) : 0.f;
 
-  float3 scale = (limits - thresholds) / pow(pow((1.f - thresholds) / (limits - thresholds), -power) - 1.f, 1.f / power);
+  float3 scale = (limits - thresholds) / pow(pow((1.f - thresholds) / (limits - thresholds), -exponent) - 1.f, 1.f / exponent);
   float3 normalized = (dist - thresholds) / scale;
-  float3 compressed = thresholds + scale * normalized / pow(1.f + pow(normalized, power), 1.f / power);
+  float3 compressed = thresholds + scale * normalized / pow(1.f + pow(normalized, exponent), 1.f / exponent);
   dist = select(dist < thresholds, dist, compressed);
 
   return ach - dist * abs(ach);

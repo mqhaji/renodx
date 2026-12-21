@@ -46,7 +46,7 @@ renodx::mods::shader::CustomShaders custom_shaders = {
     GameShader(0x91FC850B, CS_LUT3DIdentity),
     GameShader(0xFEBF493C, CS_LUTSingleColor),
 
-    // grading/combine/
+    // grading/blend/
     GameShader(0x177BFA61, CS_LUT3DBlend16WithBaseLayer),
     GameShader(0x1570FEF2, CS_LUT3DBlend16),
     GameShader(0x5652C604, CS_LUT3DBlend4WithBaseLayer),
