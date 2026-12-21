@@ -77,7 +77,7 @@ Each box is one shader pass: hash and job, with the shader stage on the
 right, then what it reads and writes. Dashed boxes don't run every frame:
 the tone-map LUT builders run when the settings change, the blur behind
 menus, and the calibration page only in the HDR calibration menu. The
-composite applies its last effects (vignette, film grain, night shift,
+composite applies its last effects (vignette, film grain, scotopic shift,
 overlay, dither) after the tone-map LUT, so in SDR they work on
 display-encoded values and in HDR on linear nits; behind menus,
 0x17BAEC4E runs the vignette and grain again. The bindless heap hides
@@ -108,10 +108,10 @@ one file per variant.
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
 | `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs, with the mod's shoulder changes ([Mod](#mod)) |
 | `customtest35.hlsli` | A customized PsychoV test35, the tone map RenoDX (PsychoV) runs |
-| `post.hlsli` | Math the composite shares with the local exposure grid: the screen tint, the ellipse mask, the exposure's luminance |
+| `post.hlsli` | Math the composite shares with the local exposure grid: the postfx gradients, the vignette distance/mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
-| `grading/combine/` | Look LUT blends, 6 variants of `lut_combine.hlsli` |
-| `grading/tonal/` | Tonal adjustment blends, 3 variants of `tonal_adjustments.hlsli` |
+| `grading/combine/` | LUT layer blends, 6 variants of `lut_combine.hlsli` |
+| `grading/tonal/` | Tonal adjustment layer blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
 | `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Prism)'s settings (`prism.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
@@ -132,33 +132,33 @@ that code 0 is black. The passes share one parameter buffer
   saturation and value in HSV. It runs every frame with the grading passes
   but is the UI's LUT, not the scene's.
 - **CS_LUT3DBakeColorGradingAdjustments 0x0D09EFF1**: bakes a QuasiLog LUT:
-  1. white balance: adapts the white of a temperature and tint to a
-     reference white (Bradford). The temperature can follow a measurement
-     texture. A mired mode moves the target toward D65 and strengthens the
-     adaptation when the target is clamped. Optional shadow, midtone and
-     highlight zones each get their own balance.
-  2. optional linear correction: per zone saturation, contrast around a
-     pivot, offset, gamma and gain.
-  3. optional log correction: the same controls, blended per zone and
-     applied to QuasiLog codes.
+  1. white balance: adapts the white of a source temperature and tint to a
+     destination white (Bradford). The temperature can follow a measurement
+     texture. Auto mode moves the target toward D65 in mired and strengthens
+     the adaptation when the target is clamped. Optional shadow, midtone and
+     highlight tonal ranges each get a separate balance.
+  2. optional linear color grading: per tonal range saturation, contrast
+     around a pivot, offset, gamma and gain.
+  3. optional log color grading: the same controls, blended per tonal range
+     and applied to QuasiLog codes.
 - **Combine** (`grading/combine/`, 0x5652C604 captured): samples each
-  look LUT with the texel's color, or with that color run through a base
-  LUT first. Each look LUT has its own scale and bias for its size. Blends
-  them in linear, `w_input * input + sum(w_i * look_i)`, and writes a
-  QuasiLog LUT. Variants differ by look count and whether a base LUT is
+  LUT layer with the texel's color, or with that color run through a base
+  layer first. Each layer LUT has its own scale and bias for its size. Blends
+  them in linear, `w_input * input + sum(w_i * layer_i)`, and writes a
+  QuasiLog LUT. Variants differ by layer count and whether a base layer is
   used:
   CS_LUT3DBlend4 0xA68DE64C, CS_LUT3DBlend4WithBaseLayer 0x5652C604,
   CS_LUT3DBlend8 0x5CB2B301, CS_LUT3DBlend8WithBaseLayer 0xAEA58621,
-  CS_LUT3DBlend16WithBaseLayer 0x177BFA61 (the base and 15 looks),
+  CS_LUT3DBlend16WithBaseLayer 0x177BFA61 (the base layer and 15 layers),
   CS_LUT3DBlend16 0x1570FEF2.
 - **CS_LUT3DIdentity 0x91FC850B**: writes a neutral QuasiLog LUT.
 - **Tonal adjustments blend** (`grading/tonal/`, 0x5F818C1F captured):
-  blends 4, 8 or 16 sets of tonal adjustments, the way the LUT combine
-  blends look LUTs. Each set is a complete grade applied to the input on its
-  own (not chained): contrast and offset, gamma, saturation, then a tint
+  blends 4, 8 or 16 tonal adjustment layers, the way the LUT combine
+  blends LUT layers. Each layer is a complete grade applied to the input on
+  its own (not chained): contrast and offset, gamma, saturation, then a tint
   that goes from a shadow color to a midtone color by luma and fades out in
-  the highlights. The output is the input times its weight plus each set's
-  result times its weight, summed in linear. The weights are per set, not
+  the highlights. The output is the input times its weight plus each layer's
+  result times its weight, summed in linear. The weights are per layer, not
   per tonal range. Variants: CS_LUT3DBlend4WithTonalAdjustments 0x5F818C1F,
   CS_LUT3DBlend8WithTonalAdjustments 0x903150B9,
   CS_LUT3DBlend16WithTonalAdjustments 0xD0289D38.
@@ -173,7 +173,7 @@ cell).
 
 **CS_ComputeLuminanceBilateralGrid 0xDFCB7CEA**, the only shader in the
 game's `BilateralGrid` effect. One thread group per 64×64 screen tile.
-Each pixel first gets the composite's screen-position tint and, when
+Each pixel first gets the composite's postfx gradients and, when
 enabled, its masked blend toward a second image (`post.hlsli`), so the grid
 sees the color the composite sees. Its luminance (times exposure, clamped to the
 exposure's range) goes into 32 log2 bins between the exposure's minimum and
@@ -205,14 +205,14 @@ word 10 picks. Its name is inferred ([NAMES.md](NAMES.md)). The vertex
 shader passes the exposure as a scale and in EV. In order:
 
 1. the scene, under the NMB layer (premultiplied) in the NMB variants
-2. the screen tint: two three-point curves, one down the screen and one
-   across it, with each point moved by an exposure value
-3. optional blend toward a second image by a mask that eases out from an
-   ellipse
+2. the postfx gradients: two three-point curves, vertical (top, middle,
+   bottom) and horizontal (left, center, right), each point moved by an
+   exposure value
+3. optional blend toward a second image by the pre-tonemap vignette mask
 4. times the frame's scene scale. Its luminance (0.2125, 0.7154, 0.0721)
-   feeds the grain, the legacy exposure and the night shift.
-5. `Noise`: grain from a tiling texture, scaled by luminance
-6. optional spot tint inside the ellipse
+   feeds the tiling noise, the legacy exposure and the scotopic shift.
+5. `Noise`: tiling noise (`postfx_noise`), scaled by luminance
+6. optional pre-tonemap vignette tint (`postfx_vignette_*`)
 7. the tone map, picked by a flag in the parameters (offset 1296, `.y`):
    - **LUT path** (always seen):
      1. local exposure from the bilateral grid and a blurred luminance
@@ -235,8 +235,9 @@ shader passes the exposure as a scale and in EV. In order:
 9. `Noise`: procedural film grain: eight sine hashes of the moving screen
    position, averaged, then blended in additively, as soft light or as
    overlay
-10. night shift toward a tint in dark areas, by a common scotopic
-    luminance approximation, `V = Y (1.33 (1 + (Y + Z) / X) - 1.68)`
+10. scotopic shift (`postfx_scotopic_*`) toward a tint in dark areas, by a
+    common scotopic luminance approximation,
+    `V = Y (1.33 (1 + (Y + Z) / X) - 1.68)`
 11. a screen overlay texture with a perspective-like distortion
 12. blue-noise dither; one flag makes it triangular and skips the clamp to
     0..1. Alpha is the frame's luminance.
@@ -458,7 +459,7 @@ than encoded values:
    PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
    and the ODT saturation, and keep the chroma boost (below). Exposure
    scales the scene first in all but SDR.
-2. The composite runs its last effects (vignette, film grain, night shift,
+2. The composite runs its last effects (vignette, film grain, scotopic shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
    then returns to linear AP1 nits before the dither. These effects use
    SDR's values where the game sets them by mode: no `x / (white + x)`
@@ -531,7 +532,7 @@ Vanilla+:
 Prism's guard keeps the saturation its per-channel curve adds inside
 BT.2020. When the shoulder stretches, the guard measures against the color
 scaled by the shoulder's gain on Y, since the stretch adds saturation per
-channel. Prism skips the game's luminance mode.
+channel. Prism skips the game's luminance-only mode.
 
 **PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test35
 (`customtest35.hlsli`) on the scene in BT.709, in place of the RRT and the
@@ -583,8 +584,9 @@ compared:
 - Combine, neutral, fade and color correction: equal.
 - LUT builders: equal except texel (0, 0, 0), scene black, where the mod's
   value is off (for example 0.0001 against 0.00016). Open.
-- 0x0D09EFF1: over the 16 combinations of mired mode, zones, linear and log
-  correction, 7 differ, all with linear correction on, by up to 1.2. Open.
+- 0x0D09EFF1: over the 16 combinations of auto mode, tonal ranges, linear
+  and log color grading, 7 differ, all with linear color grading on, by up
+  to 1.2. Open.
 - Tonal adjustments blend: equal, except that negative parameters near
   the black point differ by rounding in a few texels.
 - The local exposure grid: bit-exact over 12 random parameter sets, run on

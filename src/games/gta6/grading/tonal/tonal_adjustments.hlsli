@@ -1,13 +1,13 @@
-// Builds the grading LUT from sets of tonal adjustments, one texel per thread.
-// Each set is applied to the input on its own: contrast and offset, gamma,
+// Builds the grading LUT from tonal adjustment layers, one texel per thread.
+// Each layer is applied to the input on its own: contrast and offset, gamma,
 // saturation, then a shadow and midtone tint that fades out in the highlights.
-// The output is a weighted sum in linear of the input and every set's result.
-// Each variant sets ADJUSTMENT_SET_COUNT: 4, 8 or 16.
+// The output is a weighted sum in linear of the input and every layer's result.
+// Each variant sets TONAL_LAYER_COUNT: 4, 8 or 16.
 
 #include "../grading.hlsli"
 
-float3 ApplyAdjustmentSet(float3 color, uint set, SlotBuffer params) {
-  uint entry = set * 16u;
+float3 ApplyTonalLayer(float3 color, uint layer, SlotBuffer params) {
+  uint entry = layer * 16u;
   color = max(0.f, mad(params.Float3(GRADE_CONTRAST + entry), color - 0.5f, 0.5f) + params.Float3(GRADE_OFFSET + entry));
   color = pow(color, params.Float(GRADE_GAMMA + entry));
   float luma = dot(color, GRADE_LUMA_WEIGHTS);
@@ -29,8 +29,8 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
 
   float3 color = quasilog::Decode(SV_DispatchThreadID * asfloat(size.x));
   float3 graded = params.Float(GRADE_INPUT_WEIGHT) * color;
-  for (uint set = 0; set < ADJUSTMENT_SET_COUNT; ++set) {
-    graded += params.Float(GRADE_WEIGHTS + set * 16u) * ApplyAdjustmentSet(color, set, params);
+  for (uint layer = 0; layer < TONAL_LAYER_COUNT; ++layer) {
+    graded += params.Float(GRADE_WEIGHTS + layer * 16u) * ApplyTonalLayer(color, layer, params);
   }
 
   RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot)];

@@ -48,7 +48,7 @@ LUT builders read. `out` offsets are the shaders' byte offsets.
 | 0x130 | D60 → D65 = byte `settings + 0x30` |
 | 0x134 | ODT saturation = `settings[0xD]` |
 | 0x138 | dim surround = byte `settings + 0x38`, forced 0 in mode 2 |
-| 0x13C | luminance mode = byte `settings + 0x39` |
+| 0x13C | luminance-only mode = byte `settings + 0x39` |
 | 0x140 | red modifier and glow, from `settings + 0x28`, swapped |
 
 - Mode = `settings[8]`. Modes 0-2 copy a 0x70-byte c9 preset from
@@ -217,7 +217,7 @@ Offsets are into the render-settings slot.
    with the NMB flag; the exposure pass (below); lens flares; the bloom
    upsample; turbulent displacement noise; the bilateral grid for local
    exposure.
-5. The composite's parameter fills (grain, night shift, both vignettes,
+5. The composite's parameter fills (grain, scotopic shift, both vignettes,
    overlay, the lens-distortion vector at `+0x3c0`), then the composite
    (below) and the draw lists onto its target.
 6. After the composite, each step swapping the target with a temporary:
@@ -290,8 +290,8 @@ field and the early composite (passes 12-17) aren't drawn here.
     scale divisor, cached at its first call.
   - 0x180, dither amplitudes, 0x140ac5280: from the target's bit depths, per
     mode.
-  - 0x450 night shift (0x1425f2a30) and 0x480 overlay (0x141fb4190): the same
-    in both modes.
+  - 0x450 scotopic shift (0x1425f2a30) and 0x480 overlay (0x141fb4190): the
+    same in both modes.
 - Other mode-related calls in 0x1417bd7f0 after the composite:
   - 0x14172dd60 (`rcx += 0x1270`) draws a draw list from the render settings
     (+0xbef0 to +0xf060, 0x710 apart, the count 0x700 after each) with a

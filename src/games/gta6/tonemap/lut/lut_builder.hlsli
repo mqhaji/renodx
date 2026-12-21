@@ -17,7 +17,7 @@
 static const uint LUT_CODING = 0;             // float4: 1 / (size - 1), unused, scale, offset
 static const uint LUT_GAMUT_LIMITS = 16;      // float3: cyan, magenta, yellow
 static const uint LUT_GAMUT_THRESHOLDS = 28;  // float3
-static const uint LUT_GAMUT_POWER = 40;
+static const uint LUT_GAMUT_EXPONENT = 40;
 
 [numthreads(16, 16, 1)]
 void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
@@ -45,7 +45,7 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
   if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_PRISM && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_PSYCHOV) {
     float3 ap1 = ApplyAcesGamutCompression(
         mul(renodx::color::AP0_TO_AP1_MAT, aces),
-        lut.Float3(LUT_GAMUT_LIMITS), lut.Float3(LUT_GAMUT_THRESHOLDS), lut.Float(LUT_GAMUT_POWER));
+        lut.Float3(LUT_GAMUT_LIMITS), lut.Float3(LUT_GAMUT_THRESHOLDS), lut.Float(LUT_GAMUT_EXPONENT));
     aces = mul(renodx::color::AP1_TO_AP0_MAT, ap1);
   }
 #endif

@@ -7,7 +7,7 @@
 // brightness mapping.
 
 // Per-draw buffer of the UI blit and the output pass.
-static const uint DRAW_DITHER = 32;  // uint4: enabled, temporal, shaped, float amplitude
+static const uint DRAW_DITHER = 32;  // uint4: enabled, dynamic_noise, shaped, float amplitude
 static const uint DRAW_DITHER_FRAME = 92;
 
 // HDR output buffer of the UI blit and the output pass, with what the game

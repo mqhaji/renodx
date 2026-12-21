@@ -22,7 +22,7 @@ HDR is off, and no menu setting or timecycle variable changes these values:
 | chroma-boost reference | 4.8 nits |
 
 After building the preset, the per-frame code copies a few fields from the
-render settings: ODT saturation, luminance mode and blend, red modifier,
+render settings: ODT saturation, luminance-only mode and blend, red modifier,
 glow, and the chroma boost with its ranges. They come from one set of
 globals in both modes, so HDR's parameters hold SDR's values. The captures
 showed the ACES values for these (saturation 0.93, red modifier and glow 1).
@@ -230,9 +230,9 @@ The variables near the tone map:
   `postfx_tonemap_use_curve`: the unused filmic branch.
 - `postfx_contrast_amount` and `postfx_contrast_pivot` (0.18): the post
   shader's contrast step.
-- Grading inputs: `postfx_color_grading_*` per zone (offset, gamma, gain,
+- Grading inputs: `postfx_color_grading_*` per tonal range (offset, gamma, gain,
   saturation, contrast, pivot), `postfx_white_balance_*`,
   `postfx_weather_color_correction`, `lut_tc_strength_mult`.
 - Exposure: `postfx_exposure_*`, with compensation curve points;
   `postfx_local_exposure_enabled` 0.
-- Vignette, scotopic (night shift), lens flares and chromatic aberration.
+- Vignette, scotopic shift, lens flares and chromatic aberration.

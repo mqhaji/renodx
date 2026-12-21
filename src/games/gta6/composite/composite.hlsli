@@ -5,8 +5,8 @@
 // frame. Scene, screen tint and masked blend, scene scale, then either the
 // legacy path (per-pixel exposure and a filmic curve, encoded to sRGB) or the
 // LUT path (local exposure, bloom, contrast, curves, the grading LUT, depth
-// and mask LUT blends, the tone-map LUT). Then vignette, night shift, screen
-// overlay and dither. Alpha is the frame's luminance.
+// and mask LUT blends, the tone-map LUT). Then vignette, scotopic shift,
+// screen overlay and dither. Alpha is the frame's luminance.
 //
 // The SDR and RenoDX tone mappers run the effects after the tone-map LUT on
 // SDR's values, BT.709 encoded at gamma 2.4 with 1 at Game Brightness, and
@@ -113,34 +113,35 @@ float4 main(
   float4 nmb = nmb_texture.SampleLevel(s2, uv, 0.f);
   color = mad(1.f - nmb.a, color, nmb.rgb);
 #endif
-  color *= ComputeScreenTintDown(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
-  color *= ComputeScreenTintAcross(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
+  color *= ComputeVerticalGradient(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
+  color *= ComputeHorizontalGradient(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
 
-  // The ellipse mask feeds the image blend and the spot tint.
-  float4 spot_tint = params.Float4(608);  // xyz: tint, w: strength
-  float ellipse = asint(spot_tint.w) != 0 ? ComputeEllipseMask(ComputeEllipseDistance(params, 592u, uv, 1.f)) * spot_tint.w : 0.f;
+  // The pre-tonemap vignette (postfx_vignette_*) feeds the image blend and
+  // vignette tint.
+  float4 vignette_tint = params.Float4(608);  // xyz: tint, w: intensity
+  float vignette_mask = asint(vignette_tint.w) != 0 ? ComputeVignetteMask(ComputeVignetteDistance(params, 592u, uv, 1.f)) * vignette_tint.w : 0.f;
 
   float4 blend_weights = params.Float4(80);
   if (asint(blend_weights.x) != 0) {
     Texture2D<float4> blend_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1152u)];
     float3 blend = blend_texture.Sample(s1, uv).rgb;
-    color = mad(blend - color, saturate(mad(saturate(ellipse), blend_weights.y, blend_weights.x)), color);
+    color = mad(blend - color, saturate(mad(saturate(vignette_mask), blend_weights.y, blend_weights.x)), color);
   }
 
   color *= scale;
   float luminance = ComputeExposureLuminance(color);
 
 #if COMPOSITE_NOISE
-  // Grain from a tiling texture, scaled by luminance.
-  float4 grain = params.Float4(96);  // xy: offset, z: strength, w: tiling
-  Texture2D<float4> grain_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 608u)];
-  float2 grain_uv = min(frac(mad(grain.w, float2(1.6f, 0.9f) * uv, grain.xy)), 0.99999994f);
-  float grain_noise = (grain_texture.Sample(s1, grain_uv).w - 0.5f) * luminance;
-  color = max(0.5f * color, mad(grain.z, grain_noise, color));
+  // Noise from a tiling texture (postfx_noise), scaled by luminance.
+  float4 tiling_noise = params.Float4(96);  // xy: offset, z: intensity, w: size
+  Texture2D<float4> tiling_noise_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 608u)];
+  float2 tiling_noise_uv = min(frac(mad(tiling_noise.w, float2(1.6f, 0.9f) * uv, tiling_noise.xy)), 0.99999994f);
+  float tiling_noise_sample = (tiling_noise_texture.Sample(s1, tiling_noise_uv).w - 0.5f) * luminance;
+  color = max(0.5f * color, mad(tiling_noise.z, tiling_noise_sample, color));
 #endif
 
-  if (asint(spot_tint.w) != 0) {
-    color = mad(mad(spot_tint.rgb, color, -color), ellipse, color);
+  if (asint(vignette_tint.w) != 0) {
+    color = mad(mad(vignette_tint.rgb, color, -color), vignette_mask, color);
   }
 
   if (!use_luts) {
@@ -177,7 +178,7 @@ float4 main(
     // moves toward mid grey by the contrast below or above it, and keeps the
     // detail around that average.
     float local_exposure = 1.f;
-    float4 local = params.Float4(960);  // x: on, y/z: contrast below/above mid grey, w: detail
+    float4 local = params.Float4(960);  // x: enabled, y/z: sh_contrast / hl_contrast, w: dt_contrast
     if (asint(local.x) != 0) {
       float2 range = exposure_texture.Load(int3(4, 0, 0)).yz;
       float log_exposure = log2(TEXCOORD.z);
@@ -191,7 +192,7 @@ float4 main(
       float blurred = blurred_texture.Sample(s1, uv).x;
       float average = cell.y < 0.001f ? blurred : cell.x * (1.f / cell.y);
       float log_scene = log_exposure + log_luminance;
-      float base = mad(params.Float(976), blurred - average, average + log_exposure);
+      float base = mad(params.Float(976), blurred - average, average + log_exposure);  // 976: blur_lum_amount
       float from_grey = base - log2(QUASI_LOG_GREY);
       float contrast = from_grey > 0.f ? local.z : local.y;
       local_exposure = exp2(mad(contrast, from_grey, mad(local.w, log_scene - base, log2(QUASI_LOG_GREY) - log_scene)));
@@ -306,19 +307,19 @@ float4 main(
   color = ApplyFilmGrain(color, params, uv, use_sdr_effects);
 #endif
 
-  // --- Night shift toward a rod tint in dark areas ---
+  // --- Scotopic shift (postfx_scotopic_*) toward a rod tint in dark areas ---
   // A common scotopic luminance approximation,
   // V = Y (1.33 (1 + (Y + Z) / X) - 1.68), weighted by the scene's darkness.
-  float4 night = params.Float4(1104);  // xyz: tint, w: strength
-  float2 night_weights = params.Float2(1120);
+  float4 scotopic_params = params.Float4(1104);   // xyz: col, w: blue_shift_intensity
+  float2 scotopic_weights = params.Float2(1120);  // x: weight_scale, y: weight_bias
   float3 xyz = float3(
       mad(0.1607f, color.b, mad(0.3244f, color.g, 0.5149f * color.r)),
       mad(0.0642f, color.b, mad(0.6704f, color.g, 0.2654f * color.r)),
       mad(0.8504f, color.b, mad(0.1248f, color.g, 0.0248f * color.r)));
   float y = max(0.f, xyz.y);
   float scotopic = mad(mad(max(0.f, xyz.z) + y, 1.f / max(0.01f, xyz.x), 1.f), 1.33f, -1.68f) * y;
-  float darkness = saturate(mad(0.04f * (1.f / (0.04f + luminance)), night_weights.x, night_weights.y));
-  color = mad(mad(night.w * scotopic, night.rgb, -color), darkness, color);
+  float scotopic_weight = saturate(mad(0.04f * (1.f / (0.04f + luminance)), scotopic_weights.x, scotopic_weights.y));
+  color = mad(mad(scotopic_params.w * scotopic, scotopic_params.rgb, -color), scotopic_weight, color);
 
   // --- Screen overlay, with a perspective-like distortion ---
   float4 overlay = params.Float4(1152);  // xy: offset, z: scale, w: strength

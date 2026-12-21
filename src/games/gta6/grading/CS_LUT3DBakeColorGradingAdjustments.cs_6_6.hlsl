@@ -1,38 +1,38 @@
-// Builds the grading LUT from white balance and color correction, one texel
-// per thread, all in linear BT.709:
-//   1. White balance: adapts from a color temperature and tint to a reference
-//      white (Bradford). The temperature and tint can follow a measured value
-//      and can be split into shadows, midtones and highlights.
-//   2. Color correction on linear values, per shadows, midtones and highlights.
-//   3. Color correction on log codes, with the zones blended by weight.
+// Builds the grading LUT from white balance and color grading adjustments,
+// one texel per thread, all in linear BT.709:
+//   1. White balance: adapts from a source temperature and tint to a
+//      destination white (Bradford), optionally split by tonal range.
+//   2. Linear color grading per tonal range (shadows, midtones, highlights).
+//   3. Log color grading, with the tonal ranges blended by weight.
 
 #include "./grading.hlsli"
 
-// White balance parameters.
-static const uint WB_ENABLED = 0;                // uint
-static const uint WB_TEMPERATURE = 4;            // float, kelvin
-static const uint WB_TINT = 8;                   // float
-static const uint WB_REFERENCE = 12;             // float, kelvin
-static const uint WB_MEASURED_AMOUNT = 20;       // float2: temperature, tint
-static const uint WB_MEASURED_RANGE = 28;        // float2: temperature min, max
-static const uint WB_OVERRIDE = 36;              // float2: temperature, amount
-static const uint WB_ZONES = 44;                 // float3 per zone: temperature, reference, tint
-static const uint WB_ZONE_RANGES = 80;           // float4: shadow end, highlight start
-static const uint WB_USE_ZONES = 96;             // uint
-static const uint WB_MIRED = 100;                // float2: compression, offset
-static const uint WB_USE_MIRED = 108;            // uint
-static const uint WB_MEASURED_BLEND = 112;       // float
-static const uint WB_MEASURED_TINT_REMAP = 116;  // float2: scale, bias
+// White balance parameters (postfx_white_balance_*).
+static const uint WB_ENABLED = 0;              // uint
+static const uint WB_SRC_COLOR_TEMP = 4;       // float, kelvin
+static const uint WB_SRC_COLOR_TINT = 8;       // float
+static const uint WB_DST_COLOR_TEMP = 12;      // float, kelvin
+static const uint WB_AUTO_BLEND = 20;          // float2: color_temp_blend, color_tint_blend
+static const uint WB_AUTO_TEMP_RANGE = 28;     // float2: color_temp_min, max
+static const uint WB_WEATHER_TEMP = 36;        // float2: temperature, weather_temp_blend
+static const uint WB_TONAL_RANGES = 44;        // float3 per range: src_temp, dst_temp, src_tint
+static const uint WB_TONAL_RANGE_BOUNDS = 80;  // float4: shadows_end, midtones, highlights_start, end
+static const uint WB_USE_TONAL_RANGE = 96;     // uint
+static const uint WB_AUTO_MODE_PARAMS = 100;   // float2: blend_scale, blend_bias (mired)
+static const uint WB_USE_AUTO_MODE = 108;      // uint
+static const uint WB_AUTO_MODE_BLEND = 112;    // float
+static const uint WB_AUTO_TINT_REMAP = 116;    // float2: tint_scale, tint_bias
 
-// Color correction zones: shadows, midtones, highlights, then the ranges.
-static const uint CORRECTION_ZONE_SIZE = 96;
-static const uint ZONE_OFFSET = 0;       // float4: rgb + w
-static const uint ZONE_GAMMA = 16;       // float4: rgb * w
-static const uint ZONE_GAIN = 32;        // float4: rgb * w (linear), or exposure rgb + w (log)
-static const uint ZONE_SATURATION = 48;  // float4: rgb * w
-static const uint ZONE_CONTRAST = 64;    // float4: rgb * w
-static const uint ZONE_PIVOT = 80;       // float
-static const uint CORRECTION_RANGES = 3 * CORRECTION_ZONE_SIZE;
+// Color grading tonal ranges (postfx_color_grading_*): shadows, midtones,
+// highlights, then the range bounds.
+static const uint TONAL_RANGE_SIZE = 96;
+static const uint RANGE_OFFSET = 0;       // float4: rgb + a
+static const uint RANGE_GAMMA = 16;       // float4: rgb * a
+static const uint RANGE_GAIN = 32;        // float4: rgb * a (linear), or exposure rgb + a (log)
+static const uint RANGE_SATURATION = 48;  // float4: rgb * a
+static const uint RANGE_CONTRAST = 64;    // float4: rgb * a
+static const uint RANGE_PIVOT = 80;       // float
+static const uint TONAL_RANGE_BOUNDS = 3 * TONAL_RANGE_SIZE;
 
 static const float2 D65_WHITE = float2(0.31272f, 0.32903f);
 static const float3 BT709_LUMA = float3(0.2126f, 0.7152f, 0.0722f);
@@ -104,22 +104,22 @@ float3 AdaptWhite(float3 color, float3 lms_scale) {
 
 float3 ApplyWhiteBalance(float3 color, SlotBuffer wb, uint slot) {
   Texture2D<float4> measurement = ResourceDescriptorHeap[GetSlotDescriptor(slot)];
-  float2 measured = lerp(measurement.Load(int3(1, 0, 0)).xy, measurement.Load(int3(1, 1, 0)).xy, wb.Float(WB_MEASURED_BLEND));
-  float2 range = wb.Float2(WB_MEASURED_RANGE);
-  float2 tint_remap = wb.Float2(WB_MEASURED_TINT_REMAP);
-  float2 amount = wb.Float2(WB_MEASURED_AMOUNT);
-  float2 override = wb.Float2(WB_OVERRIDE);
-  float temperature = lerp(wb.Float(WB_TEMPERATURE), clamp(measured.x, range.x, range.y), amount.x);
-  temperature = lerp(temperature, override.x, override.y);
-  float tint = lerp(wb.Float(WB_TINT), clamp(mad(tint_remap.x, measured.y, tint_remap.y), -1.f, 1.f), amount.y);
+  float2 measured = lerp(measurement.Load(int3(1, 0, 0)).xy, measurement.Load(int3(1, 1, 0)).xy, wb.Float(WB_AUTO_MODE_BLEND));
+  float2 temp_range = wb.Float2(WB_AUTO_TEMP_RANGE);
+  float2 tint_remap = wb.Float2(WB_AUTO_TINT_REMAP);
+  float2 auto_blend = wb.Float2(WB_AUTO_BLEND);
+  float2 weather_temp = wb.Float2(WB_WEATHER_TEMP);
+  float temperature = lerp(wb.Float(WB_SRC_COLOR_TEMP), clamp(measured.x, temp_range.x, temp_range.y), auto_blend.x);
+  temperature = lerp(temperature, weather_temp.x, weather_temp.y);
+  float tint = lerp(wb.Float(WB_SRC_COLOR_TINT), clamp(mad(tint_remap.x, measured.y, tint_remap.y), -1.f, 1.f), auto_blend.y);
 
   float2 source_white = ComputeTintedWhite(temperature, tint);
-  if (wb.Uint(WB_USE_MIRED) == 0u) {
-    color = AdaptWhite(color, ComputeLmsScale(source_white, ComputeReferenceWhite(wb.Float(WB_REFERENCE))));
+  if (wb.Uint(WB_USE_AUTO_MODE) == 0u) {
+    color = AdaptWhite(color, ComputeLmsScale(source_white, ComputeReferenceWhite(wb.Float(WB_DST_COLOR_TEMP))));
   } else {
     // Move the target toward D65 in mired, offset it, and strengthen the
     // adaptation by how far the target was clamped.
-    float2 mired_params = wb.Float2(WB_MIRED);
+    float2 mired_params = wb.Float2(WB_AUTO_MODE_PARAMS);
     float mired = mad(1e6f / max(1.f, temperature) - 1e6f / 6500.f, 1.f - mired_params.x, 1e6f / 6500.f) + 300.f * mired_params.y;
     float target_mired = clamp(mired, 1e6f / 20000.f, 1e6f / 1500.f);
     float strength = 1.f + saturate(abs(mired - target_mired) * (1.f / 80.f));
@@ -127,78 +127,78 @@ float3 ApplyWhiteBalance(float3 color, SlotBuffer wb, uint slot) {
     color = AdaptWhite(color, pow(ComputeLmsScale(source_white, target_white), strength));
   }
 
-  if (wb.Uint(WB_USE_ZONES) != 0u) {
+  if (wb.Uint(WB_USE_TONAL_RANGE) != 0u) {
     float luma = dot(color, GRADE_LUMA_WEIGHTS);
-    float4 ranges = asfloat(wb.Uint4(WB_ZONE_RANGES));
-    float shadows_out = smoothstep(ranges.x, ranges.y, luma);
-    float highlights = smoothstep(ranges.z, ranges.w, luma);
+    float4 bounds = asfloat(wb.Uint4(WB_TONAL_RANGE_BOUNDS));
+    float shadows_out = smoothstep(bounds.x, bounds.y, luma);
+    float highlights = smoothstep(bounds.z, bounds.w, luma);
     float3 weights = float3(1.f - shadows_out, shadows_out - highlights, highlights);
     float3 balanced = 0.f;
     [unroll]
-    for (uint zone = 0; zone < 3; ++zone) {
-      float3 white = wb.Float3(WB_ZONES + zone * 12u);  // temperature, reference, tint
-      balanced += weights[zone] * AdaptWhite(color, ComputeLmsScale(ComputeTintedWhite(white.x, white.z), ComputeReferenceWhite(white.y)));
+    for (uint range = 0; range < 3; ++range) {
+      float3 white = wb.Float3(WB_TONAL_RANGES + range * 12u);  // src_temp, dst_temp, src_tint
+      balanced += weights[range] * AdaptWhite(color, ComputeLmsScale(ComputeTintedWhite(white.x, white.z), ComputeReferenceWhite(white.y)));
     }
     color = balanced;
   }
   return color;
 }
 
-float4 LoadZoneFloat4(SlotBuffer params, uint zone, uint offset) {
-  return asfloat(params.Uint4(zone + offset));
+float4 LoadRangeFloat4(SlotBuffer params, uint range, uint offset) {
+  return asfloat(params.Uint4(range + offset));
 }
 
-float3 ApplyLinearCorrection(float3 color, SlotBuffer params) {
+float3 ApplyLinearColorGrading(float3 color, SlotBuffer params) {
   float luma = dot(color, BT709_LUMA);
-  float3 ranges = params.Float3(GRADE_LINEAR_CORRECTION + CORRECTION_RANGES);  // shadow end, highlight start, end
-  float shadows_out = smoothstep(0.f, ranges.x, luma);
-  float highlights = smoothstep(ranges.y, ranges.z, luma);
+  float3 bounds = params.Float3(GRADE_LINEAR_GRADING + TONAL_RANGE_BOUNDS);  // shadows_max, highlights_min, max
+  float shadows_out = smoothstep(0.f, bounds.x, luma);
+  float highlights = smoothstep(bounds.y, bounds.z, luma);
   float3 weights = float3(1.f - shadows_out, saturate(shadows_out - highlights), highlights);
 
-  float3 corrected = 0.f;
+  float3 graded = 0.f;
   [unroll]
-  for (uint z = 0; z < 3; ++z) {
-    uint zone = GRADE_LINEAR_CORRECTION + z * CORRECTION_ZONE_SIZE;
-    float4 saturation = LoadZoneFloat4(params, zone, ZONE_SATURATION);
-    float4 contrast = LoadZoneFloat4(params, zone, ZONE_CONTRAST);
-    float4 offset = LoadZoneFloat4(params, zone, ZONE_OFFSET);
-    float4 gamma = LoadZoneFloat4(params, zone, ZONE_GAMMA);
-    float4 gain = LoadZoneFloat4(params, zone, ZONE_GAIN);
-    float pivot = params.Float(zone + ZONE_PIVOT);
+  for (uint r = 0; r < 3; ++r) {
+    uint range = GRADE_LINEAR_GRADING + r * TONAL_RANGE_SIZE;
+    float4 saturation = LoadRangeFloat4(params, range, RANGE_SATURATION);
+    float4 contrast = LoadRangeFloat4(params, range, RANGE_CONTRAST);
+    float4 offset = LoadRangeFloat4(params, range, RANGE_OFFSET);
+    float4 gamma = LoadRangeFloat4(params, range, RANGE_GAMMA);
+    float4 gain = LoadRangeFloat4(params, range, RANGE_GAIN);
+    float pivot = params.Float(range + RANGE_PIVOT);
     float3 value = max(0.f, lerp(luma, color, saturation.rgb * saturation.w));
     value = offset.rgb + mad(pivot, pow(value / pivot, contrast.rgb * contrast.w), offset.w);
     value = pow(value, 1.f / (gamma.rgb * gamma.w));
-    corrected += weights[z] * (gain.rgb * (gain.w * value));
+    graded += weights[r] * (gain.rgb * (gain.w * value));
   }
-  return corrected;
+  return graded;
 }
 
-float3 ApplyLogCorrection(float3 color, SlotBuffer params) {
+float3 ApplyLogColorGrading(float3 color, SlotBuffer params) {
   float luma = dot(color, BT709_LUMA);
   float luma_code = quasilog::Encode(luma.xxx).x;
-  float3 ranges = params.Float3(GRADE_LOG_CORRECTION + CORRECTION_RANGES);
-  float overlap = 0.33f * max(0.f, ranges.y - ranges.x);
-  float shadows_out = smoothstep(0.f, ranges.x + overlap, luma_code);
-  float highlights = smoothstep(ranges.y - overlap, ranges.z, luma_code);
+  float3 bounds = params.Float3(GRADE_LOG_GRADING + TONAL_RANGE_BOUNDS);
+  float overlap = 0.33f * max(0.f, bounds.y - bounds.x);
+  float shadows_out = smoothstep(0.f, bounds.x + overlap, luma_code);
+  float highlights = smoothstep(bounds.y - overlap, bounds.z, luma_code);
   float3 weights = float3(1.f - shadows_out, saturate(shadows_out - highlights), highlights);
   weights /= max(1e-6f, weights.y + weights.x + weights.z);
 
   float3 saturation = 0.f, offset = 0.f, exposure = 0.f, contrast = 0.f, log_gamma = 0.f;
   float pivot = 0.f;
   [unroll]
-  for (uint z = 0; z < 3; ++z) {
-    uint zone = GRADE_LOG_CORRECTION + z * CORRECTION_ZONE_SIZE;
-    float4 value = LoadZoneFloat4(params, zone, ZONE_SATURATION);
-    saturation += weights[z] * value.rgb * value.w;
-    value = LoadZoneFloat4(params, zone, ZONE_OFFSET);
-    offset += weights[z] * (value.rgb + value.w);
-    value = LoadZoneFloat4(params, zone, ZONE_GAIN);
-    exposure += weights[z] * (value.rgb + value.w);
-    value = LoadZoneFloat4(params, zone, ZONE_CONTRAST);
-    contrast += weights[z] * value.rgb * value.w;
-    value = LoadZoneFloat4(params, zone, ZONE_GAMMA);
-    log_gamma += weights[z] * log2(max(1e-6f, value.rgb * value.w));
-    pivot += weights[z] * params.Float(zone + ZONE_PIVOT);
+  for (uint r = 0; r < 3; ++r) {
+    uint range = GRADE_LOG_GRADING + r * TONAL_RANGE_SIZE;
+    float4 value = LoadRangeFloat4(params, range, RANGE_SATURATION);
+    saturation += weights[r] * value.rgb * value.w;
+    value = LoadRangeFloat4(params, range, RANGE_OFFSET);
+    offset += weights[r] * (value.rgb + value.w);
+    value = LoadRangeFloat4(params, range, RANGE_GAIN);
+    exposure += weights[r] * (value.rgb + value.w);
+    value = LoadRangeFloat4(params, range, RANGE_CONTRAST);
+    contrast += weights[r] * value.rgb * value.w;
+    value = LoadRangeFloat4(params, range, RANGE_GAMMA);
+    log_gamma += weights[r] * log2(max(1e-6f, value.rgb * value.w));
+    pivot += weights[r] * params.Float(range + RANGE_PIVOT);
   }
 
   color = max(0.f, lerp(luma, color, saturation)) + offset;
@@ -216,8 +216,8 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
 
   float3 color = quasilog::Decode(SV_DispatchThreadID * params.Float(GRADE_LUT_SIZE));
   if (wb.Uint(WB_ENABLED) != 0u) color = ApplyWhiteBalance(color, wb, slot);
-  if (params.Uint(GRADE_USE_LINEAR_CORRECTION) != 0u) color = ApplyLinearCorrection(color, params);
-  if (params.Uint(GRADE_USE_LOG_CORRECTION) != 0u) color = ApplyLogCorrection(color, params);
+  if (params.Uint(GRADE_USE_LINEAR_GRADING) != 0u) color = ApplyLinearColorGrading(color, params);
+  if (params.Uint(GRADE_USE_LOG_GRADING) != 0u) color = ApplyLogColorGrading(color, params);
 
   RWTexture3D<float4> output = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
   output[SV_DispatchThreadID] = float4(max(0.f, quasilog::Encode(color)), 1.f);

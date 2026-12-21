@@ -24,14 +24,14 @@
 static const uint PARAM_DISPLAY = 196;
 static const uint PARAM_OUTPUT_BLACK = PARAM_DISPLAY + DISPLAY_BLACK;
 static const uint PARAM_OUTPUT_WHITE = PARAM_DISPLAY + DISPLAY_WHITE;
-static const uint PARAM_OUTPUT_SCALE = 276;     // HDR: always 1
-static const uint PARAM_USE_SSTS = 280;         // 0: ACES 1.0 c5 + c9, else ACES 1.1 SSTS
-static const uint PARAM_LUMINANCE_BLEND = 284;  // 0: per channel, 1: luminance tone scale
-static const uint PARAM_SURROUND_GAMMA = 288;   // dark -> dim surround power on Y (ACES 0.9811)
+static const uint PARAM_OUTPUT_SCALE = 276;          // HDR: always 1
+static const uint PARAM_USE_SSTS = 280;              // 0: ACES 1.0 c5 + c9, else ACES 1.1 SSTS
+static const uint PARAM_LUMINANCE_ONLY_BLEND = 284;  // 0: per channel, 1: luminance-only tone scale
+static const uint PARAM_SURROUND_GAMMA = 288;        // dark -> dim surround power on Y (ACES 0.9811)
 static const uint PARAM_ENCODING = 292;
 static const uint PARAM_ODT_SATURATION = 308;  // ACES 0.93
 static const uint PARAM_USE_DIM_SURROUND = 312;
-static const uint PARAM_USE_LUMINANCE_MODE = 316;
+static const uint PARAM_USE_LUMINANCE_ONLY = 316;
 static const uint PARAM_RED_MODIFIER = 320;     // 1 = ACES
 static const uint PARAM_GLOW = 324;             // 1 = ACES
 static const uint PARAM_CHROMA_BOOST = 332;     // <= 0 disables
@@ -171,10 +171,10 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
         ApplyOdtToneScale(rgb.g, config, params),
         ApplyOdtToneScale(rgb.b, config, params));
 
-    if (params.Uint(PARAM_USE_LUMINANCE_MODE) != 0) {
+    if (params.Uint(PARAM_USE_LUMINANCE_ONLY) != 0) {
       float y = renodx::color::y::from::AP1(rgb);
       float3 luminance_scaled = rgb * (ApplyOdtToneScale(y, config, params) / y);
-      tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_BLEND));
+      tonemapped = lerp(tonemapped, luminance_scaled, params.Float(PARAM_LUMINANCE_ONLY_BLEND));
       tonemapped = max(config.black, tonemapped);
     }
   }

@@ -21,12 +21,12 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
   Texture2D<float4> scene = ResourceDescriptorHeap[GetSlotDescriptor(slot + 32u)];
   SlotBuffer params = LoadSlotBuffer(slot + 128u);
 
-  // Exposure texel 4 holds the luminance range; texels 2 and 3 feed the tint.
+  // Exposure texel 4 holds the luminance range; texels 2 and 3 feed the gradients.
   float2 luminance_range = exposure.Load(int3(4, 0, 0)).yz;
   float3 exposure_2 = exposure.Load(int3(2, 0, 0)).rgb;
   float3 exposure_3 = exposure.Load(int3(3, 0, 0)).rgb;
   float4 blend_weights = params.Float4(0);
-  float mask_strength = params.Float4(32).w;
+  float vignette_intensity = params.Float4(32).w;
   float4 screen = params.Float4(240);  // 1 / width, 1 / height, width, height
   uint2 size = asuint(screen.zw);
 
@@ -38,22 +38,22 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
 
   for (uint row = 0; row < 64u; row += 8u) {
     uint y = SV_GroupID.y * 64u + thread.y + row;
-    float3 tint_down = ComputeScreenTintDown(params, 16u, exposure_2, y + 0.5f, screen.y);
+    float3 gradient_vertical = ComputeVerticalGradient(params, 16u, exposure_2, y + 0.5f, screen.y);
 
     for (uint column = 0; column < 64u; column += 8u) {
       uint x = SV_GroupID.x * 64u + thread.x + column;
       if (x >= size.x || y >= size.y) continue;
 
       float2 position = float2(x, y) + 0.5f;
-      float3 tint_across = ComputeScreenTintAcross(params, 16u, exposure_3, position.x, screen.x);
-      float3 color = scene.SampleLevel(s0, position * screen.xy, 0).rgb * tint_down * tint_across;
+      float3 gradient_horizontal = ComputeHorizontalGradient(params, 16u, exposure_3, position.x, screen.x);
+      float3 color = scene.SampleLevel(s0, position * screen.xy, 0).rgb * gradient_vertical * gradient_horizontal;
 
-      // Blend toward a second image, by a mask that eases out from an ellipse.
+      // Blend toward a second image by the pre-tonemap vignette mask.
       if (asint(blend_weights.x) != 0) {
-        float mask = asint(mask_strength) != 0 ? ComputeEllipseMask(ComputeEllipseDistance(params, 16u, position, screen.xy)) * mask_strength : 0.f;
+        float vignette_mask = asint(vignette_intensity) != 0 ? ComputeVignetteMask(ComputeVignetteDistance(params, 16u, position, screen.xy)) * vignette_intensity : 0.f;
         Texture2D<float4> blend = ResourceDescriptorHeap[GetSlotDescriptor(slot + 64u)];
         float3 blend_color = blend.SampleLevel(s0, position * screen.xy, 0).rgb;
-        color = mad(blend_color - color, saturate(mad(saturate(mask), blend_weights.y, blend_weights.x)), color);
+        color = mad(blend_color - color, saturate(mad(saturate(vignette_mask), blend_weights.y, blend_weights.x)), color);
       }
 
       float luminance = min(max(luminance_range.x, ComputeExposureLuminance(color * scale)), luminance_range.y);
