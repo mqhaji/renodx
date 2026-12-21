@@ -37,6 +37,7 @@ instruction by instruction from the code offset at 0xC0 of the payload
 | 0xE8926056 | CS_CopyWindFieldToCpuReadableResource |
 | 0xA89A1D53 | LuminanceFromHDRBinkCS |
 | 0x7730C892 | PS_BlitHDRBlackLevelCalibration (4 of 5 literals) |
+| 0xB5E13126 | PS_ScriptImageCapture |
 
 The table lists shaders the mod doesn't replace. The mod's shader files
 carry their names, each matched the same way, except 0xB8B71365: no
@@ -89,7 +90,7 @@ passes by number (CPU.md).
 | 28 | `PS_NoExposure` |
 | 29 | `PS_LateComposite` (0x17BAEC4E) |
 | 30 | `PS_UIColorLUT` |
-| 31 | `PS_ScriptImageCapture` |
+| 31 | `PS_ScriptImageCapture` (0xB5E13126) |
 | 32 | `PS_CopyDithering` (0xC3272533) |
 
 ## Other composites and tone maps
@@ -118,3 +119,14 @@ passes by number (CPU.md).
 
 - `PS_BinkHDR`, `PS_BinkHDRNoAlpha`, `PS_BinkEncodeLumaHDR`,
   `PS_BinkEncodeChromaHDR`
+
+## Other audited archive families
+
+Across all 7,011 entries in both `.sgd` bundles, two additional shader
+families were audited for HDR/tone-curve behavior:
+
+- `postfx_footage`: 28 `PS_PostFXFootage_*_TexSetICtCpA` Photoshop-style
+  blend shaders containing full PQ decode constants.
+- `TelescopicSight`: 13 pixel shaders with separate HDR/SDR pipelines
+  (`0x1429009a0`); RDNA2 ISA has 0 log/exp ops, so the split is purely
+  target format (`r11g11b10_float` vs `r10g10b10a2_unorm`).

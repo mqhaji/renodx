@@ -275,6 +275,25 @@ field and the early composite (passes 12-17) aren't drawn here.
     (`pp_copy_point`) at 0x1417c1d85, 0x19 twice in 0x140119xxx, and 0x1f
     (`pp_ScriptImageCapture`) at 0x1425f29aa.
   - 0x1425f3da0 dispatches pass 18 (`pp_depth_upscale`, compute) directly.
+- Unreachable `postfx` passes (0 callers request them from 0x1428fd4a0):
+  4-7 (`DM`), 12-17 (`EarlyComposite*`), 19 (`PS_SimpleTonemap`, PQ encode
+  with BT.709 -> BT.2020), 20 (`PS_HDRPassThroughRGB`), 21
+  (`PS_JustExposure`), and 28 (`PS_NoExposure`).
+- Other post-composite and overlay paths:
+  - `PS_ScriptImageCapture` (`postfx` pass 0x1f, 0xB5E13126): drawn at
+    0x1425f2900 right after `FillHdrOutputBuffers` (0x14011f850). Reads
+    `hdr[0x2c..0x3b]` for a piecewise sRGB/gamma curve, with no brightness
+    mapping or AP1 matrix.
+  - `PS_UIColorLUT` (`postfx` pass 0x1e): drawn by 0x1425f4ef0 when render
+    settings `+0x88b0` or `+0x88b4 > 0`; samples a 33³ LUT.
+  - 0x140118cb0 (frontend/UI post path) also calls `PS_LateComposite` and
+    `PS_Copy`.
+  - `AnimImgFilter` (`PS_AIFComposite*`, drawn by 0x14290d940): calls the
+    same film-grain (0x140c3ab50) and vignette (0x14067e270) parameter fills
+    as the main composite, plus an optional 16³ LUT.
+  - `TelescopicSight` (0x1429009a0): RDNA2 ISA has 0 log/exp ops, so its
+    HDR/SDR pipeline split is strictly target format (`r11g11b10_float` vs
+    `r10g10b10a2_unorm`).
 - 0x1429037e0 also calls the parameter fill (through 0x1406fdbf0), but it
   dispatches compute work (14×14 and 8×8 tiles), not the composite.
 - The composite's parameter buffer (0x570 bytes, cleared first) sits at
@@ -381,9 +400,13 @@ level: the black-level global 0x149162c7c goes to `D[0x28]`, which
 `FillToneMapParams` doesn't read. So the page's tone map ignores the black
 level; only the output pass's pivot uses it. It then sets the chroma
 fields (`+0x14C`: 0, 0.02, 0.2, -4, -2, 0.15; `+0x164` = 2; `+0x16C` =
-0.25) and uploads the 0x178 bytes. Unlike
-`UpdateToneMap` it doesn't store the SDR brightness gamma at `+0x124`, so
-the page's encoding gamma stays the HDR preset's 1.
+0.25) and uploads the 0x178 bytes. Unlike `UpdateToneMap` it doesn't store the SDR brightness gamma at `+0x124`,
+so the page's encoding gamma stays the HDR preset's 1.
+
+0x142346000 dispatches the calibration pages. For Black Level (0x7730C892)
+and Peak Brightness, the CPU PQ-encodes the slider value via 0x142912cd0 and
+the shaders blit raw patterns with no tone-curve or PQ math (0 log/exp/rcp
+ops in RDNA2 ISA). Only Paper White (0xB2ED20D8) runs the tone curve.
 
 ## Frame tail
 
@@ -406,10 +429,22 @@ Every SDR/HDR branch below uses it.
     binds the HDR back buffer (0x1451d6fe0) and draws pass 3 with the game
     target: PS_BlitHDRACES. The back buffer is then copied to the swap
     chain.
-- HDR blit effect: 0x140b39840 `(params, pass, texture)` binds the
-  textures for a pass of the effect at 0x1476667b8 (pass table 0x1476667c0)
-  and its parameters. The pass numbers above match the bound targets in a
-  snapshot.
+- HDR blit effect (`im`, registered at 0x145cb5310): 0x140b39840 `(params,
+  pass, texture)` binds the textures for a pass of the effect at
+  0x1476667b8 (pass table 0x1476667c0) and its parameters. The pass numbers
+  above match the bound targets in a snapshot. Two other render-thread paths
+  (0x142257860, 0x1408e8ec0) also route through `DrawBlitHDRACES`
+  (0x142618030).
+  - `ImBlitBind` (0x140b39840) binds the `postfx_lut` manager's `+0x9b88` 64³
+    LUT (`CS_BakeHDRColorLUT_Custom`) for passes 3-5, but neither
+    `PS_BlitHDRACES` nor `PS_BlitUISDRToBackbuffer` samples a 3D LUT.
+  - Pass 4 (`PS_BlitHDRBackbufferToSDR`, PQ decode -> Rec.709): 0 callers
+    pass `edx = 4` to 0x140b39840.
+  - `PS_ToneMap` (`im` pass 0x1a, called via 0x1425f1140 <- 0x1425efcf0) is
+    a single-sample `pow` blit not part of frame presentation.
+- HDR video (`rage_bink`): `PS_BinkHDR` and `PS_BinkHDRNoAlpha` are
+  registered at 0x145e50e7c / 0x145e50e92 and drawn via 0x14442ea70; they
+  decode PQ and YCbCr/ICtCp scaled by 125 (`10000 / 80`).
 - The HDR targets live in globals 0x147455640 (UI), 0x147455650 and
   0x147455648 (game), 0x147455658; the frame end only uses them once
   0x14745563c is 4.
@@ -423,8 +458,10 @@ Every SDR/HDR branch below uses it.
 
 - What `postfx_apply_aces_rec709` and `postfx_apply_aces_candidate` switch.
 - Whether the `HDR.*` visual settings entries are still read.
-- What the HDR buffer's fields 0x00-0x4F feed; the output pass and UI blit
-  in the mod read none of them.
+- What the HDR buffer's fields 0x00-0x4F feed: `0x2C-0x3B` is read by
+  `PS_ScriptImageCapture` (0xB5E13126) for its piecewise sRGB/gamma curve,
+  while the output pass, UI blit and screenshot blit in the mod read none
+  of them.
 - Where the composite's branch flag (offset 1296, `.y`) is set: the LUT branch
   was picked in every capture.
 - What the draw lists that 0x14172dd60 scales by 0x141d992d0 hold, and
