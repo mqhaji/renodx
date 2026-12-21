@@ -85,11 +85,6 @@ renodx::mods::shader::CustomShaders custom_shaders = {
 };
 #undef GameShader
 
-// Vanilla and SDR keep the game's image, so the RenoDX sliders don't apply.
-const auto is_renodx_tone_map = []() {
-  return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA && shader_injection.tone_map_type != TONE_MAP_TYPE_SDR;
-};
-
 // Prism and PsychoV take the grading sliders.
 const auto is_graded_tone_map = []() {
   return shader_injection.tone_map_type == TONE_MAP_TYPE_PRISM || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
@@ -106,7 +101,9 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Sets the value of peak white in nits.\nDefault: detected display peak nits (1000 nits fallback)",
         .min = 48.f,
         .max = 10000.f,
-        .is_enabled = is_renodx_tone_map,
+        .is_enabled = []() {
+          return shader_injection.tone_map_type != TONE_MAP_TYPE_VANILLA && shader_injection.tone_map_type != TONE_MAP_TYPE_SDR;
+        },
         .is_logarithmic = true,
     },
     new renodx::utils::settings::Setting{
@@ -150,7 +147,6 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Scales the scene's brightness before tone mapping.",
         .max = 2.f,
         .format = "%.2f",
-        .is_enabled = is_renodx_tone_map,
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeHighlightIntensity",
@@ -259,7 +255,6 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Controls the strength of the game's contrast, curves, and grading LUTs.",
         .max = 100.f,
-        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -270,7 +265,6 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Controls the strength of the dark-area blue shift.",
         .max = 100.f,
-        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -281,7 +275,6 @@ renodx::utils::settings::Settings settings = {
         .section = "Effects",
         .tooltip = "Controls the strength of the game's bloom.",
         .max = 100.f,
-        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -292,7 +285,6 @@ renodx::utils::settings::Settings settings = {
         .section = "Effects",
         .tooltip = "Controls the strength of the game's lens flares and star glare.",
         .max = 100.f,
-        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -303,7 +295,6 @@ renodx::utils::settings::Settings settings = {
         .section = "Effects",
         .tooltip = "Controls the strength of the directional screen tint and graduated darkening.",
         .max = 100.f,
-        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -314,7 +305,6 @@ renodx::utils::settings::Settings settings = {
         .section = "Effects",
         .tooltip = "Controls the strength of the game's vignette.",
         .max = 100.f,
-        .is_enabled = is_renodx_tone_map,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{

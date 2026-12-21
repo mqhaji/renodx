@@ -35,8 +35,7 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
 
   // Word 4 is a second slot, not the pass's.
   float scale = LoadParamBuffer(root_constants[1].x + 128u).Float(0);
-  bool is_renodx_tone_map = RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR;
-  bool use_gradient_strength = is_renodx_tone_map && RENODX_DYNAMIC_GRADIENT_STRENGTH != 1.f;
+  bool use_gradient_strength = RENODX_DYNAMIC_GRADIENT_STRENGTH != 1.f;
 
   for (uint row = 0; row < 64u; row += 8u) {
     uint y = SV_GroupID.y * 64u + thread.y + row;
@@ -59,11 +58,11 @@ void main(uint3 SV_GroupID: SV_GroupID, uint SV_GroupIndex: SV_GroupIndex) {
       // and postfx_vignette_bloom_intensity.
       if (asint(bloom_weights.x) != 0) {
         float vignette_mask = asint(vignette_intensity) != 0 ? ComputeVignetteMask(ComputeVignetteDistance(params, 16u, position, screen.xy)) * vignette_intensity : 0.f;
-        if (is_renodx_tone_map) vignette_mask *= RENODX_VIGNETTE_STRENGTH;
+        if (RENODX_VIGNETTE_STRENGTH != 1.f) vignette_mask *= RENODX_VIGNETTE_STRENGTH;
         Texture2D<float4> bloom_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 64u)];
         float3 bloom = bloom_texture.SampleLevel(s0, position * screen.xy, 0).rgb;
         float bloom_weight = saturate(mad(saturate(vignette_mask), bloom_weights.y, bloom_weights.x));
-        if (is_renodx_tone_map) bloom_weight *= RENODX_BLOOM_STRENGTH;
+        if (RENODX_BLOOM_STRENGTH != 1.f) bloom_weight *= RENODX_BLOOM_STRENGTH;
         color = mad(bloom - color, bloom_weight, color);
       }
 

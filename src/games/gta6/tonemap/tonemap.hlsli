@@ -234,6 +234,7 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // Game Brightness: SDR's image, clipped to BT.709 as its display encode does,
 // or Vanilla+'s, Prism's or PsychoV's tone scale.
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
+  if (RENODX_TONE_MAP_EXPOSURE != 1.f) aces *= RENODX_TONE_MAP_EXPOSURE;
   if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA) {
     bool use_sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
     bool use_prism = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM;
@@ -252,7 +253,6 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
     } else if (!use_sdr) {
       config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
     }
-    if (!use_sdr) aces *= RENODX_TONE_MAP_EXPOSURE;
     // Prism and PsychoV carry the surround and saturation steps themselves.
     float3 linear_cv = use_prism || use_psychov ? ApplyToneMap(aces, config, params) / config.white
                                                 : ToneMapToLinearCv(aces, config, params);

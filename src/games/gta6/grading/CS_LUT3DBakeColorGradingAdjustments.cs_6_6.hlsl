@@ -158,6 +158,9 @@ float3 ApplyLinearColorGrading(float3 color, SlotBuffer params) {
   float3 graded = 0.f;
   [unroll]
   for (uint r = 0; r < 3; ++r) {
+    // In the game's RDNA2 shader, shadows (r = 0) use v_mul_legacy_f32 (0 * NaN = 0)
+    // while midtones and highlights use IEEE FMad (0 * NaN = NaN).
+    if (r == 0u && weights[0] <= 0.f) continue;
     uint range = GRADE_LINEAR_GRADING + r * TONAL_RANGE_SIZE;
     float4 saturation = LoadRangeFloat4(params, range, RANGE_SATURATION);
     float4 contrast = LoadRangeFloat4(params, range, RANGE_CONTRAST);

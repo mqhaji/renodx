@@ -30,7 +30,7 @@ void main(uint3 SV_DispatchThreadID: SV_DispatchThreadID) {
   float4 coding = asfloat(lut.Uint4(LUT_CODING));
   float3 coord = SV_DispatchThreadID * coding.x;
 #if LUT_SHAPER == LUT_SHAPER_QUASI_LOG
-  float3 scene = quasilog::Decode(coord);
+  float3 scene = max(1e-12f, quasilog::Decode(coord));
 #elif LUT_SHAPER == LUT_SHAPER_LINEAR
   float3 scene = (coord - coding.w) / coding.z;
 #elif LUT_SHAPER == LUT_SHAPER_LOG2

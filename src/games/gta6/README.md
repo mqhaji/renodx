@@ -446,14 +446,15 @@ The mod runs with the game in HDR.
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
-| Exposure to Blowout | RenoDX (Prism)'s grading, named after Prism's controls; 50 (Exposure 1.00) keeps its default shape. PsychoV takes them all; Vanilla+ takes Exposure |
+| Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
+| Highlight Intensity to Blowout | RenoDX (Prism)'s grading, named after Prism's controls; 50 keeps its default shape. PsychoV takes them all |
 | Deep Shadow | Prism's deep shadow, scaled as `0.1 * value^10`; darkens the deepest shadows |
-| Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear. Not used by Vanilla and SDR |
-| Scotopic Shift | Strength of the dark-area scotopic blue shift. Not used by Vanilla and SDR |
-| Bloom | Strength of the game's bloom (`BloomTexture`, in both the composite and local exposure grid). Not used by Vanilla and SDR |
-| Lens Flares | Strength of the game's lens flares and star glare (`LensFlareTexture`). Not used by Vanilla and SDR |
-| Dynamic Gradient | Strength of the game's directional vertical and horizontal postfx gradients (`POSTFX_DynamicGradient_*`, in both the composite and local exposure grid). Not used by Vanilla and SDR |
-| Vignette | Strength of the game's pre- and post-tonemap vignettes (including vignette bloom). Not used by Vanilla and SDR |
+| Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
+| Scotopic Shift | Strength of the dark-area scotopic blue shift |
+| Bloom | Strength of the game's bloom (`BloomTexture`, in both the composite and local exposure grid) |
+| Lens Flares | Strength of the game's lens flares and star glare (`LensFlareTexture`) |
+| Dynamic Gradient | Strength of the game's directional vertical and horizontal postfx gradients (`POSTFX_DynamicGradient_*`, in both the composite and local exposure grid) |
+| Vignette | Strength of the game's pre- and post-tonemap vignettes (including vignette bloom) |
 
 Every tone mapper but Vanilla replaces the game's HDR tone map and keeps
 the frame linear between passes, which the float targets hold more finely
@@ -466,7 +467,7 @@ than encoded values:
    4.8 nits); Vanilla+ runs the same steps with its own curve. Prism and
    PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
    and the ODT saturation, and keep the chroma boost (below). Exposure
-   scales the scene first in all but SDR.
+   scales the scene first in all tone mappers.
 2. The composite runs its last effects (vignette, film grain, scotopic shift,
    overlay) on BT.709 at gamma 2.4 with 1 at Game Brightness, as SDR does,
    then returns to linear AP1 nits before the dither. These effects use
@@ -590,11 +591,18 @@ harness over randomized and realistic parameters, and the outputs
 compared:
 
 - LUT blend, neutral, fade and color correction: equal.
-- LUT builders: equal except texel (0, 0, 0), scene black, where the mod's
-  value is off (for example 0.0001 against 0.00016). Open.
-- 0x0D09EFF1: over the 16 combinations of auto mode, tonal ranges, linear
-  and log color grading, 7 differ, all with linear color grading on, by up
-  to 1.2. Open.
+- LUT builders: the QuasiLog builders match texel (0, 0, 0), scene black
+  (0.0001 in SSTS, 0.0012438 in C9-1000). The two QuasiLog tonemap-only
+  builders (0xE73565EE and 0xC50CDE8C) pass all 5 configs with 0 texels over
+  threshold; the display-output builders match at scene black with small
+  rounding differences in chroma/xyY configs.
+- 0x0D09EFF1: shadows (`r = 0`) are skipped when their weight is 0,
+  matching the game's RDNA2 `v_mul_legacy_f32` (`0 * NaN = 0`), while
+  midtones and highlights keep the game's IEEE `FMad` behavior in all modes.
+  Over all 16 combinations of auto mode, tonal ranges, linear and log color
+  grading (including negative offsets), outputs agree within 6e-4 in
+  QuasiLog codes (float32 cancellation in extreme saturated white-balance
+  texels).
 - Tonal adjustments blend: equal, except that negative parameters near
   the black point differ by rounding in a few texels.
 - The local exposure grid: bit-exact over 12 random parameter sets, run on
@@ -616,8 +624,8 @@ compared:
   reach the peak at the LUT top. Over the same grid, nothing leaves
   BT.2020 or passes the peak at the default sliders or with any one slider
   at 0 or 2, and none gives NaN.
-- The composites: bit-exact on WARP, each over 64 random sets of
-  textures, LUTs and parameters that toggle every branch; where the game's
+- The composites and the late composite: bit-exact on WARP, each over 64
+  random sets of textures, LUTs and parameters that toggle every branch; where the game's
   soft-light grain gives NaN, Vanilla does too. On a GPU, one
   channel of one pixel in one set differed by 1e-4 for the NMB variants,
   where the driver compiles the two shaders differently; the game's shader

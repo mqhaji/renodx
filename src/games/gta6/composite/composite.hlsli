@@ -107,7 +107,6 @@ float4 main(
   uint noise_slice = LoadParamBuffer(frame_slot + 192u).Uint(1520) & 31u;
   Texture2DArray<float4> noise_texture = ResourceDescriptorHeap[GetSlotDescriptor(frame_slot + 672u)];
   bool use_luts = asint(params.Float4(1296).y) != 0;
-  bool is_renodx_tone_map = RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA && RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_SDR;
 
   // --- Scene ---
   Texture2D<float4> scene_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1216u)];
@@ -119,7 +118,7 @@ float4 main(
 #endif
   float3 gradient_vertical = ComputeVerticalGradient(params, 592u, exposure_texture.Load(int3(2, 0, 0)).rgb, uv.y, 1.f);
   float3 gradient_horizontal = ComputeHorizontalGradient(params, 592u, exposure_texture.Load(int3(3, 0, 0)).rgb, uv.x, 1.f);
-  if (is_renodx_tone_map && RENODX_DYNAMIC_GRADIENT_STRENGTH != 1.f) {
+  if (RENODX_DYNAMIC_GRADIENT_STRENGTH != 1.f) {
     color *= lerp(1.f, gradient_vertical * gradient_horizontal, RENODX_DYNAMIC_GRADIENT_STRENGTH);
   } else {
     color *= gradient_vertical;
@@ -130,7 +129,7 @@ float4 main(
   // vignette tint.
   float4 vignette_tint = params.Float4(608);  // xyz: tint, w: intensity
   float vignette_mask = asint(vignette_tint.w) != 0 ? ComputeVignetteMask(ComputeVignetteDistance(params, 592u, uv, 1.f)) * vignette_tint.w : 0.f;
-  if (is_renodx_tone_map) vignette_mask *= RENODX_VIGNETTE_STRENGTH;
+  if (RENODX_VIGNETTE_STRENGTH != 1.f) vignette_mask *= RENODX_VIGNETTE_STRENGTH;
 
   // --- Bloom (BloomTexture) ---
   float4 bloom_weights = params.Float4(80);  // x: postfx_intensity_bloom, y: postfx_vignette_bloom_intensity
@@ -138,7 +137,7 @@ float4 main(
     Texture2D<float4> bloom_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1152u)];
     float3 bloom = bloom_texture.Sample(s1, uv).rgb;
     float bloom_weight = saturate(mad(saturate(vignette_mask), bloom_weights.y, bloom_weights.x));
-    if (is_renodx_tone_map) bloom_weight *= RENODX_BLOOM_STRENGTH;
+    if (RENODX_BLOOM_STRENGTH != 1.f) bloom_weight *= RENODX_BLOOM_STRENGTH;
     color = mad(bloom - color, bloom_weight, color);
   }
 
@@ -218,7 +217,7 @@ float4 main(
     float2 noise = float2(SampleBlueNoise(noise_texture, pixel, noise_slice, false), SampleBlueNoise(noise_texture, pixel.yx, noise_slice, false));
     Texture2D<float4> lens_flare_texture = ResourceDescriptorHeap[GetSlotDescriptor(slot + 1248u)];
     float3 lens_flare = scale * lens_flare_texture.Sample(s2, mad(jitter, noise, uv)).rgb;
-    float lens_flare_strength = is_renodx_tone_map ? lens_flare_params.x * RENODX_LENS_FLARE_STRENGTH : lens_flare_params.x;
+    float lens_flare_strength = RENODX_LENS_FLARE_STRENGTH != 1.f ? lens_flare_params.x * RENODX_LENS_FLARE_STRENGTH : lens_flare_params.x;
     color = max(0.f, mad(lens_flare_strength, lens_flare, local_exposure * color) * TEXCOORD.z);
     float3 ungraded = color;
 
@@ -293,10 +292,9 @@ float4 main(
       code = mad((masked_code - code) * ComputeDepthWeight(blends, 36u, depth), mask * mask_remaining, code);
     }
 
-    // RenoDX's tone mappers blend the pre-tonemap grade (contrast, 1D curves,
-    // grading LUT, and depth and masked LUT blends) toward the ungraded color
-    // in linear.
-    if (is_renodx_tone_map && RENODX_COLOR_GRADE_STRENGTH != 1.f) {
+    // Blend the pre-tonemap grade (contrast, 1D curves, grading LUT, and depth
+    // and masked LUT blends) toward the ungraded color in linear.
+    if (RENODX_COLOR_GRADE_STRENGTH != 1.f) {
       code = quasilog::Encode(lerp(ungraded, quasilog::Decode(code), RENODX_COLOR_GRADE_STRENGTH));
     }
 
@@ -337,7 +335,7 @@ float4 main(
   float y = max(0.f, xyz.y);
   float scotopic = mad(mad(max(0.f, xyz.z) + y, 1.f / max(0.01f, xyz.x), 1.f), 1.33f, -1.68f) * y;
   float scotopic_weight = saturate(mad(0.04f * (1.f / (0.04f + luminance)), scotopic_weights.x, scotopic_weights.y));
-  if (is_renodx_tone_map) scotopic_weight *= RENODX_SCOTOPIC_SHIFT_STRENGTH;
+  if (RENODX_SCOTOPIC_SHIFT_STRENGTH != 1.f) scotopic_weight *= RENODX_SCOTOPIC_SHIFT_STRENGTH;
   color = mad(mad(scotopic_params.w * scotopic, scotopic_params.rgb, -color), scotopic_weight, color);
 
   // --- Screen overlay, with a perspective-like distortion ---
