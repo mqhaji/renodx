@@ -234,5 +234,7 @@ The variables near the tone map:
   saturation, contrast, pivot), `postfx_white_balance_*`,
   `postfx_weather_color_correction`, `lut_tc_strength_mult`.
 - Exposure: `postfx_exposure_*`, with compensation curve points;
-  `postfx_local_exposure_enabled` 0.
+  `postfx_local_exposure_enabled` (0 in weather cycles, 1 in some modifiers)
+  with `postfx_local_exposure_{sh_contrast, hl_contrast, dt_contrast,
+  blur_lum_amount}`.
 - Vignette, scotopic shift, lens flares and chromatic aberration.

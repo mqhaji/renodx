@@ -27,6 +27,11 @@ struct ShaderInjectData {
   float lens_flare_strength;
   float dynamic_gradient_strength;
   float vignette_strength;
+
+  float local_exposure_shadow_contrast;
+  float local_exposure_highlight_contrast;
+  float local_exposure_detail_contrast;
+  float padding_0;
 };
 
 #ifndef __cplusplus
@@ -53,8 +58,11 @@ cbuffer shader_injection : register(b0, space50) {
 #define RENODX_SCOTOPIC_SHIFT_STRENGTH       shader_injection.scotopic_shift_strength
 #define RENODX_BLOOM_STRENGTH                shader_injection.bloom_strength
 #define RENODX_LENS_FLARE_STRENGTH           shader_injection.lens_flare_strength
-#define RENODX_DYNAMIC_GRADIENT_STRENGTH     shader_injection.dynamic_gradient_strength
-#define RENODX_VIGNETTE_STRENGTH             shader_injection.vignette_strength
+#define RENODX_DYNAMIC_GRADIENT_STRENGTH       shader_injection.dynamic_gradient_strength
+#define RENODX_VIGNETTE_STRENGTH               shader_injection.vignette_strength
+#define RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST    shader_injection.local_exposure_shadow_contrast
+#define RENODX_LOCAL_EXPOSURE_HIGHLIGHT_CONTRAST shader_injection.local_exposure_highlight_contrast
+#define RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST    shader_injection.local_exposure_detail_contrast
 
 // The UI blit undoes the output pass's brightness mapping so the UI lands at
 // UI brightness; 0 draws it onto the tone-mapped frame as is.

@@ -21,9 +21,11 @@ shaders, not tied to this build's hashes.
 
 ## Behavior
 
-- Vanilla must match the game: gate every mod change on
-  `RENODX_TONE_MAP_TYPE`. SDR matches the game's SDR output, apart from
-  keeping the frame linear between passes.
+- Preset Off (`Vanilla` with default sliders) must match the game: gate
+  tone-map and SDR-effect replacements on `RENODX_TONE_MAP_TYPE`, and guard
+  the mode-independent grading, local-exposure, and effect sliders on
+  `!= 1.f` so their defaults are no-ops. SDR matches the game's SDR output,
+  apart from keeping the frame linear between passes.
 - `prism.hlsl` is a copy of Prism with mod changes (the shoulder that
   stretches to the peak and its guard reference). `customtest35.hlsli` is
   a customized version of PsychoV's `test35.hlsl`, copied in as is. Note
@@ -40,6 +42,6 @@ shaders, not tied to this build's hashes.
 ## Checks
 
 - Build the `gta6` target.
-- Format the changed files with the repo's `.clang-format` and run
-  `git diff --check`.
+- Format changed C++ files with the repo's `.clang-format`, HLSL files with
+  `slangd`, and run `git diff --check`.
 - Keep each file's line endings: some files here are LF, most are CRLF.

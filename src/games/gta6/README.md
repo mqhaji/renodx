@@ -447,14 +447,20 @@ The mod runs with the game in HDR.
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlight Intensity to Blowout | RenoDX (Prism)'s grading, named after Prism's controls; 50 keeps its default shape. PsychoV takes them all |
-| Deep Shadow | Prism's deep shadow, scaled as `0.1 * value^10`; darkens the deepest shadows |
+| Highlight Intensity to Blowout | RenoDX (Prism)'s grading, named after Prism's controls (default 50, Blowout 0). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
+| Deep Shadow | Prism's deep shadow (default 0), scaled as `0.1 * value^10`; darkens the deepest shadows. PsychoV takes it; not used by Vanilla, Vanilla+ or SDR |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
+| Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
+| Highlight Contrast | Strength of local exposure highlight contrast (`postfx_local_exposure_hl_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
+| Detail Contrast | Strength of local exposure detail contrast (`postfx_local_exposure_dt_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
 | Bloom | Strength of the game's bloom (`BloomTexture`, in both the composite and local exposure grid) |
 | Lens Flares | Strength of the game's lens flares and star glare (`LensFlareTexture`) |
 | Dynamic Gradient | Strength of the game's directional vertical and horizontal postfx gradients (`POSTFX_DynamicGradient_*`, in both the composite and local exposure grid) |
 | Vignette | Strength of the game's pre- and post-tonemap vignettes (including vignette bloom) |
+
+Preset Off resets `Tone Mapper` to `Vanilla`, `Exposure` to `1.00`, and all
+strength sliders to `100%` so the output matches the unmodded game.
 
 Every tone mapper but Vanilla replaces the game's HDR tone map and keeps
 the frame linear between passes, which the float targets hold more finely
@@ -590,7 +596,7 @@ Each shader below was run next to the game's original in a D3D12 WARP
 harness over randomized and realistic parameters, and the outputs
 compared:
 
-- LUT blend, neutral, fade and color correction: equal.
+- LUT blend, neutral, fade and HDR UI color LUT: equal.
 - LUT builders: the QuasiLog builders match texel (0, 0, 0), scene black
   (0.0001 in SSTS, 0.0012438 in C9-1000). The two QuasiLog tonemap-only
   builders (0xE73565EE and 0xC50CDE8C) pass all 5 configs with 0 texels over
@@ -625,12 +631,13 @@ compared:
   BT.2020 or passes the peak at the default sliders or with any one slider
   at 0 or 2, and none gives NaN.
 - The composites and the late composite: bit-exact on WARP, each over 64
-  random sets of textures, LUTs and parameters that toggle every branch; where the game's
-  soft-light grain gives NaN, Vanilla does too. On a GPU, one
-  channel of one pixel in one set differed by 1e-4 for the NMB variants,
-  where the driver compiles the two shaders differently; the game's shader
-  against itself matches. The composite's grading-LUT constants are the
-  game's literals: a last-bit difference moves the LUT's filtering.
+  random sets of textures, LUTs and parameters that toggle every branch;
+  where the game's soft-light grain gives NaN, Vanilla does too. On a GPU,
+  one channel of one pixel in one set differed by 1e-4 for the NMB
+  variants, where the driver compiles the two shaders differently; the
+  game's shader against itself matches. The composite's grading-LUT
+  constants are the game's literals: a last-bit difference moves the LUT's
+  filtering.
 - The UI blur's copies: bit-exact on WARP over 64 random sets each, with
   the game's literal AP1 -> XYZ -> BT.709 matrices; renodx::color's differ
   in the last place.
@@ -645,11 +652,12 @@ To check the mod:
 1. Build the `gta6` target, which writes `renodx-gta6.addon64`.
 2. Put it next to the game's exe with ReShade's add-on build.
 3. In game, turn HDR on, open the RenoDX settings and check that with
-   Vanilla the image and the HDR calibration menu look the same as without
-   the mod.
+   Vanilla (or Preset Off, all sliders at default) the image and the HDR
+   calibration menu look the same as without the mod.
 4. Pick SDR and compare with the game's SDR output (HDR off) on a gamma
    2.4 display, at a paused scene with UI on screen.
 5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
    highlights up to Peak Brightness.
 6. Pick Prism and PsychoV and check that each looks close to Vanilla+,
-   and that each grading slider changes the image.
+   and that each grading, local exposure and effect slider changes the
+   image.

@@ -191,7 +191,7 @@ float4 main(
     // moves toward mid grey by the contrast below or above it, and keeps the
     // detail around that average.
     float local_exposure = 1.f;
-    float4 local = params.Float4(960);  // x: enabled, y/z: sh_contrast / hl_contrast, w: dt_contrast
+    float4 local = params.Float4(960);  // x: postfx_local_exposure_enabled, y: sh_contrast, z: hl_contrast, w: dt_contrast
     if (asint(local.x) != 0) {
       float2 range = exposure_texture.Load(int3(4, 0, 0)).yz;
       float log_exposure = log2(TEXCOORD.z);
@@ -205,10 +205,19 @@ float4 main(
       float blurred = blurred_texture.Sample(s1, uv).x;
       float average = cell.y < 0.001f ? blurred : cell.x * (1.f / cell.y);
       float log_scene = log_exposure + log_luminance;
-      float base = mad(params.Float(976), blurred - average, average + log_exposure);  // 976: blur_lum_amount
+      float base = mad(params.Float(976), blurred - average, average + log_exposure);  // 976: postfx_local_exposure_blur_lum_amount
       float from_grey = base - log2(QUASI_LOG_GREY);
-      float contrast = from_grey > 0.f ? local.z : local.y;
-      local_exposure = exp2(mad(contrast, from_grey, mad(local.w, log_scene - base, log2(QUASI_LOG_GREY) - log_scene)));
+      float shadow_contrast = RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST != 1.f
+                                  ? lerp(1.f, local.y, RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST)
+                                  : local.y;
+      float highlight_contrast = RENODX_LOCAL_EXPOSURE_HIGHLIGHT_CONTRAST != 1.f
+                                     ? lerp(1.f, local.z, RENODX_LOCAL_EXPOSURE_HIGHLIGHT_CONTRAST)
+                                     : local.z;
+      float detail_contrast = RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST != 1.f
+                                  ? lerp(1.f, local.w, RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST)
+                                  : local.w;
+      float contrast = from_grey > 0.f ? highlight_contrast : shadow_contrast;
+      local_exposure = exp2(mad(contrast, from_grey, mad(detail_contrast, log_scene - base, log2(QUASI_LOG_GREY) - log_scene)));
     }
 
     // --- Lens flares (LensFlareTexture), jittered by blue noise ---
