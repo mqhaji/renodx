@@ -413,6 +413,11 @@ Every SDR/HDR branch below uses it.
 - The HDR targets live in globals 0x147455640 (UI), 0x147455650 and
   0x147455648 (game), 0x147455658; the frame end only uses them once
   0x14745563c is 4.
+- Screenshots: 0x1428c04d0 → 0x1428c0520 (called at 0x1417c1b25 in
+  0x1417bd7f0) runs `FillHdrOutputBuffers` and draws pass 9 of the HDR blit
+  effect (`CS_BLIT_HDR_GAMESCREENSHOT_TO_SRGB`,
+  `PS_BlitHDRGameScreenshotToSRGB` 0x97225C33) in HDR, or pass 1 (`CS_BLIT`)
+  in SDR.
 
 ## Open questions
 

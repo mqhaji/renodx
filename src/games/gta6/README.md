@@ -103,7 +103,7 @@ one file per variant.
 | `addon.cpp` | The add-on: settings, display peak detection, shader replacement |
 | `shared.h` | The settings struct, its constant buffer (`b0, space50`), `RENODX_*` macros and the Tone Mapper values |
 | `common.hlsli` | Included by every shader: `shared.h`, the game's root constants and sampler, and bindless access (slot table, parameter buffers, descriptors) |
-| `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, ICtCp, BT.709 → AP0 |
+| `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, unadapted AP1 → XYZ → BT.709, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
 | `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs, with the mod's shoulder changes ([Mod](#mod)) |
@@ -116,7 +116,7 @@ one file per variant.
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
 | `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Prism)'s settings (`prism.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
-| `output/` | The HDR output pass and the buffers it shares with the UI blit (`output.hlsli`) |
+| `output/` | The HDR output pass, the HDR game screenshot blit, and the buffers they share with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT, the HDR UI blit, and the UI blur's tone-mapped copies of the frame (`blur.hlsli`) |
 
 ## Grading passes (`grading/`)
@@ -400,6 +400,13 @@ four are probably loaded from the game's files rather than created in code.
   4. PQ encode, then dither
   5. writes `r10g10b10a2_unorm`. The emulator copies it to its swap chain
      after ReShade's overlay; that copy isn't the game's.
+- **PS_BlitHDRGameScreenshotToSRGB 0x97225C33** (`output/`) runs when taking
+  an in-game screenshot in HDR:
+  1. the same brightness mapping as the output pass
+  2. a highlight shoulder on AP1 luminance toward paper white (from 0.9 ×
+     paper white, strength 0.5)
+  3. unadapted AP1 → XYZ (D60) → BT.709 (no D60 → D65 adaptation)
+  4. divides by paper white, clamps to 0..1, and encodes with gamma 2.2
 
 ## SDR path
 
@@ -496,6 +503,13 @@ than encoded values:
    `r11g11b10_float` target or the UI target bound for the output pass.
 5. The output pass encodes BT.2020 PQ without the brightness mapping and
    the shoulder.
+6. The HDR screenshot blit skips the brightness mapping, normalizes to Game
+   Brightness, applies a per-channel C-infinity roll-off
+   (`ApplyAnchoredCInfinityShoulder` at strength 1.5, anchored at the tone
+   mappers' display mid grey, mapping Peak Brightness / Game Brightness to 1)
+   in each tone mapper's working space (AP1 for Vanilla+, Prism's High
+   Integration primaries for Prism, Stockman-CVRL LMS for PsychoV; skipped
+   in SDR), adapts D60 → D65 to BT.709, and encodes with gamma 2.2.
 
 **SDR** shows the game's SDR image as a gamma 2.4 display with white at
 Game Brightness would, apart from see-through UI. Its tone map clips to
@@ -641,6 +655,15 @@ compared:
 - The UI blur's copies: bit-exact on WARP over 64 random sets each, with
   the game's literal AP1 -> XYZ -> BT.709 matrices; renodx::color's differ
   in the last place.
+- The HDR game screenshot blit (0x97225C33): bit-exact on WARP in Vanilla
+  over 32 random sets (including negative, zero and high-nit inputs;
+  524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1), Prism
+  (High Integration) and PsychoV (LMS) leave mid grey untouched (0.357534),
+  keep AP1 greys neutral on the C-infinity roll-off (0.706273 at half
+  white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with no
+  NaN, and match their per-space analytical curves on chromatic highlights;
+  SDR skips the roll-off (0.729740 at half white, 0.953238 at 0.9× white,
+  1.0 at white).
 
 The calibration page, the UI blit and the output pass were not run in a
 harness; their root-constant reads compile to the same loads as the game's.

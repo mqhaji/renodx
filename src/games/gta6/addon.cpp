@@ -61,6 +61,7 @@ renodx::mods::shader::CustomShaders custom_shaders = {
 
     // output/
     GameShader(0xB6E64585, PS_BlitHDRACES),
+    GameShader(0x97225C33, PS_BlitHDRGameScreenshotToSRGB),
 
     // tonemap/
     GameShader(0xB2ED20D8, PS_BlitHDRPaperwhiteCalibration),
