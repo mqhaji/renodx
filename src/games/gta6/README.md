@@ -118,7 +118,7 @@ one file per variant.
 | `grading/tonal/` | Tonal adjustment layer blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Customized)'s tone map (`customized.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotocurrentDRT)'s tone map (`photocurrent_drt.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass, the HDR game screenshot blit, and the buffers they share with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT, the HDR UI blit, and the UI blur's tone-mapped copies of the frame (`blur.hlsli`) |
@@ -528,14 +528,14 @@ The mod runs with the game in HDR.
 
 | Setting | Use |
 |---|---|
-| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Customized), RenoDX (PsychoV), SDR; defaults to RenoDX (Customized) |
+| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV), SDR; defaults to RenoDX (PhotocurrentDRT) |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlight Intensity to Highlight Saturation | RenoDX (Customized)'s grading (default 50). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
-| Blowout | Highlight dechroma (default 0). Customized and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
-| Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. Customized and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
+| Highlight Intensity to Highlight Saturation | RenoDX (PhotocurrentDRT)'s grading (default 50). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
+| Blowout | Highlight dechroma (default 0). PhotocurrentDRT and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
+| Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. PhotocurrentDRT and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -557,7 +557,7 @@ than encoded values:
    (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) write linear AP1 nits
    with white at Game Brightness. SDR runs the game's SDR tone map (RRT,
    48-nit ODT, dark → dim surround, ODT saturation, chroma boost around
-   4.8 nits); Vanilla+ runs the same steps with its own curve. Customized
+   4.8 nits); Vanilla+ runs the same steps with its own curve. PhotocurrentDRT
    and PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
    and the ODT saturation, and keep the chroma boost (below). Exposure
    scales the scene first in all tone mappers.
@@ -588,7 +588,7 @@ than encoded values:
    (`renodx::tonemap::CInfinityRollOff` at strength 1.5, anchored at the tone
    mappers' display mid grey, mapping Peak Brightness / Game Brightness to 1)
    in each tone mapper's working space (AP1 for Vanilla+, CAM16 M16 for
-   Customized, Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
+   PhotocurrentDRT, Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
    BT.709, and encodes with gamma 2.2.
 
 **SDR** shows the game's SDR image as a gamma 2.4 display with white at
@@ -614,7 +614,7 @@ black crush and with its top at Peak Brightness:
   the peak. If SDR's shape can't keep its mid-grey contrast in the stops
   available, it blends toward a straight ramp.
 
-**Customized** (`tonemap/customized.hlsli`) takes relative BT.709
+**PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`) takes relative BT.709
 (`1.0` = Game Brightness) and returns BT.2020 in place of the RRT and tone scale:
 
 - Per-cone CIE CAM16 `M16` anchored tonal grading and
@@ -632,7 +632,7 @@ black crush and with its top at Peak Brightness:
   followed by 3-pathway cortical Helmholtz–Kohlrausch luminance compensation
   (`ComputeHKLuminanceRatio`, magnocellular `A` plus sublinear parvocellular
   `|L' - M'|` and koniocellular S-ON `max(S' - (L' + M') / 2, 0)`,
-  headroom-capped to `peak`) and `[0, peak]` clamp. Customized skips the
+  headroom-capped to `peak`) and `[0, peak]` clamp. PhotocurrentDRT skips the
   game's luminance-only mode.
 
 Its defaults start from a fit to Vanilla+:
@@ -650,14 +650,14 @@ Its defaults start from a fit to Vanilla+:
 - Highlight intensity 0.52, fixed across peaks (the 400-nit peak /
   100-nit Game Brightness value).
 - Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
-  in both Customized and PsychoV.
+  in both PhotocurrentDRT and PsychoV.
 
 **PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test37
 (`customtest37.hlsli`) on the scene in BT.709, in place of the RRT and the
-tone scale, with Customized's settings:
+tone scale, with PhotocurrentDRT's settings:
 
 - Weighted Opponent log-cone response in Stockman-CVRL LMS (`Yf` axis) driven
-  by Customized's anchored tonal grading, C-infinity shoulder reaching the
+  by PhotocurrentDRT's anchored tonal grading, C-infinity shoulder reaching the
   peak at the tone-map LUT's input top, and anchored saturation/dechroma
   without dividing purity by contrast so `contrast` naturally drives midtone
   and shadow saturation. It combines the game's RRT (`0.96`) and ODT (`0.93`)
@@ -737,13 +737,13 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
-- Customized: on WARP (`CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper`,
+- PhotocurrentDRT: on WARP (`CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper`,
   64³ LUT), top grey reaches 1000 and 10000 nits (within 2e-5 of peak) at
   peaks 1000 and 10000 nits at default sliders, with Highlight Intensity /
   Shadow Brightness at 0.5, and with any one slider at its extreme (0 or 2;
   Blowout and Deep Shadow at 1). Every texel stays inside BT.2020
   `[0, peak]` (min 0.00000) with 0 NaNs and 0 Infs.
-- PsychoV: its greys on WARP match Customized's within 2e-6 of the peak at
+- PsychoV: its greys on WARP match PhotocurrentDRT's within 2e-6 of the peak at
   1000/203 and 2e-5 at 10000/203, and reach the peak at the LUT top. Over
   the same grid, nothing leaves BT.2020 or passes the peak at the default
   sliders or with any one slider at its extreme (0 or 2; Blowout and Deep
@@ -762,7 +762,7 @@ compared:
 - The HDR game screenshot blit (0x97225C33): bit-exact on WARP in Vanilla
   over 32 random sets (including negative, zero and high-nit inputs;
   524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1),
-  Customized (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
+  PhotocurrentDRT (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
   (0.357534), keep AP1 greys neutral on the C-infinity roll-off (0.706273 at
   half white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with
   no NaN, and match their per-space analytical curves on chromatic
@@ -785,6 +785,6 @@ To check the mod:
    2.4 display, at a paused scene with UI on screen.
 5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
    highlights up to Peak Brightness.
-6. Pick Customized and PsychoV and check that each looks close to Vanilla+,
+6. Pick PhotocurrentDRT and PsychoV and check that each looks close to Vanilla+,
    and that each grading, local exposure and effect slider changes the
    image.

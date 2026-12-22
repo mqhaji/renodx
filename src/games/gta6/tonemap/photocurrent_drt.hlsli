@@ -1,24 +1,25 @@
-#ifndef SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
-#define SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
+#ifndef SRC_GAMES_GTA6_TONEMAP_PHOTOCURRENT_DRT_HLSLI_
+#define SRC_GAMES_GTA6_TONEMAP_PHOTOCURRENT_DRT_HLSLI_
 
 #include "./vanilla_plus.hlsli"
 
-#ifndef CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH
-#define CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH 1.f
+#ifndef PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH
+#define PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH 1.f
 #endif
 
 // Helmholtz-Kohlrausch luminance compensation when Stage 2 compresses OOG
 // saturation (0 = constant Yf, 1 = full H-K).
-#ifndef CUSTOMIZED_HK_COMPENSATION_STRENGTH
-#define CUSTOMIZED_HK_COMPENSATION_STRENGTH 1.f
+#ifndef PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH
+#define PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH 1.f
 #endif
 
-// RenoDX (Customized): Unified CIE CAM16 M16 per-cone tonal grading and
+// RenoDX (PhotocurrentDRT): Per-cone CIE CAM16 M16 tonal grading and
 // C-infinity shoulder (emergent Bezold-Brucke shifts and cusp-aware highlight
 // desaturation), anchored saturation, 6-face Yf-preserving BT.2020 gamut
-// compression, and H-K luminance compensation. Takes BT.709 without the RRT
-// and returns BT.2020 relative to Game Brightness (mid grey and contrast carry surround).
-namespace customized {
+// compression, and 3-pathway cortical H-K luminance compensation. Takes
+// relative BT.709 without the RRT and returns BT.2020 relative to Game
+// Brightness (mid grey and contrast carry surround).
+namespace photocurrent_drt {
 // CIE CAM16 spectrally sharpened cone matrix (M16, Li et al. 2017).
 static const float3x3 XYZ_TO_M16_MAT = float3x3(
     0.401288f, 0.650173f, -0.051461f,
@@ -78,7 +79,7 @@ float3 CInfinityTransition(float3 position) {
   return select(interior, value, saturate(position));
 }
 
-// Value-only vectorized anchored tonal grading matching PsychoV's curve shape.
+// Vectorized C-infinity anchored tonal grading (contrast, flare, highlight/shadow contrast and intensity).
 float3 ApplyAnchoredTonalGrading(
     float3 normalized, float contrast, float flare,
     float highlight_contrast, float shadow_contrast, float highlights, float shadows) {
@@ -262,7 +263,7 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   float3 bt2020 = 0.f;
   float final_s = 1.f;
   bool reconstructed = false;
-  if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH > 0.f) {
+  if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH > 0.f) {
     float hi_weight = axis * rcp(1.f - axis);
     // Keep all cones non-negative: 1 + s * d >= 0.
     float min_d = renodx::math::Min(d);
@@ -340,10 +341,10 @@ float3 ApplyToneMap(float3 bt709, Config config) {
     float2 t4 = t2 * t2;
     float roll_denom = mad(0.5f * t4.y, t4.y, t4.x * t4.y);
     float compressed_s = sqrt(sqrt(roll_denom * rcp(mad(t4.x, t4.x, roll_denom))));
-    final_s = lerp(1.f, compressed_s, (float)(CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH));
+    final_s = lerp(1.f, compressed_s, (float)(PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH));
 
-    // 3. Reconstruct BT.2020 from the precomputed cubic: M * ps / D = 1 + Q / D.
-    if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
+    // Reconstruct BT.2020 from the precomputed cubic: M * ps / D = 1 + Q / D.
+    if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
       float inv_denom_final = rcp(mad(final_s, mad(final_s, mad(final_s, w3, w2), w1), 1.f));
       float3 q_final = final_s * mad(final_s, mad(final_s, a3, a2), a1);
       bt2020 = (axis * config.peak) * mad(q_final, inv_denom_final, 1.f);
@@ -357,10 +358,11 @@ float3 ApplyToneMap(float3 bt709, Config config) {
              * mul(M16_D65_TO_BT2020, ps_final);
   }
 
-  if (CUSTOMIZED_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
+  // 3. 3-pathway cortical H-K luminance compensation (headroom-capped to peak).
+  if (PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
     float hk_ratio = ComputeHKLuminanceRatio(d, final_s);
     float desired_boost = max(hk_ratio - 1.f, 0.f)
-                          * (float)(CUSTOMIZED_HK_COMPENSATION_STRENGTH);
+                          * (float)(PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH);
     float headroom = max(config.peak / max(renodx::math::Max(bt2020), 1e-12f) - 1.f, 0.f);
     if (desired_boost > 0.f && headroom > 0.f) {
       bt2020 *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
@@ -368,6 +370,6 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   }
   return clamp(bt2020, 0.f, config.peak);
 }
-}  // namespace customized
+}  // namespace photocurrent_drt
 
-#endif  // SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
+#endif  // SRC_GAMES_GTA6_TONEMAP_PHOTOCURRENT_DRT_HLSLI_

@@ -86,9 +86,9 @@ renodx::mods::shader::CustomShaders custom_shaders = {
 };
 #undef GameShader
 
-// Customized and PsychoV take the grading sliders.
+// PhotocurrentDRT and PsychoV take the grading sliders.
 const auto is_graded_tone_map = []() {
-  return shader_injection.tone_map_type == TONE_MAP_TYPE_CUSTOMIZED || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
+  return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
 };
 
 renodx::utils::settings::Settings settings = {
@@ -133,11 +133,11 @@ renodx::utils::settings::Settings settings = {
         .key = "ToneMapType",
         .binding = &shader_injection.tone_map_type,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = TONE_MAP_TYPE_CUSTOMIZED,
+        .default_value = TONE_MAP_TYPE_PHOTOCURRENT_DRT,
         .label = "Tone Mapper",
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type.\nSDR matches the game's SDR output on a gamma 2.4 display, with white at Game Brightness.",
-        .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (Customized)", "RenoDX (PsychoV)", "SDR"},
+        .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (PhotocurrentDRT)", "RenoDX (PsychoV)", "SDR"},
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeExposure",

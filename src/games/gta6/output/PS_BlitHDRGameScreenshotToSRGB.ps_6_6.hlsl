@@ -2,6 +2,7 @@
 // gamma-2.2 BT.709 image for screenshot export.
 
 #include "../color.hlsli"
+#include "../tonemap/photocurrent_drt.hlsli"
 #include "../tonemap/psychov.hlsli"
 #include "./output.hlsli"
 
@@ -27,10 +28,10 @@ float4 main(
       float3x3 to_bt709 = renodx::color::AP1_TO_BT709_MAT;
       float3 white = 1.f;
 
-      if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_CUSTOMIZED) {
-        to_space = mul(customized::BT709_TO_M16, renodx::color::AP1_TO_BT709_MAT);
-        to_bt709 = customized::M16_TO_BT709;
-        white = customized::WHITE_M16;
+      if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PHOTOCURRENT_DRT) {
+        to_space = mul(photocurrent_drt::BT709_TO_M16, renodx::color::AP1_TO_BT709_MAT);
+        to_bt709 = photocurrent_drt::M16_TO_BT709;
+        white = photocurrent_drt::WHITE_M16;
       } else if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV) {
         to_space = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_BT709_TO_LMS, renodx::color::AP1_TO_BT709_MAT);
         to_bt709 = renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_TO_BT709;
@@ -38,7 +39,7 @@ float4 main(
       }
 
       // Mid grey in Game-Brightness-relative display units, shared by Vanilla+,
-      // Customized and PsychoV after the 0.9811 dark -> dim surround power.
+      // PhotocurrentDRT and PsychoV after the 0.9811 dark -> dim surround power.
       float mid_grey = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, 0.9811f);
 
       color = mul(to_space, color) / white;
