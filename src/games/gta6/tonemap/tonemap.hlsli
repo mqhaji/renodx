@@ -145,13 +145,12 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   static const float RRT_RED_WIDTH = 135.f;
 
   float3 tonemapped;
-  if (config.odt == ODT_PHOTOCURRENT_DRT || config.odt == ODT_PSYCHOV) {
+  if (config.odt == ODT_PHOTOCURRENT_DRT) {
+    tonemapped = vanilla_plus::SDR_WHITE * photocurrent_drt::ApplyAP1(mul(renodx::color::AP0_TO_AP1_MAT, aces), config.photocurrent_drt_config);
+  } else if (config.odt == ODT_PSYCHOV) {
     static const float3x3 AP0_TO_BT709_MAT = mul(renodx::color::AP1_TO_BT709_MAT, renodx::color::AP0_TO_AP1_MAT);
     float3 bt709 = mul(AP0_TO_BT709_MAT, aces);
-    float3 out_bt709 = (config.odt == ODT_PHOTOCURRENT_DRT)
-                           ? photocurrent_drt::ApplyToneMap(bt709, config.photocurrent_drt_config)
-                           : psychov::ApplyToneMap(bt709, config.photocurrent_drt_config);
-    tonemapped = mul(renodx::color::BT709_TO_AP1_MAT, vanilla_plus::SDR_WHITE * out_bt709);
+    tonemapped = mul(renodx::color::BT709_TO_AP1_MAT, vanilla_plus::SDR_WHITE * psychov::ApplyToneMap(bt709, config.photocurrent_drt_config));
   } else {
     // --- ACES 1.0 RRT: glow, red modifier, AP1, RRT saturation ---
     // The game scales the glow and red modifier (1 = ACES).
@@ -277,6 +276,14 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
                              drt.highlight_contrast, drt.shadow_contrast,
                              drt.highlights, drt.shadows).x;
       drt.white_clip = max(top_graded * drt.anchor_out, drt.anchor_out + 1e-6f);
+      if (RENODX_TONE_MAP_GAMUT_TARGET == TONE_MAP_GAMUT_TARGET_DCI_P3) {
+        drt.gamut_to_xyz = photocurrent_drt::GAMUT_DCI_P3;
+      } else if (RENODX_TONE_MAP_GAMUT_TARGET == TONE_MAP_GAMUT_TARGET_BT2020 || RENODX_DISPLAY_RED_PRIMARY.y <= 0.f) {
+        drt.gamut_to_xyz = photocurrent_drt::GAMUT_BT2020;
+      } else {
+        drt.gamut_to_xyz = photocurrent_drt::CreateGamutFromPrimaries(
+            RENODX_DISPLAY_RED_PRIMARY, RENODX_DISPLAY_GREEN_PRIMARY, RENODX_DISPLAY_BLUE_PRIMARY);
+      }
       config.photocurrent_drt_config = drt;
     } else {
       if (RENODX_TONE_MAP_EXPOSURE != 1.f) aces *= RENODX_TONE_MAP_EXPOSURE;

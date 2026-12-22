@@ -529,6 +529,7 @@ The mod runs with the game in HDR.
 | Setting | Use |
 |---|---|
 | Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV), SDR; defaults to RenoDX (PhotocurrentDRT) |
+| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback). PhotocurrentDRT only |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
@@ -615,10 +616,11 @@ black crush and with its top at Peak Brightness:
   available, it blends toward a straight ramp.
 
 **PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`, standalone with no
-includes) takes relative BT.709 (`1.0` = Game Brightness) and returns extended
-linear BT.709 (gamut-compressed into BT.2020 `[0, peak]`) in place of the RRT
-and tone scale; GTA VI's Vanilla+-fitted defaults and config setup (including
-`config.exposure`) live in `tonemap/tonemap.hlsli`:
+includes) exposes `ApplyBT709`, `ApplyBT2020`, and `ApplyAP1` (diffuse-white-
+relative input and output; GTA VI calls `ApplyAP1` directly) in place of the
+RRT and tone scale; GTA VI's Vanilla+-fitted defaults and config setup
+(including `config.exposure` and `config.gamut_to_xyz`) live in
+`tonemap/tonemap.hlsli`:
 
 - Per-cone CIE CAM16 `M16` anchored tonal grading and inlined
   `CInfinityRollOff` shoulder at strength 1.5 (reaching the
@@ -629,12 +631,14 @@ and tone scale; GTA VI's Vanilla+-fitted defaults and config setup (including
   chromaticity is taken from a second `CInfinityRollOff` at
   `anchor_out + (peak - anchor_out) * 2^(-blowout)` while keeping target-peak
   `Yf`.
-- Unified 6-face `Yf`-preserving cube-root BT.2020 `[0, peak]` gamut
-  compression decoupling the `q = 16` corner-smoothed hull from the
-  asymmetric `p = 8` in-gamut / `p = 4` out-of-gamut thresholdless roll-off
-  (precomputed cubic polynomial, 2nd-order face seed, and 4-iteration
-  safeguarded Newton on `sqrt(||face_distance||_16) = 1` with `s < 5` skip),
-  followed by 3-pathway cortical Helmholtz–Kohlrausch luminance compensation
+- Unified 6-face `Yf`-preserving cube-root gamut compression into an arbitrary
+  D65 target gamut (`config.gamut_to_xyz`, with `GAMUT_BT709`, `GAMUT_DCI_P3`,
+  `GAMUT_BT2020`, and `CreateGamutFromPrimaries`) decoupling the `q = 32`
+  corner-smoothed hull from the asymmetric `p = 16` in-gamut / `p = 8`
+  out-of-gamut thresholdless roll-off (precomputed cubic polynomial, 2nd-order
+  face seed, and 4-iteration safeguarded Newton on
+  `sqrt(||face_distance||_32) = 1` with `s < 5` skip), followed by 3-pathway
+  cortical Helmholtz–Kohlrausch luminance compensation
   (`ComputeHKLuminanceRatio`, magnocellular `A` plus sublinear parvocellular
   `|L' - M'|` and koniocellular S-ON `max(S' - (L' + M') / 2, 0)`,
   headroom-capped to `peak`) and `[0, peak]` clamp. PhotocurrentDRT skips the

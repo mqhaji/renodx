@@ -19,11 +19,12 @@
 // PhotocurrentDRT: Standalone per-cone CIE CAM16 M16 display rendering transform.
 // Applies per-cone anchored tonal grading and C-infinity shoulder (emergent
 // Bezold-Brucke shifts and cusp-aware highlight desaturation), saturation,
-// highlight blowout, 6-face Yf-preserving BT.2020 gamut compression, and
+// highlight blowout, 6-face Yf-preserving gamut compression into an arbitrary
+// D65 target gamut (q = 32 hull, asymmetric p = 16 / 8 roll-off), and
 // 3-pathway cortical H-K luminance compensation.
 //
-// Zero external includes. Input/output: extended linear BT.709 (D65, diffuse-white-relative),
-// gamut-compressed into BT.2020 [0, config.peak].
+// Zero external includes. Entry points: ApplyBT709, ApplyBT2020, ApplyAP1
+// (diffuse-white-relative input and output).
 namespace photocurrent_drt {
 
 // ---------------------------------------------------------------------------
@@ -38,6 +39,10 @@ static const float3x3 XYZ_TO_BT709_MAT = float3x3(
     3.2409699419f, -1.5373831776f, -0.4986107603f,
     -0.9692436363f, 1.8759675015f, 0.0415550574f,
     0.0556300797f, -0.2039769589f, 1.0569715142f);
+static const float3x3 DISPLAYP3_TO_XYZ_MAT = float3x3(
+    0.4865709486f, 0.2656676932f, 0.1982172852f,
+    0.2289745641f, 0.6917385218f, 0.0792869141f,
+    0.0000000000f, 0.0451133819f, 1.0439443689f);
 static const float3x3 BT2020_TO_XYZ_MAT = float3x3(
     0.6369580483f, 0.1446169036f, 0.1688809752f,
     0.2627002120f, 0.6779980715f, 0.0593017165f,
@@ -46,6 +51,22 @@ static const float3x3 XYZ_TO_BT2020_MAT = float3x3(
     1.7166511880f, -0.3556707838f, -0.2533662814f,
     -0.6666843518f, 1.6164812366f, 0.0157685458f,
     0.0176398574f, -0.0427706133f, 0.9421031212f);
+static const float3x3 AP1_TO_XYZ_MAT = float3x3(
+    0.6624541811f, 0.1340042065f, 0.1561876870f,
+    0.2722287168f, 0.6740817658f, 0.0536895174f,
+    -0.0055746495f, 0.0040607335f, 1.0103391003f);
+static const float3x3 XYZ_TO_AP1_MAT = float3x3(
+    1.6410233797f, -0.3248032942f, -0.2364246952f,
+    -0.6636628587f, 1.6153315917f, 0.0167563477f,
+    0.0117218943f, -0.0082844420f, 0.9883948585f);
+static const float3x3 D65_TO_D60_MAT = float3x3(
+    1.01303493f, 0.00610525766f, -0.0149709433f,
+    0.00769822997f, 0.998163342f, -0.00503203831f,
+    -0.00284131732f, 0.00468515651f, 0.924506127f);
+static const float3x3 D60_TO_D65_MAT = float3x3(
+    0.987223982f, -0.00611322838f, 0.0159532874f,
+    -0.00759837171f, 1.00186145f, 0.00533003592f,
+    0.00307257706f, -0.00509596150f, 1.08168065f);
 
 // CIE CAM16 spectrally sharpened cone matrix (M16, Li et al. 2017) and its inverse.
 static const float3x3 XYZ_TO_M16_MAT = float3x3(
@@ -64,19 +85,27 @@ static const float3x3 XYZ_TO_STOCKMAN_LMS_MAT = float3x3(
     0.026727793989083093f, -0.02729131667566509f, 0.5333267257603284f);
 static const float3 STOCKMAN_LMS_TO_YF = float3(0.68990272f, 0.34832189f, 0.f);
 
+static const float3 D65_XYZ = mul(BT709_TO_XYZ_MAT, 1.f.xxx);
 static const float3x3 BT709_TO_M16 = mul(XYZ_TO_M16_MAT, BT709_TO_XYZ_MAT);
 static const float3 WHITE_M16 = mul(BT709_TO_M16, 1.f.xxx);
-static const float3x3 BT709_TO_M16_D65 = float3x3(
-    BT709_TO_M16[0] / WHITE_M16.x,
-    BT709_TO_M16[1] / WHITE_M16.y,
-    BT709_TO_M16[2] / WHITE_M16.z);
+static const float3x3 XYZ_TO_M16_D65 = float3x3(
+    XYZ_TO_M16_MAT[0] / WHITE_M16.x,
+    XYZ_TO_M16_MAT[1] / WHITE_M16.y,
+    XYZ_TO_M16_MAT[2] / WHITE_M16.z);
+static const float3x3 M16_D65_TO_XYZ = float3x3(
+    M16_TO_XYZ_MAT[0] * WHITE_M16,
+    M16_TO_XYZ_MAT[1] * WHITE_M16,
+    M16_TO_XYZ_MAT[2] * WHITE_M16);
+static const float3x3 BT709_TO_M16_D65 = mul(XYZ_TO_M16_D65, BT709_TO_XYZ_MAT);
+static const float3x3 BT2020_TO_M16_D65 = mul(XYZ_TO_M16_D65, BT2020_TO_XYZ_MAT);
+static const float3x3 AP1_TO_M16_D65 = mul(XYZ_TO_M16_D65, mul(D60_TO_D65_MAT, AP1_TO_XYZ_MAT));
 static const float3x3 M16_TO_BT709 = mul(XYZ_TO_BT709_MAT, M16_TO_XYZ_MAT);
-static const float3x3 M16_TO_BT2020 = mul(XYZ_TO_BT2020_MAT, M16_TO_XYZ_MAT);
-static const float3x3 M16_D65_TO_BT2020 = float3x3(
-    M16_TO_BT2020[0] * WHITE_M16,
-    M16_TO_BT2020[1] * WHITE_M16,
-    M16_TO_BT2020[2] * WHITE_M16);
-static const float3x3 BT2020_TO_BT709_MAT = mul(XYZ_TO_BT709_MAT, BT2020_TO_XYZ_MAT);
+static const float3x3 XYZ_D65_TO_AP1_MAT = mul(XYZ_TO_AP1_MAT, D65_TO_D60_MAT);
+
+// Built-in D65 target gamut matrices (target RGB -> CIE XYZ).
+static const float3x3 GAMUT_BT709 = BT709_TO_XYZ_MAT;
+static const float3x3 GAMUT_DCI_P3 = DISPLAYP3_TO_XYZ_MAT;
+static const float3x3 GAMUT_BT2020 = BT2020_TO_XYZ_MAT;
 // Stockman-CVRL 2-deg photopic luminance Yf expressed in D65-normalized M16 cones.
 static const float3 RAW_YF_WEIGHTS = mul(mul(STOCKMAN_LMS_TO_YF, XYZ_TO_STOCKMAN_LMS_MAT), M16_TO_XYZ_MAT) * WHITE_M16;
 static const float3 YF_AXIS_WEIGHTS = RAW_YF_WEIGHTS / (RAW_YF_WEIGHTS.x + RAW_YF_WEIGHTS.y + RAW_YF_WEIGHTS.z);
@@ -100,6 +129,45 @@ float3 Select3(bool3 condition, float3 true_value, float3 false_value) {
 #else
   return condition ? true_value : false_value;
 #endif
+}
+
+float3x3 Invert3x3(float3x3 m) {
+  float a = m[0][0], b = m[0][1], c = m[0][2];
+  float d = m[1][0], e = m[1][1], f = m[1][2];
+  float g = m[2][0], h = m[2][1], i = m[2][2];
+
+  float A = e * i - f * h;
+  float B = -(d * i - f * g);
+  float C = d * h - e * g;
+  float D = -(b * i - c * h);
+  float E = a * i - c * g;
+  float F = -(a * h - b * g);
+  float G = b * f - c * e;
+  float H = -(a * f - c * d);
+  float I = a * e - b * d;
+
+  float det = a * A + b * B + c * C;
+  float inv_det = (det != 0.f) ? rcp(det) : 0.f;
+  return float3x3(
+             A, D, G,
+             B, E, H,
+             C, F, I)
+         * inv_det;
+}
+
+// Builds a D65-balanced target-RGB-to-XYZ matrix from CIE 1931 xy primaries.
+float3x3 CreateGamutFromPrimaries(float2 red_xy, float2 green_xy, float2 blue_xy) {
+  float3x3 primaries = float3x3(
+      red_xy.x / red_xy.y, green_xy.x / green_xy.y, blue_xy.x / blue_xy.y,
+      1.f, 1.f, 1.f,
+      (1.f - red_xy.x - red_xy.y) / red_xy.y,
+      (1.f - green_xy.x - green_xy.y) / green_xy.y,
+      (1.f - blue_xy.x - blue_xy.y) / blue_xy.y);
+  float3 scale = mul(Invert3x3(primaries), D65_XYZ);
+  return float3x3(
+      primaries[0] * scale,
+      primaries[1] * scale,
+      primaries[2] * scale);
 }
 
 float3 CInfinityTransition(float3 position) {
@@ -141,6 +209,7 @@ struct Config {
   float blowout;
   float shoulder_strength;
   float white_clip;
+  float3x3 gamut_to_xyz;  // D65 target RGB -> CIE XYZ (use GAMUT_* or CreateGamutFromPrimaries)
 };
 
 Config CreateConfig(float peak = 1000.f / 203.f) {
@@ -159,6 +228,7 @@ Config CreateConfig(float peak = 1000.f / 203.f) {
   config.blowout = 0.f;
   config.shoulder_strength = 1.5f;
   config.white_clip = 100.f;
+  config.gamut_to_xyz = GAMUT_BT2020;
   return config;
 }
 
@@ -251,9 +321,9 @@ float ComputeHKLuminanceRatio(float3 d, float final_s) {
   return l_ratio * l_ratio * l_ratio;
 }
 
-float3 ApplyToneMap(float3 bt709, Config config) {
+// Core transform operating on non-negative D65-normalized M16 cones; returns D65 CIE XYZ.
+float3 ApplyCore(float3 m16_in, Config config) {
   // 1. Per-cone CAM16 M16 tonal grading and C-infinity shoulder (emergent Bezold-Brucke).
-  float3 m16_in = max(mul(BT709_TO_M16_D65, bt709 * config.exposure), 0.f) / config.anchor_in;
   if (all(m16_in == 0.f)) return 0.f;
 
   float3 m16_graded = ApplyAnchoredTonalGrading(
@@ -268,7 +338,7 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   float yf_out = dot(YF_AXIS_WEIGHTS, m16_out);
   if (yf_out <= 0.f) return 0.f;
   float axis = yf_out / config.peak;
-  if (axis >= 1.f) return config.peak.xxx;
+  if (axis >= 1.f) return config.peak * D65_XYZ;
 
   float3 m16_chroma = m16_out;
   float yf_chroma = yf_out;
@@ -286,14 +356,16 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   float3 cbrt_m16 = Select3(m16_chroma > 0.f, pow(max(m16_chroma * inv_yf_chroma, 0.f), 1.f / 3.f), 0.f.xxx);
   float3 d = max(config.saturation, 0.f) * (cbrt_m16 - 1.f);
   if (Max3(abs(d)) <= 1e-7f) {
-    return (axis * config.peak).xxx;
+    return (axis * config.peak) * D65_XYZ;
   }
 
-  // 2. Unified 6-face Yf-preserving cube-root gamut compression into BT.2020 [0, peak]^3.
+  // 2. Unified 6-face Yf-preserving cube-root gamut compression into target gamut [0, peak]^3.
   // Precomputes cubic coefficients of M * (1 + s * d)^3 - dot(W, (1 + s * d)^3) once so
-  // Newton runs without matrix multiplies, decoupling the q = 16 corner-smoothed hull from
-  // the asymmetric p = 8 in-gamut / p = 4 out-of-gamut thresholdless roll-off.
-  float3 bt2020 = 0.f;
+  // Newton runs without matrix multiplies, decoupling the q = 32 corner-smoothed hull from
+  // the asymmetric p = 16 in-gamut / p = 8 out-of-gamut thresholdless roll-off.
+  float3x3 m16_d65_to_target = mul(Invert3x3(config.gamut_to_xyz), M16_D65_TO_XYZ);
+
+  float3 target_rgb = 0.f;
   float final_s = 1.f;
   bool reconstructed = false;
   if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH > 0.f) {
@@ -307,9 +379,9 @@ float3 ApplyToneMap(float3 bt709, Config config) {
     float w1 = 3.f * dot(YF_AXIS_WEIGHTS, d);
     float w2 = 3.f * dot(YF_AXIS_WEIGHTS, d2);
     float w3 = dot(YF_AXIS_WEIGHTS, d3);
-    float3 a1 = 3.f * mul(M16_D65_TO_BT2020, d) - w1;
-    float3 a2 = 3.f * mul(M16_D65_TO_BT2020, d2) - w2;
-    float3 a3 = mul(M16_D65_TO_BT2020, d3) - w3;
+    float3 a1 = 3.f * mul(m16_d65_to_target, d) - w1;
+    float3 a2 = 3.f * mul(m16_d65_to_target, d2) - w2;
+    float3 a3 = mul(m16_d65_to_target, d3) - w3;
 
     // 2nd-order face-intersection seed along the cube-root opponent ray.
     float3 sc0 = Select3(a1 >= 0.f, hi_weight.xxx, (-1.f).xxx);
@@ -319,7 +391,7 @@ float3 ApplyToneMap(float3 bt709, Config config) {
     float3 s_face = Select3(denom_q > 1e-12f, 2.f * rcp(denom_q), s_cap.xxx);
     float s = clamp(Min3(s_face), 1e-6f, s_cap);
 
-    // Safeguarded Newton on sqrt(||face_distance||_16) == 1 (skipped far inside gamut).
+    // Safeguarded Newton on sqrt(||face_distance||_32) == 1 (skipped far inside gamut).
     if (s < 5.f) {
       float lo = 0.f;
       float hi = s_cap;
@@ -339,11 +411,12 @@ float3 ApplyToneMap(float3 bt709, Config config) {
         float3 u2 = u * u;
         float3 u4 = u2 * u2;
         float3 u8 = u4 * u4;
-        float sum_p16 = dot(u8, u8);
-        float norm_p16 = exp2(0.0625f * log2(sum_p16));
-        float dist = (mx_raw * inv_den) * norm_p16;
+        float3 u16 = u8 * u8;
+        float sum_p32 = dot(u16, u16);
+        float norm_p32 = exp2(0.03125f * log2(sum_p32));
+        float dist = (mx_raw * inv_den) * norm_p32;
         float3 d_raw = (dq - (dden * inv_den) * q) * sc;
-        float ddist = dot((u8 * u4) * (u2 * u), d_raw) * (inv_den * norm_p16 * rcp(sum_p16));
+        float ddist = dot((u16 * u8) * (u4 * u2 * u), d_raw) * (inv_den * norm_p32 * rcp(sum_p32));
 
         if (abs(dist - 1.f) <= 1e-5f || (s >= s_cap && dist < 1.f)) break;
 
@@ -366,29 +439,33 @@ float3 ApplyToneMap(float3 bt709, Config config) {
       }
     }
 
-    // Thresholdless asymmetric roll-off: p = 8 in-gamut, p = 4 out-of-gamut
-    // (r / (1 + r^8 / (0.5 + r^4))^(1/4), overflow-safe in s = 1 / r).
-    float inv_m = rcp(max(s, 1.f));
-    float2 t2 = float2(inv_m, s * inv_m);
-    t2 *= t2;
-    float2 t4 = t2 * t2;
-    float roll_denom = mad(0.5f * t4.y, t4.y, t4.x * t4.y);
-    float compressed_s = sqrt(sqrt(roll_denom * rcp(mad(t4.x, t4.x, roll_denom))));
+    // Thresholdless asymmetric roll-off: p = 16 in-gamut, p = 8 out-of-gamut
+    // (r / (1 + r^16 / (0.5 + r^8))^(1/8), overflow- and underflow-safe in s = 1 / r).
+    float compressed_s = s;
+    if (s >= 0.02f) {
+      float inv_m = rcp(max(s, 1.f));
+      float2 t2 = float2(inv_m, s * inv_m);
+      t2 *= t2;
+      float2 t4 = t2 * t2;
+      float2 t8 = t4 * t4;
+      float roll_denom = mad(0.5f * t8.y, t8.y, t8.x * t8.y);
+      compressed_s = sqrt(sqrt(sqrt(roll_denom * rcp(mad(t8.x, t8.x, roll_denom)))));
+    }
     final_s = lerp(1.f, compressed_s, (float)(PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH));
 
-    // Reconstruct BT.2020 from the precomputed cubic: M * ps / D = 1 + Q / D.
+    // Reconstruct target RGB from the precomputed cubic: M * ps / D = 1 + Q / D.
     if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
       float inv_denom_final = rcp(mad(final_s, mad(final_s, mad(final_s, w3, w2), w1), 1.f));
       float3 q_final = final_s * mad(final_s, mad(final_s, a3, a2), a1);
-      bt2020 = (axis * config.peak) * mad(q_final, inv_denom_final, 1.f);
+      target_rgb = (axis * config.peak) * mad(q_final, inv_denom_final, 1.f);
       reconstructed = true;
     }
   }
   if (!reconstructed) {
     float3 v_final = max(1.f + final_s * d, 0.f);
     float3 ps_final = v_final * v_final * v_final;
-    bt2020 = (axis * config.peak * rcp(dot(YF_AXIS_WEIGHTS, ps_final)))
-             * mul(M16_D65_TO_BT2020, ps_final);
+    target_rgb = (axis * config.peak * rcp(dot(YF_AXIS_WEIGHTS, ps_final)))
+                 * mul(m16_d65_to_target, ps_final);
   }
 
   // 3. 3-pathway cortical H-K luminance compensation (headroom-capped to peak).
@@ -396,12 +473,27 @@ float3 ApplyToneMap(float3 bt709, Config config) {
     float hk_ratio = ComputeHKLuminanceRatio(d, final_s);
     float desired_boost = max(hk_ratio - 1.f, 0.f)
                           * (float)(PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH);
-    float headroom = max(config.peak / max(Max3(bt2020), 1e-12f) - 1.f, 0.f);
+    float headroom = max(config.peak / max(Max3(target_rgb), 1e-12f) - 1.f, 0.f);
     if (desired_boost > 0.f && headroom > 0.f) {
-      bt2020 *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
+      target_rgb *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
     }
   }
-  return mul(BT2020_TO_BT709_MAT, clamp(bt2020, 0.f, config.peak));
+  return mul(config.gamut_to_xyz, clamp(target_rgb, 0.f, config.peak));
+}
+
+float3 ApplyBT709(float3 bt709, Config config) {
+  float3 m16_in = max(mul(BT709_TO_M16_D65, bt709 * config.exposure), 0.f) / config.anchor_in;
+  return mul(XYZ_TO_BT709_MAT, ApplyCore(m16_in, config));
+}
+
+float3 ApplyBT2020(float3 bt2020, Config config) {
+  float3 m16_in = max(mul(BT2020_TO_M16_D65, bt2020 * config.exposure), 0.f) / config.anchor_in;
+  return mul(XYZ_TO_BT2020_MAT, ApplyCore(m16_in, config));
+}
+
+float3 ApplyAP1(float3 ap1, Config config) {
+  float3 m16_in = max(mul(AP1_TO_M16_D65, ap1 * config.exposure), 0.f) / config.anchor_in;
+  return mul(XYZ_D65_TO_AP1_MAT, ApplyCore(m16_in, config));
 }
 
 }  // namespace photocurrent_drt

@@ -30,8 +30,18 @@ struct ShaderInjectData {
 
   float local_exposure_highlight_contrast;
   float local_exposure_detail_contrast;
+  float tone_map_gamut_target;
   float padding_0;
+
+  float display_red_x;
+  float display_red_y;
+  float display_green_x;
+  float display_green_y;
+
+  float display_blue_x;
+  float display_blue_y;
   float padding_1;
+  float padding_2;
 };
 
 #ifndef __cplusplus
@@ -62,6 +72,10 @@ cbuffer shader_injection : register(b0, space50) {
 #define RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST    shader_injection.local_exposure_shadow_contrast
 #define RENODX_LOCAL_EXPOSURE_HIGHLIGHT_CONTRAST shader_injection.local_exposure_highlight_contrast
 #define RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST    shader_injection.local_exposure_detail_contrast
+#define RENODX_TONE_MAP_GAMUT_TARGET             shader_injection.tone_map_gamut_target
+#define RENODX_DISPLAY_RED_PRIMARY               float2(shader_injection.display_red_x, shader_injection.display_red_y)
+#define RENODX_DISPLAY_GREEN_PRIMARY             float2(shader_injection.display_green_x, shader_injection.display_green_y)
+#define RENODX_DISPLAY_BLUE_PRIMARY              float2(shader_injection.display_blue_x, shader_injection.display_blue_y)
 
 // The UI blit undoes the output pass's brightness mapping so the UI lands at
 // UI brightness; 0 draws it onto the tone-mapped frame as is.
@@ -78,5 +92,9 @@ cbuffer shader_injection : register(b0, space50) {
 #define TONE_MAP_TYPE_PHOTOCURRENT_DRT 2
 #define TONE_MAP_TYPE_PSYCHOV          3
 #define TONE_MAP_TYPE_SDR              4
+
+#define TONE_MAP_GAMUT_TARGET_AUTO   0
+#define TONE_MAP_GAMUT_TARGET_DCI_P3 1
+#define TONE_MAP_GAMUT_TARGET_BT2020 2
 
 #endif  // SRC_GAMES_GTA6_SHARED_H_

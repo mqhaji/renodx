@@ -8,6 +8,10 @@
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
 #include <embed/shaders.h>
 
 #include "../../mods/shader.hpp"
@@ -21,9 +25,13 @@ namespace {
 ShaderInjectData shader_injection;
 
 constexpr float FALLBACK_PEAK_NITS = 1000.f;
+constexpr float FALLBACK_RED_PRIMARY[2] = {0.708f, 0.292f};
+constexpr float FALLBACK_GREEN_PRIMARY[2] = {0.170f, 0.797f};
+constexpr float FALLBACK_BLUE_PRIMARY[2] = {0.131f, 0.046f};
 float peak_nits_default = FALLBACK_PEAK_NITS;
 bool is_peak_nits_default_initialized = false;
 renodx::utils::settings::Setting* tone_map_peak_nits_setting = nullptr;
+renodx::utils::settings::Setting* tone_map_gamut_target_setting = nullptr;
 
 // The shader files are named after the game's shaders; the PC build's hashes
 // pick them here.
@@ -138,6 +146,17 @@ renodx::utils::settings::Settings settings = {
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type.\nSDR matches the game's SDR output on a gamma 2.4 display, with white at Game Brightness.",
         .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (PhotocurrentDRT)", "RenoDX (PsychoV)", "SDR"},
+    },
+    tone_map_gamut_target_setting = new renodx::utils::settings::Setting{
+        .key = "ToneMapGamutTarget",
+        .binding = &shader_injection.tone_map_gamut_target,
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = TONE_MAP_GAMUT_TARGET_AUTO,
+        .label = "Gamut Target",
+        .section = "Tone Mapping",
+        .tooltip = "Sets the gamut compression target for PhotocurrentDRT.\nAuto (EDID) uses the display primaries reported by Windows (BT.2020 fallback).",
+        .labels = {"Auto (EDID)", "DCI-P3", "BT.2020"},
+        .is_enabled = []() { return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeExposure",
@@ -400,14 +419,69 @@ renodx::utils::settings::Settings settings = {
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
   if (is_peak_nits_default_initialized) return;
   is_peak_nits_default_initialized = true;
-  const auto detected_peak_nits = renodx::utils::swapchain::GetPeakNits(swapchain);
-  tone_map_peak_nits_setting->can_reset = detected_peak_nits.has_value() && *detected_peak_nits > 0.f;
-  peak_nits_default = (tone_map_peak_nits_setting->can_reset ? *detected_peak_nits : FALLBACK_PEAK_NITS);
+  const auto output_desc = (renodx::utils::swapchain::IsDXGI(swapchain)
+                                ? renodx::utils::swapchain::GetDirectXOutputDesc1(swapchain)
+                                : std::nullopt);
+  const bool is_hdr_display = output_desc.has_value()
+                              && (output_desc->ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+                                  || output_desc->ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+  tone_map_peak_nits_setting->can_reset = is_hdr_display && output_desc->MaxLuminance > 0.f;
+  peak_nits_default = (tone_map_peak_nits_setting->can_reset ? output_desc->MaxLuminance : FALLBACK_PEAK_NITS);
 
   const bool was_using_default = tone_map_peak_nits_setting->GetValue() == tone_map_peak_nits_setting->default_value;
   tone_map_peak_nits_setting->default_value = peak_nits_default;
   if (was_using_default) {
     tone_map_peak_nits_setting->Set(peak_nits_default)->Write();
+  }
+
+  bool primaries_valid = false;
+  if (is_hdr_display) {
+    const auto& r = output_desc->RedPrimary;
+    const auto& g = output_desc->GreenPrimary;
+    const auto& b = output_desc->BluePrimary;
+    const auto is_valid_xy = [](const float (&xy)[2]) {
+      return std::isfinite(xy[0]) && std::isfinite(xy[1])
+             && xy[0] > 0.f && xy[0] < 1.f
+             && xy[1] > 0.f && xy[1] < 1.f
+             && (xy[0] + xy[1]) < 1.f;
+    };
+    if (is_valid_xy(r) && is_valid_xy(g) && is_valid_xy(b)
+        && r[0] > 0.5f && r[1] > 0.2f
+        && g[1] > 0.5f
+        && b[0] < 0.25f && b[1] > 0.01f && b[1] < 0.2f) {
+      const float area = 0.5f * std::fabs((g[0] - r[0]) * (b[1] - r[1]) - (b[0] - r[0]) * (g[1] - r[1]));
+      primaries_valid = area > 0.05f;
+    }
+  }
+  if (primaries_valid) {
+    // Clamp to the BT.2020 triangle so Auto (EDID) never produces out-of-gamut output values.
+    const auto clamp_xy_to_bt2020 = [](const float (&xy)[2], float* out_x, float* out_y) {
+      const float x = xy[0] / xy[1];
+      const float y = 1.f;
+      const float z = (1.f - xy[0] - xy[1]) / xy[1];
+      const float r = std::max(1.7166511880f * x - 0.3556707838f * y - 0.2533662814f * z, 0.f);
+      const float g = std::max(-0.6666843518f * x + 1.6164812366f * y + 0.0157685458f * z, 0.f);
+      const float b = std::max(0.0176398574f * x - 0.0427706133f * y + 0.9421031212f * z, 0.f);
+      const float cx = 0.6369580483f * r + 0.1446169036f * g + 0.1688809752f * b;
+      const float cy = 0.2627002120f * r + 0.6779980715f * g + 0.0593017165f * b;
+      const float cz = 0.0280726930f * g + 1.0609850577f * b;
+      const float sum = cx + cy + cz;
+      *out_x = cx / sum;
+      *out_y = cy / sum;
+    };
+    clamp_xy_to_bt2020(output_desc->RedPrimary, &shader_injection.display_red_x, &shader_injection.display_red_y);
+    clamp_xy_to_bt2020(output_desc->GreenPrimary, &shader_injection.display_green_x, &shader_injection.display_green_y);
+    clamp_xy_to_bt2020(output_desc->BluePrimary, &shader_injection.display_blue_x, &shader_injection.display_blue_y);
+    char buffer[160];
+    std::snprintf(buffer, sizeof(buffer),
+                  "\nDetected EDID: R(%.3f, %.3f) G(%.3f, %.3f) B(%.3f, %.3f)",
+                  shader_injection.display_red_x, shader_injection.display_red_y,
+                  shader_injection.display_green_x, shader_injection.display_green_y,
+                  shader_injection.display_blue_x, shader_injection.display_blue_y);
+    tone_map_gamut_target_setting->tooltip += buffer;
+    reshade::log::message(reshade::log::level::info, buffer + 1);
+  } else {
+    tone_map_gamut_target_setting->tooltip += "\nDetected EDID: none (using BT.2020 fallback)";
   }
 }
 
@@ -417,6 +491,7 @@ void OnPresetOff() {
       {"ToneMapGameNits", 203.f},
       {"ToneMapUINits", 203.f},
       {"ToneMapType", 0.f},
+      {"ToneMapGamutTarget", static_cast<float>(TONE_MAP_GAMUT_TARGET_AUTO)},
       {"ColorGradeExposure", 1.f},
       {"ColorGradeHighlightIntensity", 50.f},
       {"ColorGradeHighlightDefinition", 50.f},
@@ -457,6 +532,13 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
         renodx::mods::shader::allow_multiple_push_constants = true;
         renodx::mods::shader::expected_constant_buffer_space = 50;
         renodx::mods::shader::use_root_signature_cbv = true;
+
+        shader_injection.display_red_x = FALLBACK_RED_PRIMARY[0];
+        shader_injection.display_red_y = FALLBACK_RED_PRIMARY[1];
+        shader_injection.display_green_x = FALLBACK_GREEN_PRIMARY[0];
+        shader_injection.display_green_y = FALLBACK_GREEN_PRIMARY[1];
+        shader_injection.display_blue_x = FALLBACK_BLUE_PRIMARY[0];
+        shader_injection.display_blue_y = FALLBACK_BLUE_PRIMARY[1];
 
         is_initialized = true;
       }
