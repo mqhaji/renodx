@@ -92,7 +92,7 @@ float custom_psycho37_ApplyAnchoredTonalGrading(
   }
 
   [branch]
-  if (highlight_contrast != 1.f) {
+  if (highlight_contrast != 1.f && graded > 1.f) {
     const float distance = max(graded - 1.f, 0.f);
     const float squared = distance * distance;
     const float weight = select(squared > 0.f, exp2(-rcp(squared)), 0.f);
@@ -109,7 +109,7 @@ float custom_psycho37_ApplyAnchoredTonalGrading(
   }
 
   [branch]
-  if (shadow_contrast != 1.f) {
+  if (shadow_contrast != 1.f && graded < 1.f) {
     const float distance = saturate(1.f - graded);
     const float squared = distance * distance;
     const float weight = select(squared > 0.f, exp2(1.f - rcp(squared)), 0.f);
@@ -126,7 +126,7 @@ float custom_psycho37_ApplyAnchoredTonalGrading(
     float displacement = 0.f;
     float slope = 1.f;
     [branch]
-    if (highlights != 1.f) {
+    if (highlights != 1.f && stops > 1.f) {
       const float adjustment = highlights - 1.f;
       const float amount = adjustment * mad(1.5f, abs(adjustment), 0.5f);
       float derivative;
@@ -134,7 +134,7 @@ float custom_psycho37_ApplyAnchoredTonalGrading(
       slope += amount * derivative * inverse_range;
     }
     [branch]
-    if (shadows != 1.f) {
+    if (shadows != 1.f && stops < -1.f) {
       const float adjustment = shadows - 1.f;
       const float amount = adjustment * mad(1.5f, abs(adjustment), 0.5f);
       float derivative;
@@ -157,28 +157,38 @@ float custom_psycho37_ScalarResponse(
   const float graded = custom_psycho37_ApplyAnchoredTonalGrading(
                            source_axis, contrast, flare, highlight_contrast, shadow_contrast, highlights, shadows, grade_slope)
                        * anchor_out;
-  const float response = renodx::tonemap::CInfinityRollOff(graded, peak, anchor_out, compression, clip_point);
-
+  float response;
   float response_slope;
   if (graded <= anchor_out || abs(clip_point - peak) <= 1e-12f) {
+    response = min(graded, clip_point);
     response_slope = 1.f;
   } else if (graded >= clip_point) {
+    response = peak;
     response_slope = 0.f;
   } else {
     const float range = clip_point - anchor_out;
     const float distance = graded - anchor_out;
-    const float inverse = (peak - anchor_out) * (range - distance) / (abs(clip_point - peak) * distance);
+    const float shoulder_range = peak - anchor_out;
+    const float inv_clip_gap = rcp(abs(clip_point - peak));
+    const float inv_distance = rcp(distance);
+    const float inverse = shoulder_range * (range - distance) * inv_clip_gap * inv_distance;
     // Avoid weight * inverse_derivative = 0 * inf = NaN when distance is tiny.
     if (inverse > 120.f * compression) {
+      response = graded;
       response_slope = 1.f;
     } else {
-      const float weight = exp2(-inverse / compression);
-      const float denominator = weight + inverse;
-      const float inverse_derivative = (peak - anchor_out) * range / (abs(clip_point - peak) * distance * distance);
-      const float transition_derivative = (weight / denominator
-                                           + distance * weight * inverse_derivative * (1.f + log(2.f) * inverse / compression)
-                                                 / (denominator * denominator))
-                                          / range;
+      const float inv_compression = rcp(compression);
+      const float weight = exp2(-inverse * inv_compression);
+      const float inv_denominator = rcp(weight + inverse);
+      const float inv_range = rcp(range);
+      const float transition = distance * weight * inv_range * inv_denominator;
+      response = mad(peak - clip_point, transition, graded);
+      const float inverse_derivative = shoulder_range * range * inv_clip_gap * (inv_distance * inv_distance);
+      const float transition_derivative = (weight * inv_denominator
+                                           + distance * weight * inverse_derivative
+                                                 * mad(log(2.f) * inv_compression, inverse, 1.f)
+                                                 * (inv_denominator * inv_denominator))
+                                          * inv_range;
       response_slope = mad(peak - clip_point, transition_derivative, 1.f);
     }
   }

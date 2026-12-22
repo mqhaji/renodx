@@ -8,6 +8,12 @@
 #define CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH 1.f
 #endif
 
+// Helmholtz-Kohlrausch luminance compensation when Stage 2 compresses OOG
+// saturation (0 = constant Yf, 1 = full H-K).
+#ifndef CUSTOMIZED_HK_COMPENSATION_STRENGTH
+#define CUSTOMIZED_HK_COMPENSATION_STRENGTH 1.f
+#endif
+
 // Highlight-only warm red -> yellow shift in Stockman LMS^(1/3) (0 = disabled).
 // Scales L - M shoulder desaturation as log_shoulder_factor^(1 + strength * warm_weight).
 #ifndef CUSTOMIZED_RED_HIGHLIGHT_SHIFT
@@ -49,6 +55,33 @@ struct Config {
   float shoulder_strength;
   float white_clip;
 };
+
+// Helmholtz-Kohlrausch luminance ratio Y_HK,orig / Y_HK,final along the
+// Stockman LMS^(1/3) opponent ray d (nit-independent fit to Hellwig et al. 2022,
+// Chebyshev 2-harmonic f(h) with no trig).
+float ComputeHKLuminanceRatio(float3 d, float final_s, float inv_denom_final) {
+  float a = d.x - (12.f / 11.f) * d.y + (1.f / 11.f) * d.z;
+  float b = (d.x + d.y - 2.f * d.z) * (1.f / 9.f);
+  float r2 = mad(a, a, b * b);
+  if (r2 <= 1e-16f) return 1.f;
+  float inv_r = rsqrt(r2);
+  float c1 = a * inv_r;
+  float s1 = b * inv_r;
+  float c2 = c1 * c1 - s1 * s1;
+  float s2 = 2.f * s1 * c1;
+  float fh = -0.160f * c1 + 0.132f * c2 - 0.405f * s1 + 0.080f * s2 + 0.792f;
+  float et = 0.25f * (-0.41614684f * c1 - 0.90929743f * s1 + 3.8f);
+  float ur = et * (r2 * inv_r);
+  float ur3 = ur * ur * ur;
+  float ur_final = ur * final_s;
+  float3 v_orig = max(1.f + d, 0.f);
+  float denom_orig = max(dot(YF_AXIS_WEIGHTS, v_orig * v_orig * v_orig), 1e-12f);
+  float k = 0.45058f * fh;
+  float l_orig = mad(k, pow(max(ur3 / denom_orig, 1e-30f), 0.587f / 3.f), 1.f);
+  float l_final = mad(k, pow(max(ur_final * ur_final * ur_final * inv_denom_final, 1e-30f), 0.587f / 3.f), 1.f);
+  float l_ratio = l_orig / max(l_final, 1e-6f);
+  return l_ratio * l_ratio * l_ratio;
+}
 
 // Scalar saturation multiplier driven by ungraded source_relative_yf.
 float ComputeAnchoredSaturation(
@@ -134,9 +167,8 @@ float3 ApplyToneMap(float3 bt709, Config config) {
       source_relative_yf, config.saturation, config.highlight_saturation, config.dechroma);
 
   // Cube-root opponent offset around Yf: d = k * ((LMS / Yf)^(1/3) - 1).
-  float3 cbrt_lms = select(source_ratio > 0.f, pow(source_ratio, 1.f / 3.f), 0.f)
-                    * rcp(pow(max(source_relative_yf, renodx::tonemap::psychov::CUSTOM_PSYCHO37_FLOAT_MIN_NORMAL),
-                              1.f / 3.f));
+  float inv_source_yf = rcp(max(source_relative_yf, renodx::tonemap::psychov::CUSTOM_PSYCHO37_FLOAT_MIN_NORMAL));
+  float3 cbrt_lms = select(source_ratio > 0.f, pow(source_ratio * inv_source_yf, 1.f / 3.f), 0.f);
   float3 d = (effective_saturation * gain) * (cbrt_lms - 1.f);
   if (CUSTOMIZED_RED_HIGHLIGHT_SHIFT > 0.f && log_shoulder_factor < 1.f) {
     float red_gap = max(d.x - d.y, 0.f);
@@ -152,95 +184,119 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   }
 
   // 2. Unified 6-face Yf-preserving cube-root gamut compression into BT.2020 [0, peak]^3.
+  // Precomputes cubic coefficients of M * (1 + s * d)^3 - dot(W, (1 + s * d)^3) once so
+  // Newton runs without matrix multiplies, decoupling the q = 16 corner-smoothed hull from
+  // the p = 4 thresholdless radial roll-off.
+  float3 bt2020;
   float final_s = 1.f;
+  float inv_denom_final;
   if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH > 0.f) {
     float yf = axis;
-    float inv_hi = rcp(1.f - yf);
-    float inv_lo = -rcp(yf);
+    float hi_weight = yf * rcp(1.f - yf);
     // Keep all cones non-negative: 1 + s * d >= 0.
     float min_d = renodx::math::Min(d);
     float s_cap = (min_d < -1e-6f) ? min(16.f, -rcp(min_d)) : 16.f;
 
-    // Linearized seed at s = 0 along the cube-root opponent ray.
-    float3 dc0 = (3.f * yf) * (mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d)
-                               - dot(YF_AXIS_WEIGHTS, d));
-    float3 sc0 = select(dc0 >= 0.f, inv_hi, inv_lo);
-    float3 fd0 = max(dc0 * sc0, 0.f);
-    float mx0 = max(renodx::math::Max(fd0), 1e-12f);
-    float3 u0 = fd0 / mx0;
-    float3 u0_2 = u0 * u0;
-    float3 u0_4 = u0_2 * u0_2;
-    float slope0 = mx0 * sqrt(sqrt(sqrt(dot(u0_4, u0_4))));
-    float s = clamp(rcp(max(slope0, 1e-12f)), 1e-6f, s_cap);
+    float3 d2 = d * d;
+    float3 d3 = d2 * d;
+    float w1 = 3.f * dot(YF_AXIS_WEIGHTS, d);
+    float w2 = 3.f * dot(YF_AXIS_WEIGHTS, d2);
+    float w3 = dot(YF_AXIS_WEIGHTS, d3);
+    float3 a1 = 3.f * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d) - w1;
+    float3 a2 = 3.f * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d2) - w2;
+    float3 a3 = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d3) - w3;
 
-    // Safeguarded Newton on H(s) = log(0.5 * (1 + ||face_distance||_8)) == 0.
-    float lo = 0.f;
-    float hi = s_cap;
-    bool has_hi = false;
-    [loop]
-    for (int i = 0; i < 6; ++i) {
-      float3 v = max(1.f + s * d, 0.f);
-      float3 v2 = v * v;
-      float3 ps = v2 * v;
-      float denom = dot(YF_AXIS_WEIGHTS, ps);
-      float3 c = (yf / denom) * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps);
-      float3 dps = (3.f * v2) * d;
-      float d_denom = dot(YF_AXIS_WEIGHTS, dps);
-      float3 dc = (yf / denom) * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, dps)
-                  - (d_denom / denom) * c;
+    // 2nd-order face-intersection seed along the cube-root opponent ray.
+    float3 sc0 = select(a1 >= 0.f, hi_weight, -1.f);
+    float3 qa = sc0 * a2 - w2;
+    float3 qb = sc0 * a1 - w1;
+    float3 denom_q = qb + sqrt(max(mad(qb, qb, 4.f * qa), 0.f));
+    float3 s_face = select(denom_q > 1e-12f, 2.f * rcp(denom_q), s_cap);
+    float s = clamp(renodx::math::Min(s_face), 1e-6f, s_cap);
 
-      float3 delta = c - yf;
-      float3 scale = select(delta >= 0.f, inv_hi, inv_lo);
-      float3 fd = max(delta * scale, 0.f);
-      float mx = max(renodx::math::Max(fd), 1e-12f);
-      float3 u = fd / mx;
-      float3 u2 = u * u;
-      float3 u4 = u2 * u2;
-      float sum_p8 = dot(u4, u4);
-      float norm_p8 = sqrt(sqrt(sqrt(sum_p8)));
-      float dist = mx * norm_p8;
-      float ddist = dot(u4 * u2 * u, dc * scale) / max(sum_p8 / norm_p8, 1e-12f);
+    // Safeguarded Newton on sqrt(||face_distance||_16) == 1 (skipped far inside gamut).
+    if (s < 8.f) {
+      float lo = 0.f;
+      float hi = s_cap;
+      bool has_hi = false;
+      [loop]
+      for (int i = 0; i < 4; ++i) {
+        float3 q = s * mad(s, mad(s, a3, a2), a1);
+        float3 dq = mad(s, mad(s, 3.f * a3, 2.f * a2), a1);
+        float den = mad(s, mad(s, mad(s, w3, w2), w1), 1.f);
+        float dden = mad(s, mad(s, 3.f * w3, 2.f * w2), w1);
+        float inv_den = rcp(den);
 
-      if (abs(dist - 1.f) <= 1e-6f || (s >= s_cap && dist < 1.f)) break;
+        float3 sc = select(q >= 0.f, hi_weight, -1.f);
+        float3 fd_raw = max(q * sc, 0.f);
+        float mx_raw = max(renodx::math::Max(fd_raw), 1e-12f);
+        float3 u = fd_raw * rcp(mx_raw);
+        float3 u2 = u * u;
+        float3 u4 = u2 * u2;
+        float3 u8 = u4 * u4;
+        float sum_p16 = dot(u8, u8);
+        float norm_p16 = exp2(0.0625f * log2(sum_p16));
+        float dist = (mx_raw * inv_den) * norm_p16;
+        float3 d_raw = (dq - (dden * inv_den) * q) * sc;
+        float ddist = dot((u8 * u4) * (u2 * u), d_raw) * (inv_den * norm_p16 * rcp(sum_p16));
 
-      if (dist < 1.f) {
-        lo = max(lo, s);
-        if (ddist > 1e-6f) {
-          float s_cand = s - (1.f + dist) * log(0.5f * (1.f + dist)) / ddist;
-          s = has_hi
-                  ? ((s_cand >= lo && s_cand <= hi) ? s_cand : 0.5f * (lo + hi))
-                  : min(s_cand, min(s * 2.f, s_cap));
+        if (abs(dist - 1.f) <= 1e-5f || (s >= s_cap && dist < 1.f)) break;
+
+        float s_cand = s - 2.f * (dist - sqrt(max(dist, 0.f))) / max(ddist, 1e-12f);
+        if (dist < 1.f) {
+          lo = max(lo, s);
+          if (ddist > 1e-6f) {
+            s = has_hi
+                    ? ((s_cand >= lo && s_cand <= hi) ? s_cand : 0.5f * (lo + hi))
+                    : min(s_cand, min(s * 2.f, s_cap));
+          } else {
+            s = has_hi ? 0.5f * (lo + hi) : min(s * 1.5f, s_cap);
+          }
         } else {
-          s = has_hi ? 0.5f * (lo + hi) : min(s * 1.5f, s_cap);
+          hi = min(hi, s);
+          has_hi = true;
+          s = (ddist > 1e-6f && s_cand >= lo && s_cand <= hi) ? s_cand : 0.5f * (lo + hi);
         }
-      } else {
-        hi = min(hi, s);
-        has_hi = true;
-        if (ddist > 1e-6f) {
-          float s_cand = s - (1.f + dist) * log(0.5f * (1.f + dist)) / ddist;
-          s = (s_cand >= lo && s_cand <= hi) ? s_cand : 0.5f * (lo + hi);
-        } else {
-          s = 0.5f * (lo + hi);
-        }
+        s = clamp(s, 1e-6f, s_cap);
       }
-      s = clamp(s, 1e-6f, s_cap);
     }
 
-    // Thresholdless p = 8 roll-off along the cube-root opponent ray: s / (s^8 + 1)^(1/8).
+    // Thresholdless p = 4 roll-off along the cube-root opponent ray: s / (s^4 + 1)^(1/4).
     float inv_m = rcp(max(s, 1.f));
     float2 terms = float2(inv_m, s * inv_m);
     float2 terms2 = terms * terms;
-    float2 terms4 = terms2 * terms2;
-    float compressed_s = terms.y * rsqrt(sqrt(sqrt(dot(terms4, terms4))));
+    float compressed_s = terms.y * rsqrt(sqrt(dot(terms2, terms2)));
     final_s = lerp(1.f, compressed_s, (float)(CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH));
+
+    // 3. Reconstruct BT.2020 from the precomputed cubic: M * ps / D = 1 + Q / D.
+    if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
+      inv_denom_final = rcp(mad(final_s, mad(final_s, mad(final_s, w3, w2), w1), 1.f));
+      float3 q_final = final_s * mad(final_s, mad(final_s, a3, a2), a1);
+      bt2020 = (axis * config.peak) * mad(q_final, inv_denom_final, 1.f);
+    } else {
+      float3 v_final = max(1.f + final_s * d, 0.f);
+      float3 ps_final = v_final * v_final * v_final;
+      inv_denom_final = rcp(dot(YF_AXIS_WEIGHTS, ps_final));
+      bt2020 = (axis * config.peak * inv_denom_final)
+               * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
+    }
+  } else {
+    float3 v_final = max(1.f + d, 0.f);
+    float3 ps_final = v_final * v_final * v_final;
+    inv_denom_final = rcp(dot(YF_AXIS_WEIGHTS, ps_final));
+    bt2020 = (axis * config.peak * inv_denom_final)
+             * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
   }
 
-  // 3. Reconstruct BT.2020 once from the final cube-root opponent point.
-  // Because dot(YF_AXIS_WEIGHTS, LMS / Yf) == 1, max(d.x, d.y) >= 0 so denom_final >= 0.3017.
-  float3 v_final = max(1.f + final_s * d, 0.f);
-  float3 ps_final = v_final * v_final * v_final;
-  float3 bt2020 = (axis * config.peak / dot(YF_AXIS_WEIGHTS, ps_final))
-                  * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
+  if (CUSTOMIZED_HK_COMPENSATION_STRENGTH > 0.f && final_s < 1.f) {
+    float hk_ratio = ComputeHKLuminanceRatio(d, final_s, inv_denom_final);
+    float desired_boost = max(hk_ratio - 1.f, 0.f)
+                          * (float)(CUSTOMIZED_HK_COMPENSATION_STRENGTH);
+    float headroom = max(config.peak / max(renodx::math::Max(bt2020), 1e-12f) - 1.f, 0.f);
+    if (desired_boost > 0.f && headroom > 0.f) {
+      bt2020 *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
+    }
+  }
   return clamp(bt2020, 0.f, config.peak);
 }
 }  // namespace customized

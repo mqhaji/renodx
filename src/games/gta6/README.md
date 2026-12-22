@@ -628,10 +628,14 @@ black crush and with its top at Peak Brightness:
   shift (`d.y = d.x - red_gap * log_shoulder^(strength * warm_weight)` via
   `CUSTOMIZED_RED_HIGHLIGHT_SHIFT`).
 - Unified 6-face `Yf`-preserving cube-root BT.2020 `[0, peak]` gamut
-  compression (`p = 8` thresholdless roll-off via safeguarded Newton on
-  `log(0.5 * (1 + ||face_distance||_8)) = 0` before the single final
-  BT.2020 reconstruction and `[0, peak]` clamp). Customized skips the
-  game's luminance-only mode.
+  compression decoupling the `q = 16` corner-smoothed hull from the `p = 4`
+  thresholdless radial roll-off (precomputed cubic polynomial, 2nd-order
+  face seed, and 4-iteration safeguarded Newton on
+  `sqrt(||face_distance||_16) = 1`), followed by Helmholtz–Kohlrausch
+  luminance compensation (`ComputeHKLuminanceRatio`, nit-independent
+  Stockman `LMS^(1/3)` fit to Hellwig et al. 2022, headroom-capped to
+  `peak`) and `[0, peak]` clamp. Customized skips the game's
+  luminance-only mode.
 
 Its defaults start from a fit to Vanilla+:
 
