@@ -171,24 +171,25 @@ float3x3 CreateGamutFromPrimaries(float2 red_xy, float2 green_xy, float2 blue_xy
       primaries[2] * scale);
 }
 
-// 5-coeff rational tanh fit for erf(u / sqrt(2)) (max error 1.44e-6); clamped
-// to [-5.5, 5.5] where erf is exact +/-1 in float32 to avoid tanh INF/INF NaN.
-float3 NormalCdf(float3 u) {
-  float3 x = clamp(u * 0.7071067812f, -5.5f, 5.5f);
+// 5-coeff rational logistic fit for Phi(sqrt(2) * x) (max error 1.44e-6);
+// uses 0.5 * tanh(a) + 0.5 = 1 / (1 + exp2(-2 * log2(e) * a)) with x clamped
+// to [-5.5, 5.5] where Phi is saturated in float32.
+float3 NormalCdfFromScaled(float3 x) {
+  x = clamp(x, -5.5f, 5.5f);
   float3 x2 = x * x;
-  float3 arg = x * mad(x2, mad(x2, 0.0365043f, 0.3982305f), 1.128388f)
-               * rcp(mad(x2, mad(x2, 0.0084701f, 0.261925f), 1.f));
-  return mad(0.5f, tanh(arg), 0.5f);
+  float3 neg_two_arg = x * mad(x2, mad(x2, -0.105329145f, -1.149050335f), -3.255839544f)
+                       * rcp(mad(x2, mad(x2, 0.0084701f, 0.261925f), 1.f));
+  return rcp(1.f + exp2(neg_two_arg));
 }
 
-// Integral of the log-normal CDF Phi(ln(t / pivot) / sigma); C-infinity flat
-// at t = 0 with slope 0 -> 1 (exact 0.5 at t = pivot).
-float3 LogNormalRamp(float3 t, float pivot, float sigma) {
+// Integral of the log-normal CDF parameterized by mean = pivot * exp(0.5 * sigma^2),
+// log2_scale = ln(2) / (sqrt(2) * sigma), and half_sigma = 0.5 * sigma / sqrt(2).
+float3 LogNormalRampFromMean(float3 t, float inv_mean, float mean, float log2_scale, float half_sigma) {
   const bool3 pos = t > 0.f;
   float3 safe_t = Select3(pos, t, 1.f.xxx);
-  float3 z = log(safe_t * rcp(pivot)) * rcp(sigma);
-  float3 value = safe_t * NormalCdf(z)
-                 - (pivot * exp(0.5f * sigma * sigma)) * NormalCdf(z - sigma);
+  float3 mid = log2(safe_t * inv_mean) * log2_scale;
+  float3 value = safe_t * NormalCdfFromScaled(mid + half_sigma)
+                 - mean * NormalCdfFromScaled(mid - half_sigma);
   return Select3(pos, value, 0.f.xxx);
 }
 
@@ -239,18 +240,33 @@ Config CreateConfig(float peak = 1000.f / 203.f) {
 // 4. Tone-mapping stages
 // ---------------------------------------------------------------------------
 
+static const float LN2_INV_SQRT2 = 0.4901290717f;   // ln(2) / sqrt(2)
+static const float HALF_INV_SQRT2 = 0.3535533906f;  // 0.5 / sqrt(2)
 static const float GRADE_PIVOT_STOPS = 2.5f;
 static const float GRADE_SIGMA = 0.65f;
+static const float GRADE_MEAN_SCALE = 1.2352215661f;  // exp(0.5 * GRADE_SIGMA^2)
+static const float GRADE_MEAN_STOPS = GRADE_PIVOT_STOPS * GRADE_MEAN_SCALE;
+static const float GRADE_LOG2_SCALE = LN2_INV_SQRT2 / GRADE_SIGMA;
+static const float GRADE_HALF_SIGMA = HALF_INV_SQRT2 * GRADE_SIGMA;
 
 // Log-normal survival shoulder mapping [0, clip_stops] -> [0, peak_stops]
 // (compresses when clip_stops > peak_stops, stretches when below), flat above.
 float3 ApplyHighlightShoulder(float3 stops, float peak_stops, float clip_stops, float rolloff) {
-  float pivot = min(clip_stops, peak_stops) * exp(-0.5f * rolloff * rolloff);
-  float k = (clip_stops - peak_stops) * rcp(LogNormalRamp(clip_stops.xxx, pivot, rolloff).x);
-  float3 pos_stops = max(stops, 0.f);
-  float3 rolled = pos_stops - k * LogNormalRamp(pos_stops, pivot, rolloff);
-  float3 shoulder = Select3(stops >= clip_stops, peak_stops.xxx, rolled);
-  return Select3(stops > 0.f, shoulder, stops);
+  float3 result = stops;
+  [branch]
+  if (any(stops > 0.f)) {
+    float mean = min(clip_stops, peak_stops);
+    float inv_mean = rcp(mean);
+    float log2_scale = LN2_INV_SQRT2 * rcp(rolloff);
+    float half_sigma = HALF_INV_SQRT2 * rolloff;
+    float k = (clip_stops - peak_stops)
+              * rcp(LogNormalRampFromMean(clip_stops.xxx, inv_mean, mean, log2_scale, half_sigma).x);
+    float3 pos_stops = max(stops, 0.f);
+    float3 rolled = pos_stops - k * LogNormalRampFromMean(pos_stops, inv_mean, mean, log2_scale, half_sigma);
+    float3 shoulder = Select3(stops >= clip_stops, peak_stops.xxx, rolled);
+    result = Select3(stops > 0.f, shoulder, stops);
+  }
+  return result;
 }
 
 // Helmholtz-Kohlrausch luminance ratio Y_HK,orig / Y_HK,final from 3-pathway
@@ -284,28 +300,36 @@ float3 ApplyCore(float3 m16_in, Config config) {
   float c = config.contrast;
   float c_h = c * config.highlights;
   float c_s = c * rcp(config.shadows);
-  float3 grade_ramp = LogNormalRamp(abs(stops), GRADE_PIVOT_STOPS, GRADE_SIGMA);
-  float3 flare_term = 0.f;
+  float3 graded_stops = c * stops;
+  [branch]
+  if ((c_h != c && any(stops > 0.f)) || (c_s != c && any(stops < 0.f))) {
+    float3 grade_ramp = LogNormalRampFromMean(
+        abs(stops), rcp(GRADE_MEAN_STOPS), GRADE_MEAN_STOPS, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
+    graded_stops += Select3(stops >= 0.f, (c_h - c).xxx, (c - c_s).xxx) * grade_ramp;
+  }
   [branch]
   if (config.flare > 0.f && any(stops < 0.f)) {
-    float flare_pivot = 3.f - 2.f * log2(config.flare);
-    flare_term = LogNormalRamp(-stops, flare_pivot, GRADE_SIGMA);
+    float flare_mean = (3.f - 2.f * log2(config.flare)) * GRADE_MEAN_SCALE;
+    graded_stops -= LogNormalRampFromMean(
+        -stops, rcp(flare_mean), flare_mean, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
   }
-  float3 graded_stops = Select3(
-      stops >= 0.f,
-      c * stops + (c_h - c) * grade_ramp,
-      -(c * (-stops) + (c_s - c) * grade_ramp + flare_term));
 
   float peak_stops = log2(config.peak / config.anchor_out);
   float clip_in_stops = log2(config.white_clip / config.anchor_in);
-  float clip_stops = c * clip_in_stops
-                     + (c_h - c) * LogNormalRamp(clip_in_stops.xxx, GRADE_PIVOT_STOPS, GRADE_SIGMA).x;
+  float clip_stops = c * clip_in_stops;
+  [branch]
+  if (c_h != c) {
+    clip_stops += (c_h - c) * LogNormalRampFromMean(
+                                  clip_in_stops.xxx, rcp(GRADE_MEAN_STOPS), GRADE_MEAN_STOPS,
+                                  GRADE_LOG2_SCALE, GRADE_HALF_SIGMA)
+                                  .x;
+  }
   float3 out_stops = ApplyHighlightShoulder(graded_stops, peak_stops, clip_stops, config.highlight_rolloff);
-  float3 m16_out = Select3(pos, config.anchor_out * exp2(out_stops), 0.f.xxx);
+  float3 m16_out = Select3(pos, exp2(out_stops), 0.f.xxx);
 
   float yf_out = dot(YF_AXIS_WEIGHTS, m16_out);
   if (yf_out <= 0.f) return 0.f;
-  float axis = yf_out / config.peak;
+  float axis = yf_out * (config.anchor_out / config.peak);
   if (axis >= 1.f) return config.peak * D65_XYZ;
 
   float3 m16_chroma = m16_out;
@@ -315,7 +339,7 @@ float3 ApplyCore(float3 m16_in, Config config) {
     float blowout_peak_stops = peak_stops * lerp(1.f, 0.75f, config.blowout);
     float3 chroma_stops = ApplyHighlightShoulder(
         graded_stops, blowout_peak_stops, clip_stops, config.highlight_rolloff);
-    m16_chroma = Select3(pos, config.anchor_out * exp2(chroma_stops), 0.f.xxx);
+    m16_chroma = Select3(pos, exp2(chroma_stops), 0.f.xxx);
     yf_chroma = dot(YF_AXIS_WEIGHTS, m16_chroma);
   }
 
@@ -388,7 +412,7 @@ float3 ApplyCore(float3 m16_in, Config config) {
 
         if (abs(dist - 1.f) <= 1e-5f || (s >= s_cap && dist < 1.f)) break;
 
-        float s_cand = s - 2.f * (dist - sqrt(max(dist, 0.f))) / max(ddist, 1e-12f);
+        float s_cand = s - 2.f * (dist - sqrt(dist)) / max(ddist, 1e-12f);
         if (dist < 1.f) {
           lo = max(lo, s);
           if (ddist > 1e-6f) {
