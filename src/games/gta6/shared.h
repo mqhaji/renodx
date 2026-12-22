@@ -16,22 +16,22 @@ struct ShaderInjectData {
   float tone_map_shadow_softness;
   float tone_map_contrast;
   float tone_map_saturation;
-  float tone_map_highlight_saturation;
-
   float tone_map_blowout;
+
   float tone_map_deep_shadow;
   float color_grade_strength;
   float scotopic_shift_strength;
-
   float bloom_strength;
+
   float lens_flare_strength;
   float dynamic_gradient_strength;
   float vignette_strength;
-
   float local_exposure_shadow_contrast;
+
   float local_exposure_highlight_contrast;
   float local_exposure_detail_contrast;
   float padding_0;
+  float padding_1;
 };
 
 #ifndef __cplusplus
@@ -51,7 +51,6 @@ cbuffer shader_injection : register(b0, space50) {
 #define RENODX_TONE_MAP_SHADOW_SOFTNESS          shader_injection.tone_map_shadow_softness
 #define RENODX_TONE_MAP_CONTRAST                 shader_injection.tone_map_contrast
 #define RENODX_TONE_MAP_SATURATION               shader_injection.tone_map_saturation
-#define RENODX_TONE_MAP_HIGHLIGHT_SATURATION     shader_injection.tone_map_highlight_saturation
 #define RENODX_TONE_MAP_BLOWOUT                  shader_injection.tone_map_blowout
 #define RENODX_TONE_MAP_DEEP_SHADOW              shader_injection.tone_map_deep_shadow
 #define RENODX_COLOR_GRADE_STRENGTH              shader_injection.color_grade_strength

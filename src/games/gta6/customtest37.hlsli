@@ -214,8 +214,6 @@ float3 custom_psychotm_test37(
     float highlight_contrast = 1.f,
     float shadow_contrast = 1.f,
     float purity_scale = 1.f,
-    float highlight_saturation = 1.f,
-    float dechroma = 0.f,
     float anchor_in = 0.18f,
     float anchor_out = 0.18f,
     float gamut_compression = 1.f,
@@ -230,19 +228,11 @@ float3 custom_psychotm_test37(
   float3 source_ratio = max(mul(CUSTOM_PSYCHO37_BT709_TO_LMS_D65, bt709_linear_input * exposure), 0.f) / anchor_in;
   if (all(source_ratio == 0.f)) return 0.f;
 
-  // Apply anchored purity/dechroma directly without dividing by contrast so
+  // Apply purity directly without dividing by contrast so
   // purity_scale = 1 lets contrast naturally drive midtone/shadow saturation.
   [branch]
-  if (purity_scale != 1.f || highlight_saturation != 1.f || dechroma != 0.f) {
-    float effective_purity = purity_scale;
-    [branch]
-    if (highlight_saturation != 1.f || dechroma != 0.f) {
-      const float relative_yf = max(dot(axis_weights, source_ratio), 0.f);
-      const float t = saturate(log2(max(relative_yf, 1.f)) / (2.75f * log2(10.f)));
-      const float rolloff = t * t * t * mad(t, mad(6.f, t, -15.f), 10.f);
-      effective_purity *= mad(-dechroma, rolloff, 1.f);
-      effective_purity *= mad(highlight_saturation - 1.f, rolloff * rolloff * mad(0.5f, rolloff, 0.5f) * (2.f / 3.f), 1.f);
-    }
+  if (purity_scale != 1.f) {
+    float effective_purity = max(purity_scale, 0.f);
     const float neutral = dot(axis_weights, source_ratio);
     const float3 direction = source_ratio - neutral;
     if (neutral > 0.f && effective_purity > 1.f) {

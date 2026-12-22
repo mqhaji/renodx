@@ -14,7 +14,7 @@ float3 ApplyToneMap(float3 bt709, photocurrent_drt::Config grade) {
       bt709, grade.peak, 1.f,
       grade.highlights, grade.shadows, grade.contrast, grade.flare,
       grade.highlight_contrast, grade.shadow_contrast,
-      grade.saturation, grade.highlight_saturation, grade.dechroma,
+      grade.saturation,
       grade.anchor_in, grade.anchor_out,
       1.f, 1,  // fit to BT.2020
       grade.shoulder_strength, grade.white_clip);

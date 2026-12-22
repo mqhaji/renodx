@@ -533,8 +533,8 @@ The mod runs with the game in HDR.
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlight Intensity to Highlight Saturation | RenoDX (PhotocurrentDRT)'s grading (default 50). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
-| Blowout | Highlight dechroma (default 0). PhotocurrentDRT and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
+| Highlight Intensity to Saturation | RenoDX (PhotocurrentDRT)'s grading (default 50). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
+| Blowout | Highlight blowout (default 0): takes highlight hue and saturation from a lower shoulder peak (down to half the shoulder range above mid grey) while keeping target-peak luminance. PhotocurrentDRT only |
 | Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. PhotocurrentDRT and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
@@ -621,9 +621,11 @@ black crush and with its top at Peak Brightness:
   `renodx::tonemap::CInfinityRollOff` shoulder at strength 1.5 (reaching the
   peak at the tone-map LUT's input top, +8.14 stops) for emergent
   Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
-  combined RRT (`0.96`) and ODT (`0.93`) saturation plus user
-  saturation/dechroma (`ComputeAnchoredSaturation`, driven by ungraded
-  relative Stockman-CVRL 2° `Yf`) applied in `M16^(1/3)` around `Yf`.
+  combined RRT (`0.96`) and ODT (`0.93`) saturation plus user saturation
+  applied in `M16^(1/3)` around `Yf`. When Blowout > 0, the `M16^(1/3)`
+  chromaticity is taken from a second `CInfinityRollOff` at
+  `anchor_out + (peak - anchor_out) * 2^(-blowout)` while keeping target-peak
+  `Yf`.
 - Unified 6-face `Yf`-preserving cube-root BT.2020 `[0, peak]` gamut
   compression decoupling the `q = 16` corner-smoothed hull from the
   asymmetric `p = 8` in-gamut / `p = 4` out-of-gamut thresholdless roll-off
@@ -658,7 +660,7 @@ tone scale, with PhotocurrentDRT's settings:
 
 - Weighted Opponent log-cone response in Stockman-CVRL LMS (`Yf` axis) driven
   by PhotocurrentDRT's anchored tonal grading, C-infinity shoulder reaching the
-  peak at the tone-map LUT's input top, and anchored saturation/dechroma
+  peak at the tone-map LUT's input top, and user saturation
   without dividing purity by contrast so `contrast` naturally drives midtone
   and shadow saturation. It combines the game's RRT (`0.96`) and ODT (`0.93`)
   saturation into `purity_scale`.
@@ -746,7 +748,7 @@ compared:
 - PsychoV: its greys on WARP match PhotocurrentDRT's within 2e-6 of the peak at
   1000/203 and 2e-5 at 10000/203, and reach the peak at the LUT top. Over
   the same grid, nothing leaves BT.2020 or passes the peak at the default
-  sliders or with any one slider at its extreme (0 or 2; Blowout and Deep
+  sliders or with any one slider at its extreme (0 or 2; Deep
   Shadow at 1), and none gives NaN or Inf.
 - The composites and the late composite: bit-exact on WARP, each over 64
   random sets of textures, LUTs and parameters that toggle every branch;

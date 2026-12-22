@@ -15,7 +15,7 @@
 
 // RenoDX (PhotocurrentDRT): Per-cone CIE CAM16 M16 tonal grading and
 // C-infinity shoulder (emergent Bezold-Brucke shifts and cusp-aware highlight
-// desaturation), anchored saturation, 6-face Yf-preserving BT.2020 gamut
+// desaturation), saturation, highlight blowout, 6-face Yf-preserving BT.2020 gamut
 // compression, and 3-pathway cortical H-K luminance compensation. Takes
 // relative BT.709 without the RRT and returns BT.2020 relative to Game
 // Brightness (mid grey and contrast carry surround).
@@ -66,8 +66,7 @@ struct Config {
   float highlights;
   float shadows;
   float saturation;
-  float highlight_saturation;
-  float dechroma;
+  float blowout;
   float shoulder_strength;
   float white_clip;
 };
@@ -164,41 +163,6 @@ float ComputeHKLuminanceRatio(float3 d, float final_s) {
   return l_ratio * l_ratio * l_ratio;
 }
 
-// Scalar saturation multiplier driven by ungraded source_relative_yf.
-float ComputeAnchoredSaturation(
-    float source_relative_yf,
-    float saturation, float highlight_saturation, float dechroma) {
-  float effective_saturation = saturation;
-
-  [branch]
-  if (dechroma != 0.f || highlight_saturation != 1.f) {
-    static const float INVERSE_HIGHLIGHT_RANGE_STOPS = 1.f / (2.75f * log2(10.f));
-    static const float HIGHLIGHT_ROLLOFF_CUBIC_BLEND = 0.5f;
-    static const float HIGHLIGHT_PURITY_STRENGTH = 2.f / 3.f;
-
-    float rolloff_position = saturate(log2(max(source_relative_yf, 1.f)) * INVERSE_HIGHLIGHT_RANGE_STOPS);
-    float rolloff_position_squared = rolloff_position * rolloff_position;
-
-    float rolloff = rolloff_position_squared * rolloff_position
-                    * mad(rolloff_position, mad(6.f, rolloff_position, -15.f), 10.f);
-
-    [branch]
-    if (dechroma != 0.f) {
-      effective_saturation *= mad(-dechroma, rolloff, 1.f);
-    }
-
-    [branch]
-    if (highlight_saturation != 1.f) {
-      float highlight_rolloff = rolloff * rolloff
-                                * mad(HIGHLIGHT_ROLLOFF_CUBIC_BLEND, rolloff, 1.f - HIGHLIGHT_ROLLOFF_CUBIC_BLEND);
-
-      effective_saturation *= mad(highlight_saturation - 1.f, highlight_rolloff * HIGHLIGHT_PURITY_STRENGTH, 1.f);
-    }
-  }
-
-  return max(effective_saturation, 0.f);
-}
-
 // Surround gamma replaces the skipped dark -> dim step.
 Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_gamma, float odt_saturation) {
   Config config;
@@ -212,8 +176,7 @@ Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_ga
   config.highlights = HIGHLIGHT_INTENSITY + RENODX_TONE_MAP_HIGHLIGHT_INTENSITY - 1.f;
   config.shadows = SHADOW_BRIGHTNESS + RENODX_TONE_MAP_SHADOW_BRIGHTNESS - 1.f;
   config.saturation = RRT_SATURATION * odt_saturation * RENODX_TONE_MAP_SATURATION;
-  config.highlight_saturation = RENODX_TONE_MAP_HIGHLIGHT_SATURATION;
-  config.dechroma = RENODX_TONE_MAP_BLOWOUT;
+  config.blowout = RENODX_TONE_MAP_BLOWOUT;
   config.shoulder_strength = SHOULDER_STRENGTH;
   // Map the LUT's top input to peak after grading.
   float top_graded = ApplyAnchoredTonalGrading(
@@ -228,8 +191,7 @@ Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_ga
 float3 ApplyToneMap(float3 bt709, Config config) {
   // 1. Per-cone CAM16 M16 tonal grading and C-infinity shoulder (emergent Bezold-Brucke).
   float3 m16_in = max(mul(BT709_TO_M16_D65, bt709), 0.f) / config.anchor_in;
-  float source_relative_yf = max(dot(YF_AXIS_WEIGHTS, m16_in), 0.f);
-  if (all(m16_in == 0.f) || source_relative_yf <= 0.f) return 0.f;
+  if (all(m16_in == 0.f)) return 0.f;
 
   float3 m16_graded = ApplyAnchoredTonalGrading(
                           m16_in, config.contrast, config.flare,
@@ -245,13 +207,21 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   float axis = yf_out / config.peak;
   if (axis >= 1.f) return config.peak.xxx;
 
-  float effective_saturation = ComputeAnchoredSaturation(
-      source_relative_yf, config.saturation, config.highlight_saturation, config.dechroma);
+  float3 m16_chroma = m16_out;
+  float yf_chroma = yf_out;
+  [branch]
+  if (config.blowout > 0.f && any(m16_graded > config.anchor_out)) {
+    float blowout_peak = config.anchor_out + (config.peak - config.anchor_out) * exp2(-saturate(config.blowout));
+    m16_chroma = renodx::tonemap::CInfinityRollOff(
+        m16_graded, blowout_peak.xxx, config.anchor_out.xxx,
+        config.shoulder_strength, config.white_clip.xxx);
+    yf_chroma = dot(YF_AXIS_WEIGHTS, m16_chroma);
+  }
 
   // Cube-root opponent offset around Yf in M16: d = sat * ((M16 / Yf)^(1/3) - 1).
-  float inv_yf_out = rcp(max(yf_out, FLOAT_MIN_NORMAL));
-  float3 cbrt_m16 = select(m16_out > 0.f, pow(m16_out * inv_yf_out, 1.f / 3.f), 0.f);
-  float3 d = effective_saturation * (cbrt_m16 - 1.f);
+  float inv_yf_chroma = rcp(max(yf_chroma, FLOAT_MIN_NORMAL));
+  float3 cbrt_m16 = select(m16_chroma > 0.f, pow(m16_chroma * inv_yf_chroma, 1.f / 3.f), 0.f);
+  float3 d = max(config.saturation, 0.f) * (cbrt_m16 - 1.f);
   if (renodx::math::Max(abs(d)) <= 1e-7f) {
     return (axis * config.peak).xxx;
   }
