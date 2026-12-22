@@ -587,8 +587,8 @@ than encoded values:
    Brightness, applies a per-channel C-infinity roll-off
    (`renodx::tonemap::CInfinityRollOff` at strength 1.5, anchored at the tone
    mappers' display mid grey, mapping Peak Brightness / Game Brightness to 1)
-   in each tone mapper's working space (AP1 for Vanilla+, Stockman-CVRL
-   LMS for Customized and PsychoV; skipped in SDR), adapts D60 → D65 to
+   in each tone mapper's working space (AP1 for Vanilla+, CAM16 M16 for
+   Customized, Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
    BT.709, and encodes with gamma 2.2.
 
 **SDR** shows the game's SDR image as a gamma 2.4 display with white at
@@ -617,25 +617,23 @@ black crush and with its top at Peak Brightness:
 **Customized** (`tonemap/customized.hlsli`) takes relative BT.709
 (`1.0` = Game Brightness) and returns BT.2020 in place of the RRT and tone scale:
 
-- Stockman-CVRL `LMS^(1/3)` opponent space (`Yf` axis) tonal grading and
+- Per-cone CIE CAM16 `M16` anchored tonal grading and
   `renodx::tonemap::CInfinityRollOff` shoulder at strength 1.5 (reaching the
-  peak at the tone-map LUT's input top, +8.14 stops) via
-  `custom_psycho37_ScalarResponse`, with combined RRT (`0.96`) and ODT
-  (`0.93`) saturation plus user saturation/dechroma
-  (`ComputeAnchoredSaturation`, driven by ungraded relative `Yf`) applied
-  directly as `d = effective_saturation * gain * ((LMS / Yf)^(1/3) - 1)`,
-  plus an optional color-space-agnostic highlight-only warm-red `L -> M`
-  shift (`d.y = d.x - red_gap * log_shoulder^(strength * warm_weight)` via
-  `CUSTOMIZED_RED_HIGHLIGHT_SHIFT`).
+  peak at the tone-map LUT's input top, +8.14 stops) for emergent
+  Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
+  combined RRT (`0.96`) and ODT (`0.93`) saturation plus user
+  saturation/dechroma (`ComputeAnchoredSaturation`, driven by ungraded
+  relative Stockman-CVRL 2° `Yf`) applied in `M16^(1/3)` around `Yf`.
 - Unified 6-face `Yf`-preserving cube-root BT.2020 `[0, peak]` gamut
-  compression decoupling the `q = 16` corner-smoothed hull from the `p = 4`
-  thresholdless radial roll-off (precomputed cubic polynomial, 2nd-order
-  face seed, and 4-iteration safeguarded Newton on
-  `sqrt(||face_distance||_16) = 1`), followed by Helmholtz–Kohlrausch
-  luminance compensation (`ComputeHKLuminanceRatio`, nit-independent
-  Stockman `LMS^(1/3)` fit to Hellwig et al. 2022, headroom-capped to
-  `peak`) and `[0, peak]` clamp. Customized skips the game's
-  luminance-only mode.
+  compression decoupling the `q = 16` corner-smoothed hull from the
+  asymmetric `p = 8` in-gamut / `p = 4` out-of-gamut thresholdless roll-off
+  (precomputed cubic polynomial, 2nd-order face seed, and 4-iteration
+  safeguarded Newton on `sqrt(||face_distance||_16) = 1` with `s < 5` skip),
+  followed by 3-pathway cortical Helmholtz–Kohlrausch luminance compensation
+  (`ComputeHKLuminanceRatio`, magnocellular `A` plus sublinear parvocellular
+  `|L' - M'|` and koniocellular S-ON `max(S' - (L' + M') / 2, 0)`,
+  headroom-capped to `peak`) and `[0, peak]` clamp. Customized skips the
+  game's luminance-only mode.
 
 Its defaults start from a fit to Vanilla+:
 
@@ -744,8 +742,7 @@ compared:
   peaks 1000 and 10000 nits at default sliders, with Highlight Intensity /
   Shadow Brightness at 0.5, and with any one slider at its extreme (0 or 2;
   Blowout and Deep Shadow at 1). Every texel stays inside BT.2020
-  `[0, peak]` (within float32 rounding, min -0.00016) with 0 NaNs and
-  0 Infs.
+  `[0, peak]` (min 0.00000) with 0 NaNs and 0 Infs.
 - PsychoV: its greys on WARP match Customized's within 2e-6 of the peak at
   1000/203 and 2e-5 at 10000/203, and reach the peak at the LUT top. Over
   the same grid, nothing leaves BT.2020 or passes the peak at the default
@@ -765,7 +762,7 @@ compared:
 - The HDR game screenshot blit (0x97225C33): bit-exact on WARP in Vanilla
   over 32 random sets (including negative, zero and high-nit inputs;
   524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1),
-  Customized and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
+  Customized (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
   (0.357534), keep AP1 greys neutral on the C-infinity roll-off (0.706273 at
   half white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with
   no NaN, and match their per-space analytical curves on chromatic

@@ -1,7 +1,6 @@
 #ifndef SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
 #define SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
 
-#include "../customtest37.hlsli"
 #include "./vanilla_plus.hlsli"
 
 #ifndef CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH
@@ -14,21 +13,37 @@
 #define CUSTOMIZED_HK_COMPENSATION_STRENGTH 1.f
 #endif
 
-// Highlight-only warm red -> yellow shift in Stockman LMS^(1/3) (0 = disabled).
-// Scales L - M shoulder desaturation as log_shoulder_factor^(1 + strength * warm_weight).
-#ifndef CUSTOMIZED_RED_HIGHLIGHT_SHIFT
-#define CUSTOMIZED_RED_HIGHLIGHT_SHIFT 1.f
-#endif
-
-// RenoDX (Customized): Unified Stockman-CVRL LMS^(1/3) opponent tonal grading,
-// C-infinity shoulder, anchored saturation, 6-face Yf-preserving BT.2020 gamut
+// RenoDX (Customized): Unified CIE CAM16 M16 per-cone tonal grading and
+// C-infinity shoulder (emergent Bezold-Brucke shifts and cusp-aware highlight
+// desaturation), anchored saturation, 6-face Yf-preserving BT.2020 gamut
 // compression, and H-K luminance compensation. Takes BT.709 without the RRT
 // and returns BT.2020 relative to Game Brightness (mid grey and contrast carry surround).
 namespace customized {
-static const float3 YF_AXIS_WEIGHTS = (renodx::color::STOCKMAN_SHARP_LMS_TO_XFYFZF_MAT[1]
-                                       * renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS)
-                                      / dot(renodx::color::STOCKMAN_SHARP_LMS_TO_XFYFZF_MAT[1],
-                                            renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS);
+// CIE CAM16 spectrally sharpened cone matrix (M16, Li et al. 2017).
+static const float3x3 XYZ_TO_M16_MAT = float3x3(
+    0.401288f, 0.650173f, -0.051461f,
+    -0.250268f, 1.204414f, 0.045854f,
+    -0.002079f, 0.048952f, 0.953127f);
+static const float3x3 M16_TO_XYZ_MAT = renodx::math::Invert3x3(XYZ_TO_M16_MAT);
+static const float3x3 BT709_TO_M16 = mul(XYZ_TO_M16_MAT, renodx::color::BT709_TO_XYZ_MAT);
+static const float3 WHITE_M16 = mul(BT709_TO_M16, 1.f.xxx);
+static const float3x3 BT709_TO_M16_D65 = float3x3(
+    BT709_TO_M16[0] / WHITE_M16.x,
+    BT709_TO_M16[1] / WHITE_M16.y,
+    BT709_TO_M16[2] / WHITE_M16.z);
+static const float3x3 M16_TO_BT709 = mul(renodx::color::XYZ_TO_BT709_MAT, M16_TO_XYZ_MAT);
+static const float3x3 M16_TO_BT2020 = mul(renodx::color::XYZ_TO_BT2020_MAT, M16_TO_XYZ_MAT);
+static const float3x3 M16_D65_TO_BT2020 = float3x3(
+    M16_TO_BT2020[0] * WHITE_M16,
+    M16_TO_BT2020[1] * WHITE_M16,
+    M16_TO_BT2020[2] * WHITE_M16);
+// Stockman-CVRL 2-deg photopic luminance Yf expressed in D65-normalized M16 cones.
+static const float3 RAW_YF_WEIGHTS = mul(mul(renodx::color::STOCKMAN_SHARP_LMS_TO_XFYFZF_MAT[1],
+                                             renodx::color::XYZ_TO_STOCKMAN_SHARP_LMS_MAT),
+                                         M16_TO_XYZ_MAT)
+                                     * WHITE_M16;
+static const float3 YF_AXIS_WEIGHTS = RAW_YF_WEIGHTS / (RAW_YF_WEIGHTS.x + RAW_YF_WEIGHTS.y + RAW_YF_WEIGHTS.z);
+static const float FLOAT_MIN_NORMAL = 1.17549435e-38f;
 
 // Defaults fitted to Vanilla+
 static const float CONTRAST = vanilla_plus::MID_SLOPE * 0.94f;
@@ -56,30 +71,95 @@ struct Config {
   float white_clip;
 };
 
-// Helmholtz-Kohlrausch luminance ratio Y_HK,orig / Y_HK,final along the
-// Stockman LMS^(1/3) opponent ray d (nit-independent fit to Hellwig et al. 2022,
-// Chebyshev 2-harmonic f(h) with no trig).
-float ComputeHKLuminanceRatio(float3 d, float final_s, float inv_denom_final) {
-  float a = d.x - (12.f / 11.f) * d.y + (1.f / 11.f) * d.z;
-  float b = (d.x + d.y - 2.f * d.z) * (1.f / 9.f);
-  float r2 = mad(a, a, b * b);
-  if (r2 <= 1e-16f) return 1.f;
-  float inv_r = rsqrt(r2);
-  float c1 = a * inv_r;
-  float s1 = b * inv_r;
-  float c2 = c1 * c1 - s1 * s1;
-  float s2 = 2.f * s1 * c1;
-  float fh = -0.160f * c1 + 0.132f * c2 - 0.405f * s1 + 0.080f * s2 + 0.792f;
-  float et = 0.25f * (-0.41614684f * c1 - 0.90929743f * s1 + 3.8f);
-  float ur = et * (r2 * inv_r);
-  float ur3 = ur * ur * ur;
-  float ur_final = ur * final_s;
+float3 CInfinityTransition(float3 position) {
+  const bool3 interior = and(position > 0.f, position < 1.f);
+  const float3 t = select(interior, position, 0.5f);
+  const float3 value = rcp(1.f + exp2((1.f - 2.f * t) / (t * (1.f - t))));
+  return select(interior, value, saturate(position));
+}
+
+// Value-only vectorized anchored tonal grading matching PsychoV's curve shape.
+float3 ApplyAnchoredTonalGrading(
+    float3 normalized, float contrast, float flare,
+    float highlight_contrast, float shadow_contrast, float highlights, float shadows) {
+  const bool3 pos = normalized > 0.f;
+  float3 graded = select(pos, normalized, 1.f);
+
+  [branch]
+  if (contrast != 1.f || flare > 0.f) {
+    float3 exponent = contrast.xxx;
+    [branch]
+    if (flare > 0.f) {
+      const bool3 shadow = graded < 1.f;
+      const float3 distance = select(shadow, 1.f - graded, 1.f);
+      const float3 weight = select(shadow, exp2(-graded / distance), 0.f);
+      exponent *= 1.f + weight * flare / (graded + flare);
+    }
+    const float3 stops = log2(graded);
+    const float3 highlight_stops = max(stops, 0.f);
+    const float3 displacement = (contrast - 1.f) * highlight_stops;
+    const float3 magnitude = abs(displacement);
+    const float3 weight = select(magnitude > 0.f, exp2(-rcp(magnitude)), 0.f);
+    const float3 output_highlights = highlight_stops + displacement / mad(magnitude, weight, 1.f);
+    graded = exp2(mad(exponent, min(stops, 0.f), output_highlights));
+  }
+
+  [branch]
+  if (highlight_contrast != 1.f && any(graded > 1.f)) {
+    const float3 distance = max(graded - 1.f, 0.f);
+    const float3 squared = distance * distance;
+    const float3 weight = select(squared > 0.f, exp2(-rcp(squared)), 0.f);
+    const float3 flat_distance = (1.f + squared) * weight;
+    graded += distance * (pow(1.f + flat_distance, 0.5f * (highlight_contrast - 1.f)) - 1.f);
+  }
+
+  [branch]
+  if (shadow_contrast != 1.f && any(graded < 1.f)) {
+    const float3 distance = saturate(1.f - graded);
+    const float3 squared = distance * distance;
+    const float3 weight = select(squared > 0.f, exp2(1.f - rcp(squared)), 0.f);
+    graded *= pow(1.f + squared * distance * weight, 1.f - shadow_contrast);
+  }
+
+  [branch]
+  if (highlights != 1.f || shadows != 1.f) {
+    const float inverse_range = 1.f / 7.f;
+    const float3 stops = log2(max(graded, FLOAT_MIN_NORMAL));
+    float3 displacement = 0.f;
+    [branch]
+    if (highlights != 1.f && any(stops > 1.f)) {
+      const float adjustment = highlights - 1.f;
+      const float amount = adjustment * mad(1.5f, abs(adjustment), 0.5f);
+      displacement += amount * CInfinityTransition((stops - 1.f) * inverse_range);
+    }
+    [branch]
+    if (shadows != 1.f && any(stops < -1.f)) {
+      const float adjustment = shadows - 1.f;
+      const float amount = adjustment * mad(1.5f, abs(adjustment), 0.5f);
+      displacement += amount * CInfinityTransition((-1.f - stops) * inverse_range);
+    }
+    graded *= exp2(displacement);
+  }
+
+  return select(pos, graded, 0.f);
+}
+
+// Helmholtz-Kohlrausch luminance ratio Y_HK,orig / Y_HK,final from 3-pathway
+// cortical opponent brightness in CAM16 M16^(1/3): magnocellular achromatic
+// A = 2L' + M' + 0.05S' plus sublinear parvocellular |L' - M'| and
+// koniocellular S-ON max(S' - (L' + M') / 2, 0).
+float ComputeHKLuminanceRatio(float3 d, float final_s) {
   float3 v_orig = max(1.f + d, 0.f);
-  float denom_orig = max(dot(YF_AXIS_WEIGHTS, v_orig * v_orig * v_orig), 1e-12f);
-  float k = 0.45058f * fh;
-  float l_orig = mad(k, pow(max(ur3 / denom_orig, 1e-30f), 0.587f / 3.f), 1.f);
-  float l_final = mad(k, pow(max(ur_final * ur_final * ur_final * inv_denom_final, 1e-30f), 0.587f / 3.f), 1.f);
-  float l_ratio = l_orig / max(l_final, 1e-6f);
+  float3 v_final = max(1.f + final_s * d, 0.f);
+  float a_orig = max(2.f * v_orig.x + v_orig.y + 0.05f * v_orig.z, 1e-6f);
+  float a_final = max(2.f * v_final.x + v_final.y + 0.05f * v_final.z, 1e-6f);
+  float c_orig = (3.05f * 0.180f) * abs(v_orig.x - v_orig.y)
+                 + (3.05f * 0.058f) * max(v_orig.z - 0.5f * (v_orig.x + v_orig.y), 0.f);
+  float c_final = (3.05f * 0.180f) * abs(v_final.x - v_final.y)
+                  + (3.05f * 0.058f) * max(v_final.z - 0.5f * (v_final.x + v_final.y), 0.f);
+  float l_orig = 1.f + sqrt(c_orig / a_orig);
+  float l_final = 1.f + sqrt(c_final / a_final);
+  float l_ratio = l_orig / l_final;
   return l_ratio * l_ratio * l_ratio;
 }
 
@@ -135,50 +215,42 @@ Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_ga
   config.dechroma = RENODX_TONE_MAP_BLOWOUT;
   config.shoulder_strength = SHOULDER_STRENGTH;
   // Map the LUT's top input to peak after grading.
-  float unused_slope;
-  config.white_clip = max(
-      renodx::tonemap::psychov::custom_psycho37_ApplyAnchoredTonalGrading(
-          exp2(vanilla_plus::LUT_TOP_STOP),
-          config.contrast, config.flare,
-          config.highlight_contrast, config.shadow_contrast,
-          config.highlights, config.shadows, unused_slope)
-          * config.anchor_out,
-      config.anchor_out + 1e-6f);
+  float top_graded = ApplyAnchoredTonalGrading(
+                         exp2(vanilla_plus::LUT_TOP_STOP).xxx,
+                         config.contrast, config.flare,
+                         config.highlight_contrast, config.shadow_contrast,
+                         config.highlights, config.shadows).x;
+  config.white_clip = max(top_graded * config.anchor_out, config.anchor_out + 1e-6f);
   return config;
 }
 
 float3 ApplyToneMap(float3 bt709, Config config) {
-  // 1. Stockman-CVRL LMS^(1/3) opponent response and saturation.
-  float3 source_ratio = max(mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_BT709_TO_LMS_D65, bt709), 0.f)
-                        / config.anchor_in;
-  float source_relative_yf = max(dot(YF_AXIS_WEIGHTS, source_ratio), 0.f);
-  if (all(source_ratio == 0.f) || source_relative_yf <= 0.f) return 0.f;
+  // 1. Per-cone CAM16 M16 tonal grading and C-infinity shoulder (emergent Bezold-Brucke).
+  float3 m16_in = max(mul(BT709_TO_M16_D65, bt709), 0.f) / config.anchor_in;
+  float source_relative_yf = max(dot(YF_AXIS_WEIGHTS, m16_in), 0.f);
+  if (all(m16_in == 0.f) || source_relative_yf <= 0.f) return 0.f;
 
-  float gain;
-  float log_shoulder_factor;
-  float axis = renodx::tonemap::psychov::custom_psycho37_ScalarResponse(
-      source_relative_yf, config.anchor_out, config.peak, config.shoulder_strength, config.white_clip,
-      config.contrast, config.flare, config.highlight_contrast, config.shadow_contrast,
-      config.highlights, config.shadows, gain, log_shoulder_factor);
-  if (axis <= 0.f) return 0.f;
+  float3 m16_graded = ApplyAnchoredTonalGrading(
+                          m16_in, config.contrast, config.flare,
+                          config.highlight_contrast, config.shadow_contrast,
+                          config.highlights, config.shadows)
+                      * config.anchor_out;
+  float3 m16_out = renodx::tonemap::CInfinityRollOff(
+      m16_graded, config.peak.xxx, config.anchor_out.xxx,
+      config.shoulder_strength, config.white_clip.xxx);
+
+  float yf_out = dot(YF_AXIS_WEIGHTS, m16_out);
+  if (yf_out <= 0.f) return 0.f;
+  float axis = yf_out / config.peak;
   if (axis >= 1.f) return config.peak.xxx;
 
   float effective_saturation = ComputeAnchoredSaturation(
       source_relative_yf, config.saturation, config.highlight_saturation, config.dechroma);
 
-  // Cube-root opponent offset around Yf: d = k * ((LMS / Yf)^(1/3) - 1).
-  float inv_source_yf = rcp(max(source_relative_yf, renodx::tonemap::psychov::CUSTOM_PSYCHO37_FLOAT_MIN_NORMAL));
-  float3 cbrt_lms = select(source_ratio > 0.f, pow(source_ratio * inv_source_yf, 1.f / 3.f), 0.f);
-  float3 d = (effective_saturation * gain) * (cbrt_lms - 1.f);
-  if (CUSTOMIZED_RED_HIGHLIGHT_SHIFT > 0.f && log_shoulder_factor < 1.f) {
-    float red_gap = max(d.x - d.y, 0.f);
-    float warm_gap = max(d.x - d.z, 0.f);
-    if (red_gap > 0.f && warm_gap > 0.f) {
-      float warm_weight = warm_gap / (red_gap + warm_gap);
-      d.y = d.x - red_gap * pow(max(log_shoulder_factor, 1e-12f),
-                                (float)(CUSTOMIZED_RED_HIGHLIGHT_SHIFT) * warm_weight);
-    }
-  }
+  // Cube-root opponent offset around Yf in M16: d = sat * ((M16 / Yf)^(1/3) - 1).
+  float inv_yf_out = rcp(max(yf_out, FLOAT_MIN_NORMAL));
+  float3 cbrt_m16 = select(m16_out > 0.f, pow(m16_out * inv_yf_out, 1.f / 3.f), 0.f);
+  float3 d = effective_saturation * (cbrt_m16 - 1.f);
   if (renodx::math::Max(abs(d)) <= 1e-7f) {
     return (axis * config.peak).xxx;
   }
@@ -186,10 +258,9 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   // 2. Unified 6-face Yf-preserving cube-root gamut compression into BT.2020 [0, peak]^3.
   // Precomputes cubic coefficients of M * (1 + s * d)^3 - dot(W, (1 + s * d)^3) once so
   // Newton runs without matrix multiplies, decoupling the q = 16 corner-smoothed hull from
-  // the p = 4 thresholdless radial roll-off.
+  // the asymmetric p = 8 in-gamut / p = 4 out-of-gamut thresholdless roll-off.
   float3 bt2020 = 0.f;
   float final_s = 1.f;
-  float inv_denom_final = 1.f;
   bool reconstructed = false;
   if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH > 0.f) {
     float hi_weight = axis * rcp(1.f - axis);
@@ -202,9 +273,9 @@ float3 ApplyToneMap(float3 bt709, Config config) {
     float w1 = 3.f * dot(YF_AXIS_WEIGHTS, d);
     float w2 = 3.f * dot(YF_AXIS_WEIGHTS, d2);
     float w3 = dot(YF_AXIS_WEIGHTS, d3);
-    float3 a1 = 3.f * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d) - w1;
-    float3 a2 = 3.f * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d2) - w2;
-    float3 a3 = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d3) - w3;
+    float3 a1 = 3.f * mul(M16_D65_TO_BT2020, d) - w1;
+    float3 a2 = 3.f * mul(M16_D65_TO_BT2020, d2) - w2;
+    float3 a3 = mul(M16_D65_TO_BT2020, d3) - w3;
 
     // 2nd-order face-intersection seed along the cube-root opponent ray.
     float3 sc0 = select(a1 >= 0.f, hi_weight, -1.f);
@@ -215,7 +286,7 @@ float3 ApplyToneMap(float3 bt709, Config config) {
     float s = clamp(renodx::math::Min(s_face), 1e-6f, s_cap);
 
     // Safeguarded Newton on sqrt(||face_distance||_16) == 1 (skipped far inside gamut).
-    if (s < 8.f) {
+    if (s < 5.f) {
       float lo = 0.f;
       float hi = s_cap;
       bool has_hi = false;
@@ -261,16 +332,19 @@ float3 ApplyToneMap(float3 bt709, Config config) {
       }
     }
 
-    // Thresholdless p = 4 roll-off along the cube-root opponent ray: s / (s^4 + 1)^(1/4).
+    // Thresholdless asymmetric roll-off: p = 8 in-gamut, p = 4 out-of-gamut
+    // (r / (1 + r^8 / (0.5 + r^4))^(1/4), overflow-safe in s = 1 / r).
     float inv_m = rcp(max(s, 1.f));
-    float2 terms = float2(inv_m, s * inv_m);
-    float2 terms2 = terms * terms;
-    float compressed_s = terms.y * rsqrt(sqrt(dot(terms2, terms2)));
+    float2 t2 = float2(inv_m, s * inv_m);
+    t2 *= t2;
+    float2 t4 = t2 * t2;
+    float roll_denom = mad(0.5f * t4.y, t4.y, t4.x * t4.y);
+    float compressed_s = sqrt(sqrt(roll_denom * rcp(mad(t4.x, t4.x, roll_denom))));
     final_s = lerp(1.f, compressed_s, (float)(CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH));
 
     // 3. Reconstruct BT.2020 from the precomputed cubic: M * ps / D = 1 + Q / D.
     if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
-      inv_denom_final = rcp(mad(final_s, mad(final_s, mad(final_s, w3, w2), w1), 1.f));
+      float inv_denom_final = rcp(mad(final_s, mad(final_s, mad(final_s, w3, w2), w1), 1.f));
       float3 q_final = final_s * mad(final_s, mad(final_s, a3, a2), a1);
       bt2020 = (axis * config.peak) * mad(q_final, inv_denom_final, 1.f);
       reconstructed = true;
@@ -279,13 +353,12 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   if (!reconstructed) {
     float3 v_final = max(1.f + final_s * d, 0.f);
     float3 ps_final = v_final * v_final * v_final;
-    inv_denom_final = rcp(dot(YF_AXIS_WEIGHTS, ps_final));
-    bt2020 = (axis * config.peak * inv_denom_final)
-             * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
+    bt2020 = (axis * config.peak * rcp(dot(YF_AXIS_WEIGHTS, ps_final)))
+             * mul(M16_D65_TO_BT2020, ps_final);
   }
 
   if (CUSTOMIZED_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
-    float hk_ratio = ComputeHKLuminanceRatio(d, final_s, inv_denom_final);
+    float hk_ratio = ComputeHKLuminanceRatio(d, final_s);
     float desired_boost = max(hk_ratio - 1.f, 0.f)
                           * (float)(CUSTOMIZED_HK_COMPENSATION_STRENGTH);
     float headroom = max(config.peak / max(renodx::math::Max(bt2020), 1e-12f) - 1.f, 0.f);
