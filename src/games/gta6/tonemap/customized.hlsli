@@ -21,9 +21,9 @@
 #endif
 
 // RenoDX (Customized): Unified Stockman-CVRL LMS^(1/3) opponent tonal grading,
-// C-infinity shoulder, anchored saturation, and 6-face Yf-preserving BT.2020
-// gamut compression. Takes BT.709 without the RRT and returns BT.2020 relative
-// to Game Brightness (mid grey and contrast carry surround).
+// C-infinity shoulder, anchored saturation, 6-face Yf-preserving BT.2020 gamut
+// compression, and H-K luminance compensation. Takes BT.709 without the RRT
+// and returns BT.2020 relative to Game Brightness (mid grey and contrast carry surround).
 namespace customized {
 static const float3 YF_AXIS_WEIGHTS = (renodx::color::STOCKMAN_SHARP_LMS_TO_XFYFZF_MAT[1]
                                        * renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS)
@@ -187,12 +187,12 @@ float3 ApplyToneMap(float3 bt709, Config config) {
   // Precomputes cubic coefficients of M * (1 + s * d)^3 - dot(W, (1 + s * d)^3) once so
   // Newton runs without matrix multiplies, decoupling the q = 16 corner-smoothed hull from
   // the p = 4 thresholdless radial roll-off.
-  float3 bt2020;
+  float3 bt2020 = 0.f;
   float final_s = 1.f;
-  float inv_denom_final;
+  float inv_denom_final = 1.f;
+  bool reconstructed = false;
   if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH > 0.f) {
-    float yf = axis;
-    float hi_weight = yf * rcp(1.f - yf);
+    float hi_weight = axis * rcp(1.f - axis);
     // Keep all cones non-negative: 1 + s * d >= 0.
     float min_d = renodx::math::Min(d);
     float s_cap = (min_d < -1e-6f) ? min(16.f, -rcp(min_d)) : 16.f;
@@ -273,22 +273,18 @@ float3 ApplyToneMap(float3 bt709, Config config) {
       inv_denom_final = rcp(mad(final_s, mad(final_s, mad(final_s, w3, w2), w1), 1.f));
       float3 q_final = final_s * mad(final_s, mad(final_s, a3, a2), a1);
       bt2020 = (axis * config.peak) * mad(q_final, inv_denom_final, 1.f);
-    } else {
-      float3 v_final = max(1.f + final_s * d, 0.f);
-      float3 ps_final = v_final * v_final * v_final;
-      inv_denom_final = rcp(dot(YF_AXIS_WEIGHTS, ps_final));
-      bt2020 = (axis * config.peak * inv_denom_final)
-               * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
+      reconstructed = true;
     }
-  } else {
-    float3 v_final = max(1.f + d, 0.f);
+  }
+  if (!reconstructed) {
+    float3 v_final = max(1.f + final_s * d, 0.f);
     float3 ps_final = v_final * v_final * v_final;
     inv_denom_final = rcp(dot(YF_AXIS_WEIGHTS, ps_final));
     bt2020 = (axis * config.peak * inv_denom_final)
              * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
   }
 
-  if (CUSTOMIZED_HK_COMPENSATION_STRENGTH > 0.f && final_s < 1.f) {
+  if (CUSTOMIZED_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
     float hk_ratio = ComputeHKLuminanceRatio(d, final_s, inv_denom_final);
     float desired_boost = max(hk_ratio - 1.f, 0.f)
                           * (float)(CUSTOMIZED_HK_COMPENSATION_STRENGTH);
