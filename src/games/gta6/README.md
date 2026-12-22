@@ -111,7 +111,7 @@ one file per variant.
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, unadapted AP1 → XYZ → BT.709, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
-| `customtest35.hlsli` | A customized PsychoV test35, the tone map RenoDX (PsychoV) runs |
+| `customtest37.hlsli` | A customized PsychoV test37, the tone map RenoDX (PsychoV) runs |
 | `post.hlsli` | Math the composite shares with the local exposure grid: the postfx gradients, the vignette distance/mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
 | `grading/blend/` | LUT layer blends, 6 variants of `lut_blend.hlsli` |
@@ -653,15 +653,18 @@ Its defaults start from a fit to Vanilla+:
   after the shoulder; combined in PsychoV): within 2% of the chroma the
   full RRT and ODT give from -4 to +4 stops.
 
-**PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test35
-(`customtest35.hlsli`) on the scene in BT.709, in place of the RRT and the
+**PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test37
+(`customtest37.hlsli`) on the scene in BT.709, in place of the RRT and the
 tone scale, with Customized's settings:
 
-- The same grading values, saturation and sliders as Customized, and a
-  C-infinity shoulder reaching the peak at the tone-map LUT's input top
-  graded the same way.
-- Its fit to BT.2020 is contrast trade: colors are unchanged up to 95% of
-  the room to each face, then ease onto it.
+- Weighted Opponent log-cone response in Stockman-CVRL LMS (`Yf` axis) driven
+  by Customized's anchored tonal grading, C-infinity shoulder reaching the
+  peak at the tone-map LUT's input top, and anchored saturation/dechroma
+  without dividing purity by contrast so `contrast` naturally drives midtone
+  and shadow saturation. It combines the game's RRT (`0.96`) and ODT (`0.93`)
+  saturation into `purity_scale`.
+- Its fit to BT.2020 is Test37's folded Log 1-Step (`C0 SafeQuad`) gamut
+  compression along the log-cone ray (`gamut_smoothness = 2`).
 
 ## Calibration menu
 

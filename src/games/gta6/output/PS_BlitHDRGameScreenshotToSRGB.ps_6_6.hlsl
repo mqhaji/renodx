@@ -31,9 +31,9 @@ float4 main(
         to_space = mul(customized::BT709_TO_CUSTOM_PRIMARIES_MAT, renodx::color::AP1_TO_BT709_MAT);
         to_bt709 = customized::CUSTOM_PRIMARIES_TO_BT709_MAT;
       } else if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV) {
-        to_space = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO35_BT709_TO_LMS_MAT, renodx::color::AP1_TO_BT709_MAT);
-        to_bt709 = renodx::tonemap::psychov::CUSTOM_PSYCHO35_LMS_TO_BT709_MAT;
-        white = renodx::tonemap::psychov::CUSTOM_PSYCHO35_D65_WHITE_LMS;
+        to_space = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_BT709_TO_LMS, renodx::color::AP1_TO_BT709_MAT);
+        to_bt709 = renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_TO_BT709;
+        white = renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS;
       }
 
       // Mid grey in Game-Brightness-relative display units, shared by Vanilla+,
