@@ -111,14 +111,14 @@ one file per variant.
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, unadapted AP1 → XYZ → BT.709, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
-| `customtest37.hlsli` | A customized PsychoV test37, the tone map RenoDX (PsychoV) runs |
 | `post.hlsli` | Math the composite shares with the local exposure grid: the postfx gradients, the vignette distance/mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
 | `grading/blend/` | LUT layer blends, 6 variants of `lut_blend.hlsli` |
 | `grading/tonal/` | Tonal adjustment layer blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotocurrentDRT)'s standalone tone map (`photocurrent_drt.hlsli`, no includes; GTA VI's config is built in `tonemap.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotocurrentDRT)'s standalone tone map (`photocurrent_drt.hlsli`, no includes; GTA VI's config is built in `tonemap.hlsli`), RenoDX (PsychoV-37)'s wrapper (`psychov.hlsli`), and the paper-white calibration page |
+| `tonemap/psychov/` | Original PsychoV Test37 (`test37.hlsli`, `radial37.hlsli`) |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass, the HDR game screenshot blit, and the buffers they share with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT, the HDR UI blit, and the UI blur's tone-mapped copies of the frame (`blur.hlsli`) |
@@ -528,15 +528,20 @@ The mod runs with the game in HDR.
 
 | Setting | Use |
 |---|---|
-| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV), SDR; defaults to RenoDX (PhotocurrentDRT) |
+| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV-37), SDR; defaults to RenoDX (PhotocurrentDRT) |
 | Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback). PhotocurrentDRT only |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlight Intensity to Saturation | RenoDX (PhotocurrentDRT)'s grading (default 50). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
+| Highlight Intensity | Brightens or darkens highlights above mid grey (default 50). PhotocurrentDRT and PsychoV |
+| Highlight Definition | Raises or lowers contrast within highlights (default 50). PhotocurrentDRT only |
+| Shadow Brightness | Brightens or darkens shadows below mid grey (default 50). PhotocurrentDRT and PsychoV |
+| Shadow Softness | Lifts or deepens darker shadows (default 50). PhotocurrentDRT only |
+| Contrast | Raises or lowers contrast around mid grey (default 50). PhotocurrentDRT and PsychoV |
+| Saturation | Adds or removes color everywhere (default 50). PhotocurrentDRT and PsychoV |
 | Blowout | Highlight blowout (default 0): takes highlight hue and saturation from a lower shoulder peak (down to half the shoulder range above mid grey) while keeping target-peak luminance. PhotocurrentDRT only |
-| Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. PhotocurrentDRT and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
+| Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. PhotocurrentDRT only |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -659,20 +664,22 @@ Its defaults start from a fit to Vanilla+:
 - Highlight intensity 0.52, fixed across peaks (the 400-nit peak /
   100-nit Game Brightness value).
 - Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
-  in both PhotocurrentDRT and PsychoV.
+  in PhotocurrentDRT.
 
-**PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test37
-(`customtest37.hlsli`) on the scene in BT.709, in place of the RRT and the
-tone scale, with PhotocurrentDRT's settings:
+**PsychoV** (`tonemap/psychov.hlsli`) runs the original PsychoV Test37
+(`tonemap/psychov/test37.hlsli` and `tonemap/psychov/radial37.hlsli`, unmodified
+apart from include paths) on the scene in BT.709, in place of the RRT and the
+tone scale:
 
-- Weighted Opponent log-cone response in Stockman-CVRL LMS (`Yf` axis) driven
-  by PhotocurrentDRT's anchored tonal grading, C-infinity shoulder reaching the
-  peak at the tone-map LUT's input top, and user saturation
-  without dividing purity by contrast so `contrast` naturally drives midtone
-  and shadow saturation. It combines the game's RRT (`0.96`) and ODT (`0.93`)
-  saturation into `purity_scale`.
-- Its fit to BT.2020 is Test37's folded Log 1-Step (`C0 SafeQuad`) gamut
-  compression along the log-cone ray (`gamut_smoothness = 2`).
+- Anchored at `0.18` in (`QUASI_LOG_GREY`) and Vanilla+'s post-surround mid grey
+  out (`pow(MID_Y / SDR_WHITE, surround_gamma)`), with
+  `cone_response_exponent = vanilla_plus::MID_SLOPE * surround_gamma`.
+- Uses Test37's native `highlights`, `shadows`, `contrast`, and `purity_scale`
+  (`Saturation`) sliders (with `Exposure` and `Peak Brightness`);
+  `Highlight Definition`, `Shadow Softness`, `Blowout`, `Deep Shadow`, and
+  `Gamut Target` are PhotocurrentDRT only.
+- Uses Test37's default folded Log 1-Step (`C0 SafeQuad`) gamut fit to BT.2020
+  (`gamut_smoothness = 2`).
 
 ## Calibration menu
 

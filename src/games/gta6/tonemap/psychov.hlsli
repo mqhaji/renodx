@@ -1,23 +1,32 @@
 #ifndef SRC_GAMES_GTA6_TONEMAP_PSYCHOV_HLSLI_
 #define SRC_GAMES_GTA6_TONEMAP_PSYCHOV_HLSLI_
 
-#include "../customtest37.hlsli"
-#include "./photocurrent_drt.hlsli"
+#include "./psychov/test37.hlsli"
 
-// RenoDX (PsychoV): PsychoV test37 (Weighted Opponent log-cone response) with
-// PhotocurrentDRT's settings and C-infinity shoulder, fitted to BT.2020 by folded
-// Log 1-Step gamut compression. Takes the scene in BT.709 without the RRT and
-// returns BT.709 relative to Game Brightness.
+// RenoDX (PsychoV-37): original PsychoV Test37 (Weighted Opponent log-cone
+// response with folded Log 1-Step BT.2020 gamut compression). Takes the scene
+// in BT.709 without the RRT and returns BT.709 relative to Game Brightness.
 namespace psychov {
-float3 ApplyToneMap(float3 bt709, photocurrent_drt::Config grade) {
-  return renodx::tonemap::psychov::custom_psychotm_test37(
-      bt709, grade.peak, grade.exposure,
-      grade.highlights, grade.shadows, grade.contrast, grade.flare,
-      grade.highlight_contrast, grade.shadow_contrast,
-      grade.saturation,
-      grade.anchor_in, grade.anchor_out,
-      1.f, 1,  // fit to BT.2020
-      grade.shoulder_strength, grade.white_clip);
+struct Config {
+  float peak;
+  float exposure;
+  float highlights;
+  float shadows;
+  float contrast;
+  float saturation;
+  float cone_response_exponent;
+  float anchor_in;
+  float anchor_out;
+};
+
+float3 ApplyToneMap(float3 bt709, Config config) {
+  return renodx::tonemap::psychov::psychotm_test37(
+      bt709, config.peak, config.exposure,
+      config.highlights, config.shadows,
+      max(config.contrast, 1e-4f), config.saturation,
+      config.cone_response_exponent,
+      config.anchor_in.xxx, config.anchor_out.xxx,
+      1.f, 1);  // fit to BT.2020; remaining params use stock Test37 defaults
 }
 }  // namespace psychov
 

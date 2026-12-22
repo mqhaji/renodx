@@ -26,9 +26,9 @@ shaders, not tied to this build's hashes.
   the mode-independent grading, local-exposure, and effect sliders on
   `!= 1.f` so their defaults are no-ops. SDR matches the game's SDR output,
   apart from keeping the frame linear between passes.
-- `customtest37.hlsli` is a customized version of PsychoV's `test37.hlsl`
-  (Weighted Opponent log-cone response and folded Log 1-Step gamut fit).
-  Note any mod change to it in the README.
+- `tonemap/psychov/test37.hlsli` and `tonemap/psychov/radial37.hlsli` are
+  unmodified copies of PsychoV's `test37.hlsl` and `radial37.hlsl` (only
+  include paths adjusted).
 
 ## Docs
 

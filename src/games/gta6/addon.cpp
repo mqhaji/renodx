@@ -94,9 +94,12 @@ renodx::mods::shader::CustomShaders custom_shaders = {
 };
 #undef GameShader
 
-// PhotocurrentDRT and PsychoV take the grading sliders.
+// PhotocurrentDRT and PsychoV share the core grading sliders.
 const auto is_graded_tone_map = []() {
   return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
+};
+const auto is_photocurrent_drt = []() {
+  return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT;
 };
 
 renodx::utils::settings::Settings settings = {
@@ -145,7 +148,7 @@ renodx::utils::settings::Settings settings = {
         .label = "Tone Mapper",
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type.\nSDR matches the game's SDR output on a gamma 2.4 display, with white at Game Brightness.",
-        .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (PhotocurrentDRT)", "RenoDX (PsychoV)", "SDR"},
+        .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (PhotocurrentDRT)", "RenoDX (PsychoV-37)", "SDR"},
     },
     tone_map_gamut_target_setting = new renodx::utils::settings::Setting{
         .key = "ToneMapGamutTarget",
@@ -156,7 +159,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Tone Mapping",
         .tooltip = "Sets the gamut compression target for PhotocurrentDRT.\nAuto (EDID) uses the display primaries reported by Windows (BT.2020 fallback).",
         .labels = {"Auto (EDID)", "DCI-P3", "BT.2020"},
-        .is_enabled = []() { return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT; },
+        .is_enabled = is_photocurrent_drt,
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeExposure",
@@ -187,7 +190,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Raises or lowers contrast within the highlights.",
         .max = 100.f,
-        .is_enabled = is_graded_tone_map,
+        .is_enabled = is_photocurrent_drt,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -209,7 +212,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Higher values lift the darker shadows for a softer look; lower values deepen them.",
         .max = 100.f,
-        .is_enabled = is_graded_tone_map,
+        .is_enabled = is_photocurrent_drt,
         .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
@@ -242,7 +245,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Fades the brightest highlights toward white.",
         .max = 100.f,
-        .is_enabled = []() { return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT; },
+        .is_enabled = is_photocurrent_drt,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -253,7 +256,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Darkens the deepest shadows, leaving mid grey and above unchanged.",
         .max = 100.f,
-        .is_enabled = is_graded_tone_map,
+        .is_enabled = is_photocurrent_drt,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
