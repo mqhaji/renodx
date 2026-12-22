@@ -4,7 +4,7 @@
 #include "../color.hlsli"
 #include "../display.hlsli"
 #include "./aces.hlsli"
-#include "./prism.hlsli"
+#include "./customized.hlsli"
 #include "./psychov.hlsli"
 #include "./vanilla_plus.hlsli"
 
@@ -52,8 +52,8 @@ static const uint ODT_C9 = 0;            // ACES 1.0 c9 from the parameters
 static const uint ODT_SSTS = 1;          // ACES 1.1 SSTS from the parameters
 static const uint ODT_C9_48_NITS = 2;    // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;  // RenoDX: SDR's c9 to Peak Brightness, without the black crush
-static const uint ODT_PRISM = 4;         // RenoDX: Prism on the scene, shaped after Vanilla+
-static const uint ODT_PSYCHOV = 5;       // RenoDX: PsychoV on the scene, with Prism's settings
+static const uint ODT_CUSTOMIZED = 4;    // RenoDX: Customized on the scene, shaped after Vanilla+
+static const uint ODT_PSYCHOV = 5;       // RenoDX: PsychoV on the scene, with Customized's settings
 
 // The tone map's values that depend on the display rather than the grade.
 struct ToneMapConfig {
@@ -63,8 +63,8 @@ struct ToneMapConfig {
   float reference_nits;     // the chroma boost's mid grey
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
-  vanilla_plus::Curve vanilla_plus_curve;       // ODT_VANILLA_PLUS only
-  renodx::tonemap::prism::Config prism_config;  // ODT_PRISM and ODT_PSYCHOV
+  vanilla_plus::Curve vanilla_plus_curve;  // ODT_VANILLA_PLUS only
+  customized::Config customized_config;    // ODT_CUSTOMIZED and ODT_PSYCHOV
 };
 
 float ApplyOdtToneScale(float x, ToneMapConfig config, SlotBuffer params) {
@@ -124,8 +124,8 @@ ToneMapConfig LoadToneMapConfig(SlotBuffer params, uint odt, float chroma_nits_s
 }
 
 // ACES RRT and ODT tone scale with the game's glow, red modifier, luminance
-// mode and chroma boost; Prism and PsychoV replace the RRT and tone scale. AP0
-// in, AP1 nits out.
+// mode and chroma boost; Customized and PsychoV replace the RRT and tone
+// scale. AP0 in, AP1 nits out.
 float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   // ACES 1.0 RRT constants.
   static const float RRT_GLOW_GAIN = 0.05f;
@@ -136,12 +136,14 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   static const float RRT_RED_WIDTH = 135.f;
 
   float3 tonemapped;
-  if (config.odt == ODT_PRISM || config.odt == ODT_PSYCHOV) {
-    float3 ap1 = mul(renodx::color::AP0_TO_AP1_MAT, aces);
-    tonemapped = config.odt == ODT_PRISM
-                     ? mul(prism::PRISM_TO_AP1_MAT, renodx::tonemap::prism::ApplyWithShoulder(mul(prism::AP1_TO_PRISM_MAT, ap1), config.prism_config))
-                     : mul(renodx::color::BT709_TO_AP1_MAT,
-                           vanilla_plus::SDR_WHITE * psychov::ApplyToneMap(mul(renodx::color::AP1_TO_BT709_MAT, ap1), config.prism_config));
+  if (config.odt == ODT_CUSTOMIZED || config.odt == ODT_PSYCHOV) {
+    static const float3x3 AP0_TO_BT709_MAT = mul(renodx::color::AP1_TO_BT709_MAT, renodx::color::AP0_TO_AP1_MAT);
+    float3 bt709 = mul(AP0_TO_BT709_MAT, aces);
+    if (config.odt == ODT_CUSTOMIZED) {
+      tonemapped = mul(renodx::color::BT2020_TO_AP1_MAT, vanilla_plus::SDR_WHITE * customized::ApplyToneMap(bt709, config.customized_config));
+    } else {
+      tonemapped = mul(renodx::color::BT709_TO_AP1_MAT, vanilla_plus::SDR_WHITE * psychov::ApplyToneMap(bt709, config.customized_config));
+    }
   } else {
     // --- ACES 1.0 RRT: glow, red modifier, AP1, RRT saturation ---
     // The game scales the glow and red modifier (1 = ACES).
@@ -232,12 +234,12 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // output pass: linear AP1 nits, times the output scale.
 // The other tone mappers run the SDR tone map and write AP1 nits with white at
 // Game Brightness: SDR's image, clipped to BT.709 as its display encode does,
-// or Vanilla+'s, Prism's or PsychoV's tone scale.
+// or Vanilla+'s, Customized's or PsychoV's tone scale.
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
   if (RENODX_TONE_MAP_EXPOSURE != 1.f) aces *= RENODX_TONE_MAP_EXPOSURE;
   if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA) {
     bool use_sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
-    bool use_prism = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM;
+    bool use_customized = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_CUSTOMIZED;
     bool use_psychov = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV;
     ToneMapConfig config;
     config.odt = use_sdr ? ODT_C9_48_NITS : ODT_VANILLA_PLUS;
@@ -246,16 +248,16 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
     config.reference_nits = 4.8f;
     config.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
     config.use_dim_surround = true;
-    if (use_prism || use_psychov) {
-      config.odt = use_prism ? ODT_PRISM : ODT_PSYCHOV;
-      config.prism_config = prism::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS,
-                                                params.Float(PARAM_SURROUND_GAMMA), params.Float(PARAM_ODT_SATURATION));
+    if (use_customized || use_psychov) {
+      config.odt = use_customized ? ODT_CUSTOMIZED : ODT_PSYCHOV;
+      config.customized_config = customized::CreateConfig(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS,
+                                                          params.Float(PARAM_SURROUND_GAMMA), params.Float(PARAM_ODT_SATURATION));
     } else if (!use_sdr) {
       config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
     }
-    // Prism and PsychoV carry the surround and saturation steps themselves.
-    float3 linear_cv = use_prism || use_psychov ? ApplyToneMap(aces, config, params) / config.white
-                                                : ToneMapToLinearCv(aces, config, params);
+    // Customized and PsychoV carry the surround and saturation steps themselves.
+    float3 linear_cv = use_customized || use_psychov ? ApplyToneMap(aces, config, params) / config.white
+                                                     : ToneMapToLinearCv(aces, config, params);
     if (use_sdr) {
       float3 xyz = mul(renodx::color::D60_TO_D65_MAT, mul(renodx::color::AP1_TO_XYZ_MAT, linear_cv));
       float3 bt709 = mul(params.Float3x3(PARAM_DISPLAY + DISPLAY_XYZ_TO_DISPLAY), xyz);

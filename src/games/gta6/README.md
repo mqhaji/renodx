@@ -111,7 +111,6 @@ one file per variant.
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, unadapted AP1 → XYZ → BT.709, ICtCp, BT.709 → AP0 |
 | `display.hlsli` | The ODT's last steps: display primaries and the display encoding |
 | `quasilog.hlsli` | The QuasiLog shaper of the grading and tone-map LUTs |
-| `prism.hlsl` | Prism, the tone map RenoDX (Prism) runs, with the mod's shoulder changes ([Mod](#mod)) |
 | `customtest35.hlsli` | A customized PsychoV test35, the tone map RenoDX (PsychoV) runs |
 | `post.hlsli` | Math the composite shares with the local exposure grid: the postfx gradients, the vignette distance/mask, the exposure's luminance |
 | `grading/` | Grading LUT passes and their shared parameter layout (`grading.hlsli`) |
@@ -119,7 +118,7 @@ one file per variant.
 | `grading/tonal/` | Tonal adjustment layer blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Prism)'s settings (`prism.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (Customized)'s tone map (`customized.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass, the HDR game screenshot blit, and the buffers they share with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT, the HDR UI blit, and the UI blur's tone-mapped copies of the frame (`blur.hlsli`) |
@@ -529,13 +528,14 @@ The mod runs with the game in HDR.
 
 | Setting | Use |
 |---|---|
-| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Prism), RenoDX (PsychoV), SDR; defaults to RenoDX (Prism) |
+| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (Customized), RenoDX (PsychoV), SDR; defaults to RenoDX (Customized) |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlight Intensity to Blowout | RenoDX (Prism)'s grading, named after Prism's controls (default 50, Blowout 0). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
-| Deep Shadow | Prism's deep shadow (default 0), scaled as `0.1 * value^10`; darkens the deepest shadows. PsychoV takes it; not used by Vanilla, Vanilla+ or SDR |
+| Highlight Intensity to Highlight Saturation | RenoDX (Customized)'s grading (default 50). PsychoV takes them all; not used by Vanilla, Vanilla+ or SDR |
+| Blowout | Highlight dechroma (default 0). Customized and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
+| Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. Customized and PsychoV take it; not used by Vanilla, Vanilla+ or SDR |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -557,8 +557,8 @@ than encoded values:
    (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) write linear AP1 nits
    with white at Game Brightness. SDR runs the game's SDR tone map (RRT,
    48-nit ODT, dark → dim surround, ODT saturation, chroma boost around
-   4.8 nits); Vanilla+ runs the same steps with its own curve. Prism and
-   PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
+   4.8 nits); Vanilla+ runs the same steps with its own curve. Customized
+   and PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
    and the ODT saturation, and keep the chroma boost (below). Exposure
    scales the scene first in all tone mappers.
 2. The composite runs its last effects (vignette, film grain, scotopic shift,
@@ -585,11 +585,12 @@ than encoded values:
    the shoulder.
 6. The HDR screenshot blit skips the brightness mapping, normalizes to Game
    Brightness, applies a per-channel C-infinity roll-off
-   (`ApplyAnchoredCInfinityShoulder` at strength 1.5, anchored at the tone
+   (`renodx::tonemap::CInfinityRollOff` at strength 1.5, anchored at the tone
    mappers' display mid grey, mapping Peak Brightness / Game Brightness to 1)
-   in each tone mapper's working space (AP1 for Vanilla+, Prism's High
-   Integration primaries for Prism, Stockman-CVRL LMS for PsychoV; skipped
-   in SDR), adapts D60 → D65 to BT.709, and encodes with gamma 2.2.
+   in each tone mapper's working space (AP1 for Vanilla+, Customized's
+   custom shoulder primaries for Customized,
+   Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
+   BT.709, and encodes with gamma 2.2.
 
 **SDR** shows the game's SDR image as a gamma 2.4 display with white at
 Game Brightness would, apart from see-through UI. Its tone map clips to
@@ -614,41 +615,50 @@ black crush and with its top at Peak Brightness:
   the peak. If SDR's shape can't keep its mid-grey contrast in the stops
   available, it blends toward a straight ramp.
 
-**Prism** (`tonemap/prism.hlsli`) runs the Prism tone map (`prism.hlsl`) per
-channel in its High Integration primaries, which enclose AP1, on the scene
-in place of the RRT and the tone scale. Its defaults start from a fit to
-Vanilla+:
+**Customized** (`tonemap/customized.hlsli`) takes relative BT.709
+(`1.0` = Game Brightness) and returns BT.2020 in place of the RRT and tone scale:
+
+- RRT desaturation (`0.96` around BT.709 `Y`) before grading, then Oklab
+  `L^3` anchored tonal grading via `ApplyAnchoredTonalGrading` (keeping
+  ungraded Oklab `(a, b)`).
+- Highlight shoulder via the repo's `renodx::tonemap::CInfinityRollOff` at
+  strength 1.5 in custom XYZ-defined shoulder primaries (D65 white;
+  `R xy 1.4727/0.0705`, `G 0.0488/4.5459`, `B 0.0517/-0.2095`, tuned on
+  the 400/100 curve for Abney-straight G/B/Y/C/M highlights and gentle
+  warm red roll-off), reaching the peak at the tone-map LUT's input top
+  (+8.14 stops) and stretching up when grading leaves that top below peak.
+- ODT saturation (`0.93`, plus user grading controls) via
+  `ApplyAnchoredSaturationGrading` around BT.2020 `Y` (using the ungraded
+  scene's `Y` for highlight detection).
+- Unified post-shoulder constant-hue Oklab 6-face BT.2020 `[0, peak]` gamut
+  compression (`p = 8` thresholdless roll-off along `L0 = L - 0.5 L^2 C`
+  before the final BT.2020 `[0, peak]` clamp). Customized skips the game's
+  luminance-only mode.
+
+Its defaults start from a fit to Vanilla+:
 
 - Mid grey at Vanilla+'s value, with 0.94 of its slope there (1.5565 in
-  log-log). Prism's anchored contrast eases that slope off above mid grey.
-  Both carry the dark → dim surround power, so they land where they would
+  log-log). Anchored contrast eases that slope off above mid grey. Both
+  carry the dark → dim surround power, so they land where they would
   after it.
-- Prism's anchored C-infinity shoulder at strength 1.5 (Prism's default),
-  reaching the peak at the tone-map LUT's input top (+8.14 stops). When
-  grading leaves that top below the peak, the shoulder stretches up to it,
-  as PsychoV's does.
 - Shadows 0.53, fitted to Vanilla+ in PQ over Game Brightness 100 to 300
   and peaks 400 to 10000 nits, weighted to match most closely up to Game
   Brightness.
-- Shadow softness 0.9 and highlight definition 0.9, along with the 0.94
-  contrast and strength 1.5, tuned by eye. The sliders offset or scale these.
-- Highlight intensity rises with log2(peak / Game Brightness), as
-  Vanilla+'s upper midtones rise with peak, from a base of 0.12: the fit's
-  0.52, lowered by eye.
-- Saturation 0.96 × 0.93, the RRT's and the ODT's: within 2% of the
-  chroma the full RRT and ODT give from -4 to +4 stops.
-
-Prism's guard keeps the saturation its per-channel curve adds inside
-BT.2020. When the shoulder stretches, the guard measures against the color
-scaled by the shoulder's gain on Y, since the stretch adds saturation per
-channel. Prism skips the game's luminance-only mode.
+- Shadow softness 0.9 (mapped to `shadow_contrast = 2 - softness`) and
+  highlight definition 0.9, along with the 0.94 contrast and strength 1.5,
+  tuned by eye. The sliders offset or scale these.
+- Highlight intensity 0.52, fixed across peaks (the 400-nit peak /
+  100-nit Game Brightness value).
+- Saturation `0.96` (RRT, before grading in Customized) and `0.93` (ODT,
+  after the shoulder; combined in PsychoV): within 2% of the chroma the
+  full RRT and ODT give from -4 to +4 stops.
 
 **PsychoV** (`tonemap/psychov.hlsli`) runs a customized PsychoV test35
 (`customtest35.hlsli`) on the scene in BT.709, in place of the RRT and the
-tone scale, with Prism's settings:
+tone scale, with Customized's settings:
 
-- The same grading values, saturation and sliders as Prism, and Prism's
-  C-infinity shoulder, reaching the peak at the tone-map LUT's input top
+- The same grading values, saturation and sliders as Customized, and a
+  C-infinity shoulder reaching the peak at the tone-map LUT's input top
   graded the same way.
 - Its fit to BT.2020 is contrast trade: colors are unchanged up to 95% of
   the room to each face, then ease onto it.
@@ -725,15 +735,18 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
-- Prism: its greys on WARP reach the peak at the LUT top at peaks 1000 and
-  10000 nits. Over a BT.709 grid from -8 to +8 stops, nothing leaves
-  BT.2020 at the default sliders, or with Highlight Intensity, Highlight
-  Definition, Shadow Brightness or Shadow Softness at 0, 0.5 or 2, and no
-  slider but Contrast at 0 gives NaN.
-- PsychoV: its greys on WARP match Prism's within 1e-6 of the peak and
-  reach the peak at the LUT top. Over the same grid, nothing leaves
-  BT.2020 or passes the peak at the default sliders or with any one slider
-  at 0 or 2, and none gives NaN.
+- Customized: on WARP (`CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper`,
+  64³ LUT), top grey reaches 1000 and 10000 nits (within 2e-5 of peak) at
+  peaks 1000 and 10000 nits at default sliders, with Highlight Intensity /
+  Shadow Brightness at 0.5, and with any one slider at its extreme (0 or 2;
+  Blowout and Deep Shadow at 1). Every texel stays inside BT.2020
+  `[0, peak]` (within float32 rounding, min -0.00016) with 0 NaNs and
+  0 Infs.
+- PsychoV: its greys on WARP match Customized's within 2e-6 of the peak at
+  1000/203 and 2e-5 at 10000/203, and reach the peak at the LUT top. Over
+  the same grid, nothing leaves BT.2020 or passes the peak at the default
+  sliders or with any one slider at its extreme (0 or 2; Blowout and Deep
+  Shadow at 1), and none gives NaN or Inf.
 - The composites and the late composite: bit-exact on WARP, each over 64
   random sets of textures, LUTs and parameters that toggle every branch;
   where the game's soft-light grain gives NaN, Vanilla does too. On a GPU,
@@ -747,13 +760,13 @@ compared:
   in the last place.
 - The HDR game screenshot blit (0x97225C33): bit-exact on WARP in Vanilla
   over 32 random sets (including negative, zero and high-nit inputs;
-  524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1), Prism
-  (High Integration) and PsychoV (LMS) leave mid grey untouched (0.357534),
-  keep AP1 greys neutral on the C-infinity roll-off (0.706273 at half
-  white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with no
-  NaN, and match their per-space analytical curves on chromatic highlights;
-  SDR skips the roll-off (0.729740 at half white, 0.953238 at 0.9× white,
-  1.0 at white).
+  524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1),
+  Customized (custom primaries) and PsychoV (LMS) leave mid grey untouched
+  (0.357534), keep AP1 greys neutral on the C-infinity roll-off (0.706273 at
+  half white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with
+  no NaN, and match their per-space analytical curves on chromatic
+  highlights; SDR skips the roll-off (0.729740 at half white, 0.953238 at
+  0.9× white, 1.0 at white).
 
 The calibration page, the UI blit and the output pass were not run in a
 harness; their root-constant reads compile to the same loads as the game's.
@@ -771,6 +784,6 @@ To check the mod:
    2.4 display, at a paused scene with UI on screen.
 5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
    highlights up to Peak Brightness.
-6. Pick Prism and PsychoV and check that each looks close to Vanilla+,
+6. Pick Customized and PsychoV and check that each looks close to Vanilla+,
    and that each grading, local exposure and effect slider changes the
    image.

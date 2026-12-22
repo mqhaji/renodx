@@ -44,22 +44,22 @@ cbuffer shader_injection : register(b0, space50) {
 #define RENODX_GRAPHICS_WHITE_NITS shader_injection.graphics_white_nits
 #define RENODX_TONE_MAP_TYPE       shader_injection.tone_map_type
 
-#define RENODX_TONE_MAP_EXPOSURE             shader_injection.tone_map_exposure
-#define RENODX_TONE_MAP_HIGHLIGHT_INTENSITY  shader_injection.tone_map_highlight_intensity
-#define RENODX_TONE_MAP_HIGHLIGHT_DEFINITION shader_injection.tone_map_highlight_definition
-#define RENODX_TONE_MAP_SHADOW_BRIGHTNESS    shader_injection.tone_map_shadow_brightness
-#define RENODX_TONE_MAP_SHADOW_SOFTNESS      shader_injection.tone_map_shadow_softness
-#define RENODX_TONE_MAP_CONTRAST             shader_injection.tone_map_contrast
-#define RENODX_TONE_MAP_SATURATION           shader_injection.tone_map_saturation
-#define RENODX_TONE_MAP_HIGHLIGHT_SATURATION shader_injection.tone_map_highlight_saturation
-#define RENODX_TONE_MAP_BLOWOUT              shader_injection.tone_map_blowout
-#define RENODX_TONE_MAP_DEEP_SHADOW          shader_injection.tone_map_deep_shadow
-#define RENODX_COLOR_GRADE_STRENGTH          shader_injection.color_grade_strength
-#define RENODX_SCOTOPIC_SHIFT_STRENGTH       shader_injection.scotopic_shift_strength
-#define RENODX_BLOOM_STRENGTH                shader_injection.bloom_strength
-#define RENODX_LENS_FLARE_STRENGTH           shader_injection.lens_flare_strength
-#define RENODX_DYNAMIC_GRADIENT_STRENGTH       shader_injection.dynamic_gradient_strength
-#define RENODX_VIGNETTE_STRENGTH               shader_injection.vignette_strength
+#define RENODX_TONE_MAP_EXPOSURE                 shader_injection.tone_map_exposure
+#define RENODX_TONE_MAP_HIGHLIGHT_INTENSITY      shader_injection.tone_map_highlight_intensity
+#define RENODX_TONE_MAP_HIGHLIGHT_DEFINITION     shader_injection.tone_map_highlight_definition
+#define RENODX_TONE_MAP_SHADOW_BRIGHTNESS        shader_injection.tone_map_shadow_brightness
+#define RENODX_TONE_MAP_SHADOW_SOFTNESS          shader_injection.tone_map_shadow_softness
+#define RENODX_TONE_MAP_CONTRAST                 shader_injection.tone_map_contrast
+#define RENODX_TONE_MAP_SATURATION               shader_injection.tone_map_saturation
+#define RENODX_TONE_MAP_HIGHLIGHT_SATURATION     shader_injection.tone_map_highlight_saturation
+#define RENODX_TONE_MAP_BLOWOUT                  shader_injection.tone_map_blowout
+#define RENODX_TONE_MAP_DEEP_SHADOW              shader_injection.tone_map_deep_shadow
+#define RENODX_COLOR_GRADE_STRENGTH              shader_injection.color_grade_strength
+#define RENODX_SCOTOPIC_SHIFT_STRENGTH           shader_injection.scotopic_shift_strength
+#define RENODX_BLOOM_STRENGTH                    shader_injection.bloom_strength
+#define RENODX_LENS_FLARE_STRENGTH               shader_injection.lens_flare_strength
+#define RENODX_DYNAMIC_GRADIENT_STRENGTH         shader_injection.dynamic_gradient_strength
+#define RENODX_VIGNETTE_STRENGTH                 shader_injection.vignette_strength
 #define RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST    shader_injection.local_exposure_shadow_contrast
 #define RENODX_LOCAL_EXPOSURE_HIGHLIGHT_CONTRAST shader_injection.local_exposure_highlight_contrast
 #define RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST    shader_injection.local_exposure_detail_contrast
@@ -76,7 +76,7 @@ cbuffer shader_injection : register(b0, space50) {
 // declares its own TONE_MAP_TYPE_VANILLA.
 #define TONE_MAP_TYPE_VANILLA      0
 #define TONE_MAP_TYPE_VANILLA_PLUS 1
-#define TONE_MAP_TYPE_PRISM        2
+#define TONE_MAP_TYPE_CUSTOMIZED   2
 #define TONE_MAP_TYPE_PSYCHOV      3
 #define TONE_MAP_TYPE_SDR          4
 

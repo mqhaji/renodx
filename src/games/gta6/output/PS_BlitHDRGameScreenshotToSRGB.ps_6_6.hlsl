@@ -27,9 +27,9 @@ float4 main(
       float3x3 to_bt709 = renodx::color::AP1_TO_BT709_MAT;
       float3 white = 1.f;
 
-      if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PRISM) {
-        to_space = prism::AP1_TO_PRISM_MAT;
-        to_bt709 = PRISM_HIGH_INTEGRATION_OUTSET;
+      if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_CUSTOMIZED) {
+        to_space = mul(customized::BT709_TO_CUSTOM_PRIMARIES_MAT, renodx::color::AP1_TO_BT709_MAT);
+        to_bt709 = customized::CUSTOM_PRIMARIES_TO_BT709_MAT;
       } else if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV) {
         to_space = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO35_BT709_TO_LMS_MAT, renodx::color::AP1_TO_BT709_MAT);
         to_bt709 = renodx::tonemap::psychov::CUSTOM_PSYCHO35_LMS_TO_BT709_MAT;
@@ -37,11 +37,11 @@ float4 main(
       }
 
       // Mid grey in Game-Brightness-relative display units, shared by Vanilla+,
-      // Prism and PsychoV after the 0.9811 dark -> dim surround power.
+      // Customized and PsychoV after the 0.9811 dark -> dim surround power.
       float mid_grey = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, 0.9811f);
 
       color = mul(to_space, color) / white;
-      color = renodx::tonemap::prism::ApplyAnchoredCInfinityShoulder(color, 1.f, mid_grey, 1.5f, peak_ratio);
+      color = renodx::tonemap::CInfinityRollOff(color, 1.f.xxx, mid_grey.xxx, 1.5f, peak_ratio.xxx);
       color = mul(to_bt709, color * white);
     } else {
       color = mul(renodx::color::AP1_TO_BT709_MAT, color);
