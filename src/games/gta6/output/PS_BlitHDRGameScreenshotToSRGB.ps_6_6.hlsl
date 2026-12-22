@@ -4,6 +4,7 @@
 #include "../color.hlsli"
 #include "../tonemap/photocurrent_drt.hlsli"
 #include "../tonemap/psychov.hlsli"
+#include "../tonemap/vanilla_plus.hlsli"
 #include "./output.hlsli"
 
 float4 main(

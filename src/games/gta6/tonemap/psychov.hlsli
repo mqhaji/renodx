@@ -11,7 +11,7 @@
 namespace psychov {
 float3 ApplyToneMap(float3 bt709, photocurrent_drt::Config grade) {
   return renodx::tonemap::psychov::custom_psychotm_test37(
-      bt709, grade.peak, 1.f,
+      bt709, grade.peak, grade.exposure,
       grade.highlights, grade.shadows, grade.contrast, grade.flare,
       grade.highlight_contrast, grade.shadow_contrast,
       grade.saturation,

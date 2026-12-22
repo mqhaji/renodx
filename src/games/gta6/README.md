@@ -118,7 +118,7 @@ one file per variant.
 | `grading/tonal/` | Tonal adjustment layer blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotocurrentDRT)'s tone map (`photocurrent_drt.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotocurrentDRT)'s standalone tone map (`photocurrent_drt.hlsli`, no includes; GTA VI's config is built in `tonemap.hlsli`), RenoDX (PsychoV)'s (`psychov.hlsli`) and the paper-white calibration page |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass, the HDR game screenshot blit, and the buffers they share with the UI blit (`output.hlsli`) |
 | `ui/` | The HDR UI color LUT, the HDR UI blit, and the UI blur's tone-mapped copies of the frame (`blur.hlsli`) |
@@ -614,11 +614,14 @@ black crush and with its top at Peak Brightness:
   the peak. If SDR's shape can't keep its mid-grey contrast in the stops
   available, it blends toward a straight ramp.
 
-**PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`) takes relative BT.709
-(`1.0` = Game Brightness) and returns BT.2020 in place of the RRT and tone scale:
+**PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`, standalone with no
+includes) takes relative BT.709 (`1.0` = Game Brightness) and returns extended
+linear BT.709 (gamut-compressed into BT.2020 `[0, peak]`) in place of the RRT
+and tone scale; GTA VI's Vanilla+-fitted defaults and config setup (including
+`config.exposure`) live in `tonemap/tonemap.hlsli`:
 
-- Per-cone CIE CAM16 `M16` anchored tonal grading and
-  `renodx::tonemap::CInfinityRollOff` shoulder at strength 1.5 (reaching the
+- Per-cone CIE CAM16 `M16` anchored tonal grading and inlined
+  `CInfinityRollOff` shoulder at strength 1.5 (reaching the
   peak at the tone-map LUT's input top, +8.14 stops) for emergent
   Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
   combined RRT (`0.96`) and ODT (`0.93`) saturation plus user saturation
