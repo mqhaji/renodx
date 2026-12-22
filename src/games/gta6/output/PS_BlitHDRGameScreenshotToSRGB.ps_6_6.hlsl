@@ -27,10 +27,7 @@ float4 main(
       float3x3 to_bt709 = renodx::color::AP1_TO_BT709_MAT;
       float3 white = 1.f;
 
-      if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_CUSTOMIZED) {
-        to_space = mul(customized::BT709_TO_CUSTOM_PRIMARIES_MAT, renodx::color::AP1_TO_BT709_MAT);
-        to_bt709 = customized::CUSTOM_PRIMARIES_TO_BT709_MAT;
-      } else if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV) {
+      if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_CUSTOMIZED || RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV) {
         to_space = mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_BT709_TO_LMS, renodx::color::AP1_TO_BT709_MAT);
         to_bt709 = renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_TO_BT709;
         white = renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS;

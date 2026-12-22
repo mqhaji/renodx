@@ -1,42 +1,28 @@
 #ifndef SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
 #define SRC_GAMES_GTA6_TONEMAP_CUSTOMIZED_HLSLI_
 
+#include "../customtest37.hlsli"
 #include "./vanilla_plus.hlsli"
 
 #ifndef CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH
 #define CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH 1.f
 #endif
 
-// RenoDX (Customized): Oklab L^3 tonal grading, C-infinity shoulder in custom
-// primaries, anchored saturation, and unified constant-hue Oklab BT.2020 gamut
-// compression. Takes BT.709 without the RRT and returns BT.2020 relative to
-// Game Brightness (mid grey and contrast carry surround).
+// Highlight-only warm red -> yellow shift in Stockman LMS^(1/3) (0 = disabled).
+// Scales L - M shoulder desaturation as log_shoulder_factor^(1 + strength * warm_weight).
+#ifndef CUSTOMIZED_RED_HIGHLIGHT_SHIFT
+#define CUSTOMIZED_RED_HIGHLIGHT_SHIFT 1.f
+#endif
+
+// RenoDX (Customized): Unified Stockman-CVRL LMS^(1/3) opponent tonal grading,
+// C-infinity shoulder, anchored saturation, and 6-face Yf-preserving BT.2020
+// gamut compression. Takes BT.709 without the RRT and returns BT.2020 relative
+// to Game Brightness (mid grey and contrast carry surround).
 namespace customized {
-// Custom highlight shoulder primaries -> XYZ (D65 white; R 1.4727/0.0705,
-// G 0.0488/4.5459, B 0.0517/-0.2095). Tuned on 400/100 for Abney-straight
-// G/B/Y/C/M highlights and gentle warm red roll-off.
-static const float3x3 CUSTOM_PRIMARIES_TO_XYZ_MAT = float3x3(
-    0.823039922f, 0.015196485f, 0.112219521f,
-    0.039388301f, 1.415019569f, -0.454407869f,
-    -0.303545391f, -1.118939506f, 2.511542647f);
-
-static const float3x3 XYZ_TO_CUSTOM_PRIMARIES_MAT = renodx::math::Invert3x3(CUSTOM_PRIMARIES_TO_XYZ_MAT);
-
-static const float3x3 BT709_TO_CUSTOM_PRIMARIES_MAT = mul(XYZ_TO_CUSTOM_PRIMARIES_MAT, renodx::color::BT709_TO_XYZ_MAT);
-static const float3x3 CUSTOM_PRIMARIES_TO_BT709_MAT = mul(renodx::color::XYZ_TO_BT709_MAT, CUSTOM_PRIMARIES_TO_XYZ_MAT);
-static const float3x3 CUSTOM_PRIMARIES_TO_BT2020_MAT = mul(renodx::color::XYZ_TO_BT2020_MAT, CUSTOM_PRIMARIES_TO_XYZ_MAT);
-
-static const float3x3 OKLAB_TO_LMS_MAT = float3x3(
-    1.f, 0.3963377774f, 0.2158037573f,
-    1.f, -0.1055613458f, -0.0638541728f,
-    1.f, -0.0894841775f, -1.2914855480f);
-
-static const float3x3 OKLAB_LMS_TO_BT2020_MAT = mul(
-    renodx::color::BT709_TO_BT2020_MAT,
-    float3x3(
-        4.0767416621f, -3.3077115913f, 0.2309699292f,
-        -1.2684380046f, 2.6097574011f, -0.3413193965f,
-        -0.0041960863f, -0.7034186147f, 1.7076147010f));
+static const float3 YF_AXIS_WEIGHTS = (renodx::color::STOCKMAN_SHARP_LMS_TO_XFYFZF_MAT[1]
+                                       * renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS)
+                                      / dot(renodx::color::STOCKMAN_SHARP_LMS_TO_XFYFZF_MAT[1],
+                                            renodx::tonemap::psychov::CUSTOM_PSYCHO37_WHITE_LMS);
 
 // Defaults fitted to Vanilla+
 static const float CONTRAST = vanilla_plus::MID_SLOPE * 0.94f;
@@ -44,8 +30,8 @@ static const float SHADOW_BRIGHTNESS = 0.53f;
 static const float SHADOW_SOFTNESS = 0.9f;
 static const float HIGHLIGHT_DEFINITION = 0.9f;
 static const float SHOULDER_STRENGTH = 1.5f;
-static const float RRT_SATURATION = 0.96f;  // ACES RRT_SAT_FACTOR
 static const float HIGHLIGHT_INTENSITY = 0.52f;
+static const float RRT_SATURATION = 0.96f;
 
 struct Config {
   float peak;
@@ -64,127 +50,10 @@ struct Config {
   float white_clip;
 };
 
-float CInfinityTransition(float x) {
-  if (x <= 0.f) return 0.f;
-  if (x >= 1.f) return 1.f;
-  return rcp(1.f + exp2((1.f - 2.f * x) / (x * (1.f - x))));
-}
-
-float3 CInfinityTransition(float3 x) {
-  return float3(CInfinityTransition(x.x), CInfinityTransition(x.y), CInfinityTransition(x.z));
-}
-
-#define APPLY_ANCHORED_TONAL_GRADING_GENERATOR(T)                                                                           \
-  T ApplyAnchoredTonalGrading(                                                                                              \
-      T color,                                                                                                              \
-      T anchor_in, T anchor_out,                                                                                            \
-      float contrast, float flare,                                                                                          \
-      float highlight_contrast, float shadow_contrast,                                                                      \
-      float highlights, float shadows) {                                                                                    \
-    [branch]                                                                                                                \
-    if (contrast == 1.f && flare == 0.f                                                                                     \
-        && highlight_contrast == 1.f && shadow_contrast == 1.f                                                              \
-        && highlights == 1.f && shadows == 1.f                                                                              \
-        && all(anchor_in == anchor_out)) {                                                                                  \
-      return max(color, (T)0.f);                                                                                            \
-    }                                                                                                                       \
-                                                                                                                            \
-    const T normalized = max(color, (T)0.f) / anchor_in;                                                                    \
-    T graded_normalized = normalized;                                                                                       \
-                                                                                                                            \
-    [branch]                                                                                                                \
-    if (contrast != 1.f || flare > 0.f) {                                                                                   \
-      T exponent = (T)contrast;                                                                                             \
-                                                                                                                            \
-      [branch]                                                                                                              \
-      if (flare > 0.f) {                                                                                                    \
-        const T shadow_distance = saturate((T)1.f - normalized);                                                            \
-        const T flat_shadow_weight = exp2(-normalized / shadow_distance);                                                   \
-                                                                                                                            \
-        exponent *= mad(flat_shadow_weight, flare / (normalized + flare), (T)1.f);                                          \
-      }                                                                                                                     \
-                                                                                                                            \
-      const T input_stops = log2(normalized);                                                                               \
-      const T highlight_stops = max(input_stops, (T)0.f);                                                                   \
-      T output_highlight_stops = highlight_stops;                                                                           \
-                                                                                                                            \
-      [branch]                                                                                                              \
-      if (contrast != 1.f) {                                                                                                \
-        const T displacement = (contrast - 1.f) * highlight_stops;                                                          \
-        const T displacement_magnitude = abs(displacement);                                                                 \
-                                                                                                                            \
-        output_highlight_stops += displacement / mad(displacement_magnitude, exp2(-1.f / displacement_magnitude), (T)1.f);  \
-      }                                                                                                                     \
-                                                                                                                            \
-      graded_normalized = exp2(mad(exponent, min(input_stops, (T)0.f), output_highlight_stops));                            \
-    }                                                                                                                       \
-                                                                                                                            \
-    [branch]                                                                                                                \
-    if (highlight_contrast != 1.f) {                                                                                        \
-      const T distance = max(graded_normalized - (T)1.f, (T)0.f);                                                           \
-      const T distance_squared = distance * distance;                                                                       \
-      const T flat_distance = ((T)1.f + distance_squared) * exp2(-1.f / distance_squared);                                  \
-                                                                                                                            \
-      graded_normalized += distance * (pow((T)1.f + flat_distance, 0.5f * (highlight_contrast - 1.f)) - (T)1.f);            \
-    }                                                                                                                       \
-                                                                                                                            \
-    [branch]                                                                                                                \
-    if (shadow_contrast != 1.f) {                                                                                           \
-      const T distance = saturate((T)1.f - graded_normalized);                                                              \
-      const T distance_squared = distance * distance;                                                                       \
-      const T flat_distance = distance_squared * distance * exp2(1.f - 1.f / distance_squared);                             \
-                                                                                                                            \
-      graded_normalized *= pow((T)1.f + flat_distance, 1.f - shadow_contrast);                                              \
-    }                                                                                                                       \
-                                                                                                                            \
-    [branch]                                                                                                                \
-    if (highlights != 1.f || shadows != 1.f) {                                                                              \
-      static const float TONAL_OFFSET_START_STOPS = 1.f;                                                                    \
-      static const float TONAL_OFFSET_END_STOPS = 8.f;                                                                      \
-      static const float TONAL_OFFSET_INVERSE_RANGE_STOPS = 1.f / (TONAL_OFFSET_END_STOPS - TONAL_OFFSET_START_STOPS);      \
-                                                                                                                            \
-      const T tonal_stops = log2(graded_normalized);                                                                        \
-      T tonal_displacement = (T)0.f;                                                                                        \
-                                                                                                                            \
-      [branch]                                                                                                              \
-      if (highlights != 1.f) {                                                                                              \
-        const float adjustment = highlights - 1.f;                                                                          \
-        const float displacement = adjustment * mad(1.5f, abs(adjustment), 0.5f);                                           \
-        const T weight = CInfinityTransition((tonal_stops - TONAL_OFFSET_START_STOPS) * TONAL_OFFSET_INVERSE_RANGE_STOPS);  \
-                                                                                                                            \
-        tonal_displacement = mad(displacement, weight, tonal_displacement);                                                 \
-      }                                                                                                                     \
-                                                                                                                            \
-      [branch]                                                                                                              \
-      if (shadows != 1.f) {                                                                                                 \
-        const float adjustment = shadows - 1.f;                                                                             \
-        const float displacement = adjustment * mad(1.5f, abs(adjustment), 0.5f);                                           \
-        const T weight = CInfinityTransition((-TONAL_OFFSET_START_STOPS - tonal_stops) * TONAL_OFFSET_INVERSE_RANGE_STOPS); \
-                                                                                                                            \
-        tonal_displacement = mad(displacement, weight, tonal_displacement);                                                 \
-      }                                                                                                                     \
-                                                                                                                            \
-      graded_normalized *= exp2(tonal_displacement);                                                                        \
-    }                                                                                                                       \
-                                                                                                                            \
-    return graded_normalized * anchor_out;                                                                                  \
-  }
-
-APPLY_ANCHORED_TONAL_GRADING_GENERATOR(float)
-APPLY_ANCHORED_TONAL_GRADING_GENERATOR(float3)
-
-#undef APPLY_ANCHORED_TONAL_GRADING_GENERATOR
-
-// Linear BT.2020 saturation grading; source_y and anchor_y drive highlight detection.
-float3 ApplyAnchoredSaturationGrading(
-    float3 color, float source_y,
-    float anchor_y,
+// Scalar saturation multiplier driven by ungraded source_relative_yf.
+float ComputeAnchoredSaturation(
+    float source_relative_yf,
     float saturation, float highlight_saturation, float dechroma) {
-  [branch]
-  if (saturation == 1.f && highlight_saturation == 1.f && dechroma == 0.f) {
-    return color;
-  }
-
   float effective_saturation = saturation;
 
   [branch]
@@ -193,8 +62,7 @@ float3 ApplyAnchoredSaturationGrading(
     static const float HIGHLIGHT_ROLLOFF_CUBIC_BLEND = 0.5f;
     static const float HIGHLIGHT_PURITY_STRENGTH = 2.f / 3.f;
 
-    float source_relative_y = max(source_y / anchor_y, 0.f);
-    float rolloff_position = saturate(log2(max(source_relative_y, 1.f)) * INVERSE_HIGHLIGHT_RANGE_STOPS);
+    float rolloff_position = saturate(log2(max(source_relative_yf, 1.f)) * INVERSE_HIGHLIGHT_RANGE_STOPS);
     float rolloff_position_squared = rolloff_position * rolloff_position;
 
     float rolloff = rolloff_position_squared * rolloff_position
@@ -214,14 +82,10 @@ float3 ApplyAnchoredSaturationGrading(
     }
   }
 
-  [branch]
-  if (effective_saturation == 1.f) return color;
-
-  float y = renodx::color::y::from::BT2020(color);
-  return lerp(y.xxx, color, effective_saturation);
+  return max(effective_saturation, 0.f);
 }
 
-// Surround gamma and ODT saturation replace the skipped dark -> dim steps.
+// Surround gamma replaces the skipped dark -> dim step.
 Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_gamma, float odt_saturation) {
   Config config;
   config.anchor_in = 0.18f;
@@ -233,120 +97,150 @@ Config CreateConfig(float peak_nits, float diffuse_white_nits, float surround_ga
   config.shadow_contrast = 2.f - (SHADOW_SOFTNESS + RENODX_TONE_MAP_SHADOW_SOFTNESS - 1.f);
   config.highlights = HIGHLIGHT_INTENSITY + RENODX_TONE_MAP_HIGHLIGHT_INTENSITY - 1.f;
   config.shadows = SHADOW_BRIGHTNESS + RENODX_TONE_MAP_SHADOW_BRIGHTNESS - 1.f;
-  config.saturation = odt_saturation * RENODX_TONE_MAP_SATURATION;
+  config.saturation = RRT_SATURATION * odt_saturation * RENODX_TONE_MAP_SATURATION;
   config.highlight_saturation = RENODX_TONE_MAP_HIGHLIGHT_SATURATION;
   config.dechroma = RENODX_TONE_MAP_BLOWOUT;
   config.shoulder_strength = SHOULDER_STRENGTH;
   // Map the LUT's top input to peak after grading.
+  float unused_slope;
   config.white_clip = max(
-      ApplyAnchoredTonalGrading(
-          0.18f * exp2(vanilla_plus::LUT_TOP_STOP),
-          config.anchor_in, config.anchor_out,
+      renodx::tonemap::psychov::custom_psycho37_ApplyAnchoredTonalGrading(
+          exp2(vanilla_plus::LUT_TOP_STOP),
           config.contrast, config.flare,
           config.highlight_contrast, config.shadow_contrast,
-          config.highlights, config.shadows),
+          config.highlights, config.shadows, unused_slope)
+          * config.anchor_out,
       config.anchor_out + 1e-6f);
   return config;
 }
 
 float3 ApplyToneMap(float3 bt709, Config config) {
-  // 1. Pre-grade RRT desaturation and Oklab L^3 tonal grading (keeping ungraded a, b).
-  float3 graded = 0.f;
-  float y_in = renodx::color::y::from::BT709(bt709);
-  if (y_in > 0.f) {
-    float3 rrt_bt709 = lerp(y_in.xxx, bt709, RRT_SATURATION);
-    float3 ok_in = renodx::color::oklab::from::BT709(rrt_bt709);
-    float l_in = max(ok_in.x, 0.f);
-    float graded_y = ApplyAnchoredTonalGrading(
-        l_in * l_in * l_in,
-        config.anchor_in, config.anchor_out,
-        config.contrast, config.flare,
-        config.highlight_contrast, config.shadow_contrast,
-        config.highlights, config.shadows);
-    if (graded_y > 0.f) {
-      float l_graded = renodx::math::Cbrt(graded_y);
-      graded = renodx::color::bt709::from::OkLab(float3(l_graded, ok_in.yz));
+  // 1. Stockman-CVRL LMS^(1/3) opponent response and saturation.
+  float3 source_ratio = max(mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_BT709_TO_LMS_D65, bt709), 0.f)
+                        / config.anchor_in;
+  float source_relative_yf = max(dot(YF_AXIS_WEIGHTS, source_ratio), 0.f);
+  if (all(source_ratio == 0.f) || source_relative_yf <= 0.f) return 0.f;
+
+  float gain;
+  float log_shoulder_factor;
+  float axis = renodx::tonemap::psychov::custom_psycho37_ScalarResponse(
+      source_relative_yf, config.anchor_out, config.peak, config.shoulder_strength, config.white_clip,
+      config.contrast, config.flare, config.highlight_contrast, config.shadow_contrast,
+      config.highlights, config.shadows, gain, log_shoulder_factor);
+  if (axis <= 0.f) return 0.f;
+  if (axis >= 1.f) return config.peak.xxx;
+
+  float effective_saturation = ComputeAnchoredSaturation(
+      source_relative_yf, config.saturation, config.highlight_saturation, config.dechroma);
+
+  // Cube-root opponent offset around Yf: d = k * ((LMS / Yf)^(1/3) - 1).
+  float3 cbrt_lms = select(source_ratio > 0.f, pow(source_ratio, 1.f / 3.f), 0.f)
+                    * rcp(pow(max(source_relative_yf, renodx::tonemap::psychov::CUSTOM_PSYCHO37_FLOAT_MIN_NORMAL),
+                              1.f / 3.f));
+  float3 d = (effective_saturation * gain) * (cbrt_lms - 1.f);
+  if (CUSTOMIZED_RED_HIGHLIGHT_SHIFT > 0.f && log_shoulder_factor < 1.f) {
+    float red_gap = max(d.x - d.y, 0.f);
+    float warm_gap = max(d.x - d.z, 0.f);
+    if (red_gap > 0.f && warm_gap > 0.f) {
+      float warm_weight = warm_gap / (red_gap + warm_gap);
+      d.y = d.x - red_gap * pow(max(log_shoulder_factor, 1e-12f),
+                                (float)(CUSTOMIZED_RED_HIGHLIGHT_SHIFT) * warm_weight);
     }
   }
+  if (renodx::math::Max(abs(d)) <= 1e-7f) {
+    return (axis * config.peak).xxx;
+  }
 
-  // 2. Highlight shoulder in custom primaries, converted to BT.2020.
-  float3 custom_graded = mul(BT709_TO_CUSTOM_PRIMARIES_MAT, graded);
-  float3 custom_shouldered = renodx::tonemap::CInfinityRollOff(
-      custom_graded, config.peak.xxx, config.anchor_out.xxx, config.shoulder_strength, config.white_clip.xxx);
-  float3 shouldered_bt2020 = mul(CUSTOM_PRIMARIES_TO_BT2020_MAT, custom_shouldered);
-
-  // 3. Anchored ODT and user saturation grading.
-  float3 bt2020 = ApplyAnchoredSaturationGrading(
-      shouldered_bt2020, y_in, config.anchor_in,
-      config.saturation, config.highlight_saturation, config.dechroma);
-
-  // 4. Unified constant-hue Oklab gamut compression into BT.2020 [0, peak]^3.
+  // 2. Unified 6-face Yf-preserving cube-root gamut compression into BT.2020 [0, peak]^3.
+  float final_s = 1.f;
   if (CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH > 0.f) {
-    float3 normalized_bt2020 = bt2020 / config.peak;
-    float3 ok = renodx::color::oklab::from::BT709(renodx::color::bt709::from::BT2020(normalized_bt2020));
-    if (ok.x <= 1e-5f) {
-      // Extreme high-peak shoulder expansion can push blue to negative L; clamp negatives and retry.
-      normalized_bt2020 = max(normalized_bt2020, 0.f);
-      ok = renodx::color::oklab::from::BT709(renodx::color::bt709::from::BT2020(normalized_bt2020));
-    }
+    float yf = axis;
+    float inv_hi = rcp(1.f - yf);
+    float inv_lo = -rcp(yf);
+    // Keep all cones non-negative: 1 + s * d >= 0.
+    float min_d = renodx::math::Min(d);
+    float s_cap = (min_d < -1e-6f) ? min(16.f, -rcp(min_d)) : 16.f;
 
-    float lightness = ok.x;
-    float chroma = length(ok.yz);
-    if (chroma > 1e-7f && lightness > 1e-5f) {
-      // Constant-hue ray from neutral anchor_l (constant-L in shadows, diagonal near peak white so L > 1 fits).
-      float anchor_l = clamp(lightness - 0.5f * lightness * lightness * chroma, 1e-5f, 1.f - 1e-6f);
-      float anchor_y = anchor_l * anchor_l * anchor_l;
-      float inv_upper_room = rcp(1.f - anchor_y);
-      float inv_lower_room = rcp(anchor_y);
-      float3 ray_lms = mul(OKLAB_TO_LMS_MAT, float3(lightness - anchor_l, ok.yz));
+    // Linearized seed at s = 0 along the cube-root opponent ray.
+    float3 dc0 = (3.f * yf) * (mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, d)
+                               - dot(YF_AXIS_WEIGHTS, d));
+    float3 sc0 = select(dc0 >= 0.f, inv_hi, inv_lo);
+    float3 fd0 = max(dc0 * sc0, 0.f);
+    float mx0 = max(renodx::math::Max(fd0), 1e-12f);
+    float3 u0 = fd0 / mx0;
+    float3 u0_2 = u0 * u0;
+    float3 u0_4 = u0_2 * u0_2;
+    float slope0 = mx0 * sqrt(sqrt(sqrt(dot(u0_4, u0_4))));
+    float s = clamp(rcp(max(slope0, 1e-12f)), 1e-6f, s_cap);
 
-      // Expand rgb(t) - anchor_y = t * (c1 + t * (c2 + t * c3)) once; c3 follows from t = 1.
-      float3 cubic_c1 = (3.f * anchor_l * anchor_l) * mul(OKLAB_LMS_TO_BT2020_MAT, ray_lms);
-      float3 cubic_c2 = (3.f * anchor_l) * mul(OKLAB_LMS_TO_BT2020_MAT, ray_lms * ray_lms);
-      float3 cubic_c3 = (normalized_bt2020 - anchor_y) - cubic_c1 - cubic_c2;
+    // Safeguarded Newton on H(s) = log(0.5 * (1 + ||face_distance||_8)) == 0.
+    float lo = 0.f;
+    float hi = s_cap;
+    bool has_hi = false;
+    [loop]
+    for (int i = 0; i < 6; ++i) {
+      float3 v = max(1.f + s * d, 0.f);
+      float3 v2 = v * v;
+      float3 ps = v2 * v;
+      float denom = dot(YF_AXIS_WEIGHTS, ps);
+      float3 c = (yf / denom) * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps);
+      float3 dps = (3.f * v2) * d;
+      float d_denom = dot(YF_AXIS_WEIGHTS, dps);
+      float3 dc = (yf / denom) * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, dps)
+                  - (d_denom / denom) * c;
 
-      // Quadratic-Taylor seed at t = 0: c1*t + c2*t^2 = face room.
-      float3 init_face_scale = select(cubic_c1 >= 0.f, inv_upper_room, -inv_lower_room);
-      float3 quad_a = cubic_c2 * init_face_scale;
-      float3 quad_b = cubic_c1 * init_face_scale;
-      float3 quad_den = quad_b + sqrt(max(quad_b * quad_b + 4.f * quad_a, 0.f));
-      float3 face_t = select(quad_den > 1e-12f, 2.f / max(quad_den, 1e-12f), 100.f);
-      float boundary_t = clamp(renodx::math::Min(face_t), 1e-4f, 100.f);
+      float3 delta = c - yf;
+      float3 scale = select(delta >= 0.f, inv_hi, inv_lo);
+      float3 fd = max(delta * scale, 0.f);
+      float mx = max(renodx::math::Max(fd), 1e-12f);
+      float3 u = fd / mx;
+      float3 u2 = u * u;
+      float3 u4 = u2 * u2;
+      float sum_p8 = dot(u4, u4);
+      float norm_p8 = sqrt(sqrt(sqrt(sum_p8)));
+      float dist = mx * norm_p8;
+      float ddist = dot(u4 * u2 * u, dc * scale) / max(sum_p8 / norm_p8, 1e-12f);
 
-      // Refine boundary_t with 3 Newton steps on the smooth 6-face norm ||face_distance||_8 == 1.
-      [unroll]
-      for (int i = 0; i < 3; ++i) {
-        float3 delta_bt2020 = boundary_t * (cubic_c1 + boundary_t * (cubic_c2 + boundary_t * cubic_c3));
-        float3 d_bt2020_dt = cubic_c1 + boundary_t * (2.f * cubic_c2 + 3.f * boundary_t * cubic_c3);
+      if (abs(dist - 1.f) <= 1e-6f || (s >= s_cap && dist < 1.f)) break;
 
-        float3 face_scale = select(delta_bt2020 >= 0.f, inv_upper_room, -inv_lower_room);
-        float3 face_distance = max(delta_bt2020 * face_scale, 0.f);
-        float max_distance = max(renodx::math::Max(face_distance), 1e-12f);
-        float3 unit_distance = face_distance / max_distance;
-        float3 d2 = unit_distance * unit_distance;
-        float3 d4 = d2 * d2;
-        float sum_p8 = dot(d4, d4);
-        float norm_p8 = sqrt(sqrt(sqrt(sum_p8)));
-        float distance_norm = max_distance * norm_p8;
-        float d_distance_dt = dot(d4 * d2 * unit_distance, d_bt2020_dt * face_scale) / max(sum_p8 / norm_p8, 1e-12f);
-        if (d_distance_dt > 1e-12f) {
-          boundary_t = max(boundary_t - (distance_norm - 1.f) / d_distance_dt, 1e-5f);
+      if (dist < 1.f) {
+        lo = max(lo, s);
+        if (ddist > 1e-6f) {
+          float s_cand = s - (1.f + dist) * log(0.5f * (1.f + dist)) / ddist;
+          s = has_hi
+                  ? ((s_cand >= lo && s_cand <= hi) ? s_cand : 0.5f * (lo + hi))
+                  : min(s_cand, min(s * 2.f, s_cap));
+        } else {
+          s = has_hi ? 0.5f * (lo + hi) : min(s * 1.5f, s_cap);
+        }
+      } else {
+        hi = min(hi, s);
+        has_hi = true;
+        if (ddist > 1e-6f) {
+          float s_cand = s - (1.f + dist) * log(0.5f * (1.f + dist)) / ddist;
+          s = (s_cand >= lo && s_cand <= hi) ? s_cand : 0.5f * (lo + hi);
+        } else {
+          s = 0.5f * (lo + hi);
         }
       }
-
-      // Thresholdless p = 8 roll-off along the ray: t / (t^8 + 1)^(1/8).
-      float inv_scale = rcp(max(boundary_t, 1.f));
-      float2 terms = float2(inv_scale, boundary_t * inv_scale);
-      float2 terms2 = terms * terms;
-      float2 terms4 = terms2 * terms2;
-      float compressed_t = terms.y * rsqrt(sqrt(sqrt(dot(terms4, terms4))));
-      float final_t = lerp(1.f, compressed_t, (float)(CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH));
-
-      float3 final_delta = final_t * (cubic_c1 + final_t * (cubic_c2 + final_t * cubic_c3));
-      bt2020 = (anchor_y + final_delta) * config.peak;
+      s = clamp(s, 1e-6f, s_cap);
     }
+
+    // Thresholdless p = 8 roll-off along the cube-root opponent ray: s / (s^8 + 1)^(1/8).
+    float inv_m = rcp(max(s, 1.f));
+    float2 terms = float2(inv_m, s * inv_m);
+    float2 terms2 = terms * terms;
+    float2 terms4 = terms2 * terms2;
+    float compressed_s = terms.y * rsqrt(sqrt(sqrt(dot(terms4, terms4))));
+    final_s = lerp(1.f, compressed_s, (float)(CUSTOMIZED_GAMUT_COMPRESSION_STRENGTH));
   }
 
+  // 3. Reconstruct BT.2020 once from the final cube-root opponent point.
+  // Because dot(YF_AXIS_WEIGHTS, LMS / Yf) == 1, max(d.x, d.y) >= 0 so denom_final >= 0.3017.
+  float3 v_final = max(1.f + final_s * d, 0.f);
+  float3 ps_final = v_final * v_final * v_final;
+  float3 bt2020 = (axis * config.peak / dot(YF_AXIS_WEIGHTS, ps_final))
+                  * mul(renodx::tonemap::psychov::CUSTOM_PSYCHO37_LMS_D65_TO_BT2020, ps_final);
   return clamp(bt2020, 0.f, config.peak);
 }
 }  // namespace customized
