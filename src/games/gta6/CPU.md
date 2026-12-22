@@ -101,8 +101,19 @@ settings, 0x149188cd0 + `index * 0x11e50`.
   `+0x13C` from byte `rdi + 0x11d5c`, `+0x11C` from `rdi + 0x11d60`,
   `+0x168` (chroma reference nits) = HDR ? mid-grey target : 4.8.
 - 0x14162ddb0 fills those render-settings fields each frame from the
-  globals 0x14ab49b0c-0x14ab49b3c (ODT saturation 0x14ab49b20), with no
-  mode index. The globals are in `.bss`; their writer wasn't found.
+  timecycle frame-current float array at 0x14ab49af8–0x14ab49b3c (indices
+  `0x36e`–`0x37f` in the 24-byte-per-entry `.rdata` descriptor table starting
+  at 0x1465c8c74), with no mode index:
+  - `0x376`–`0x377` (0x14ab49b18, 0x14ab49b1c): `postfx_aces_luminance_only_enabled` /
+    `postfx_aces_luminance_only_saturation` (default `0`).
+  - `0x378` (0x14ab49b20): `postfx_aces_saturation_compensation` (ODT
+    saturation, default `0.93`).
+  - `0x379`–`0x37b` (0x14ab49b24–0x14ab49b2c): `postfx_vibrancy_amount`
+    (ICtCp chroma boost, default `0`), `postfx_vibrancy_saturation_low`
+    (`0.02`) and `postfx_vibrancy_saturation_high` (`0.2`).
+  - `0x37c`–`0x37f` (0x14ab49b30–0x14ab49b3c): chroma-boost shadow range
+    (`0xd25b56a6`: `-4`, `0xe6322687`: `-2`) and highlight range
+    (`0x8f920f61`: `0.15`, `0x028fded7`: `2`).
 
 ## Settings menu
 

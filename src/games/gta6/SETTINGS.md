@@ -24,10 +24,13 @@ HDR is off, and no menu setting or timecycle variable changes these values:
 After building the preset, the per-frame code copies a few fields from the
 render settings: ODT saturation, luminance-only mode and blend, red modifier,
 glow, and the chroma boost with its ranges. They come from one set of
-globals in both modes, so HDR's parameters hold SDR's values. The captures
-showed the ACES values for these (saturation 0.93, red modifier and glow 1).
-Only dim surround (off in HDR) and the chroma-boost reference (the
-mid-grey target in HDR) differ by mode.
+timecycle globals in both modes, so HDR's parameters hold SDR's values. The
+exe defaults keep ACES saturation at 0.93 (`postfx_aces_saturation_compensation`)
+and the ICtCp chroma boost off (`postfx_vibrancy_amount = 0`); neither is set
+by any weather cycle or normal modifier, and only three cheat-code filter
+modifiers override them (see [Timecycle](#timecycle)). Captures also showed
+red modifier and glow at 1. Only dim surround (off in HDR) and the chroma-boost
+reference (the mid-grey target in HDR) differ by mode.
 
 ### Brightness
 
@@ -225,7 +228,20 @@ The variables near the tone map:
   don't, and no modifier does, so they are constant. They are close to ACES 1.3's (1.147, 1.264, 1.312;
   0.815, 0.803, 0.880; 1.2) but not equal; the LUT builders read the
   game's values.
-- `postfx_aces_luminance_only_*` and `postfx_aces_saturation_compensation`.
+- `postfx_aces_luminance_only_enabled` and
+  `postfx_aces_luminance_only_saturation`: default `0`; `0` in all weather
+  cycles and never set by any modifier.
+- `postfx_aces_saturation_compensation` (ODT saturation, exe default `0.93`)
+  and `postfx_vibrancy_*` (ICtCp chroma boost: `postfx_vibrancy_amount`
+  default `0`, `postfx_vibrancy_saturation_low` `0.02`,
+  `postfx_vibrancy_saturation_high` `0.2`, shadow range `-4` to `-2`,
+  highlight range `0.15` to `2`): unused by all weather cycles and normal
+  modifiers. Only three cheat-code filter modifiers touch them:
+  `Cheat_Code_01` and `CheatCODE_0` set `postfx_vibrancy_amount = 1` and
+  `postfx_aces_saturation_compensation = 1`; `CheatCODE_14` sets
+  `postfx_vibrancy_amount = 1`, `postfx_vibrancy_saturation_low = 0.02`,
+  `postfx_vibrancy_saturation_high = 0.6` and
+  `postfx_aces_saturation_compensation = 0.337197`.
 - `postfx_tonemap_filmic_*`, `postfx_tonemap_curve_cp0` to `cp9` and
   `postfx_tonemap_use_curve`: the unused filmic branch.
 - `postfx_contrast_amount` and `postfx_contrast_pivot` (0.18): the post
