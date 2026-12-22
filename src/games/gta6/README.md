@@ -534,14 +534,12 @@ The mod runs with the game in HDR.
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlight Intensity | Brightens or darkens highlights above mid grey (default 50). PhotocurrentDRT and PsychoV |
-| Highlight Definition | Raises or lowers contrast within highlights (default 50). PhotocurrentDRT only |
-| Shadow Brightness | Brightens or darkens shadows below mid grey (default 50). PhotocurrentDRT and PsychoV |
-| Shadow Softness | Lifts or deepens darker shadows (default 50). PhotocurrentDRT only |
-| Contrast | Raises or lowers contrast around mid grey (default 50). PhotocurrentDRT and PsychoV |
+| Highlights | Brightens or darkens highlights above mid grey (default 50, `0.5x..2.0x` exponential ratio). PhotocurrentDRT and PsychoV |
+| Shadows | Brightens or darkens shadows below mid grey (default 50, `0.5x..2.0x` exponential ratio; higher brightens). PhotocurrentDRT and PsychoV |
+| Contrast | Raises or lowers contrast around mid grey (default 50, `0.5x..2.0x` exponential ratio). PhotocurrentDRT and PsychoV |
 | Saturation | Adds or removes color everywhere (default 50). PhotocurrentDRT and PsychoV |
-| Blowout | Highlight blowout (default 0): takes highlight hue and saturation from a lower shoulder peak (down to half the shoulder range above mid grey) while keeping target-peak luminance. PhotocurrentDRT only |
-| Deep Shadow | Deep shadow flare (default 0), scaled as `value^5`; darkens the deepest shadows. PhotocurrentDRT only |
+| Blowout | Highlight blowout (default 0): takes highlight hue and saturation from a lower stops-space shoulder peak (`peak_stops * lerp(1, 0.75, blowout)`) while keeping target-peak luminance. PhotocurrentDRT only |
+| Deep Shadow | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotocurrentDRT only |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -623,19 +621,20 @@ black crush and with its top at Peak Brightness:
 **PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`, standalone with no
 includes) exposes `ApplyBT709`, `ApplyBT2020`, and `ApplyAP1` (diffuse-white-
 relative input and output; GTA VI calls `ApplyAP1` directly) in place of the
-RRT and tone scale; GTA VI's Vanilla+-fitted defaults and config setup
+RRT and tone scale; GTA VI's defaults and config setup
 (including `config.exposure` and `config.gamut_to_xyz`) live in
 `tonemap/tonemap.hlsli`:
 
-- Per-cone CIE CAM16 `M16` anchored tonal grading and inlined
-  `CInfinityRollOff` shoulder at strength 1.5 (reaching the
-  peak at the tone-map LUT's input top, +8.14 stops) for emergent
-  Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
-  combined RRT (`0.96`) and ODT (`0.93`) saturation plus user saturation
-  applied in `M16^(1/3)` around `Yf`. When Blowout > 0, the `M16^(1/3)`
-  chromaticity is taken from a second `CInfinityRollOff` at
-  `anchor_out + (peak - anchor_out) * 2^(-blowout)` while keeping target-peak
-  `Yf`.
+- Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored grading and
+  highlight shoulder (`LogNormalRamp` + `ApplyHighlightShoulder`, zero
+  cross-anchor bleed between shadows, mid grey, highlights, and peak; reaching
+  the peak at the tone-map LUT's input top, +8.14 stops, and stretching smoothly
+  upward when `white_clip` maps below `peak`) for emergent Bezold–Brücke shifts
+  and cusp-aware highlight desaturation, followed by combined RRT (`0.96`) and
+  ODT (`0.93`) saturation plus user saturation applied in `M16^(1/3)` around
+  `Yf`. When Blowout > 0, the `M16^(1/3)` chromaticity re-runs
+  `ApplyHighlightShoulder` at `peak_stops * lerp(1, 0.75, blowout)` while
+  keeping target-peak `Yf`.
 - Unified 6-face `Yf`-preserving cube-root gamut compression into an arbitrary
   D65 target gamut (`config.gamut_to_xyz`, with `GAMUT_BT709`, `GAMUT_DCI_P3`,
   `GAMUT_BT2020`, and `CreateGamutFromPrimaries`) decoupling the `q = 32`
@@ -649,20 +648,15 @@ RRT and tone scale; GTA VI's Vanilla+-fitted defaults and config setup
   headroom-capped to `peak`) and `[0, peak]` clamp. PhotocurrentDRT skips the
   game's luminance-only mode.
 
-Its defaults start from a fit to Vanilla+:
+Its defaults start from Vanilla+'s mid grey and slope:
 
-- Mid grey at Vanilla+'s value, with 0.94 of its slope there (1.5565 in
-  log-log). Anchored contrast eases that slope off above mid grey. Both
-  carry the dark → dim surround power, so they land where they would
-  after it.
-- Shadows 0.53, fitted to Vanilla+ in PQ over Game Brightness 100 to 300
-  and peaks 400 to 10000 nits, weighted to match most closely up to Game
-  Brightness.
-- Shadow softness 0.9 (mapped to `shadow_contrast = 2 - softness`) and
-  highlight definition 0.9, along with the 0.94 contrast and strength 1.5,
-  tuned by eye. The sliders offset or scale these.
-- Highlight intensity 0.52, fixed across peaks (the 400-nit peak /
-  100-nit Game Brightness value).
+- Mid grey at Vanilla+'s value and slope (`1.5565` in log-log), carrying the
+  dark → dim surround power.
+- `highlights = 1.0` (scaled by the `Highlights` ratio slider),
+  `shadows = 1 / 1.12` (scaled by `Shadows`), `highlight_rolloff = 1.0`,
+  and `white_clip = quasilog::Decode(1.0).x` (`50.80` linear; standalone
+  `CreateConfig()` defaults to `highlight_rolloff = 0.58`, `white_clip = 100.0`).
+- Grading ramp constants `GRADE_PIVOT_STOPS = 2.5` and `GRADE_SIGMA = 0.65`.
 - Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
   in PhotocurrentDRT.
 
@@ -676,8 +670,7 @@ tone scale:
   `cone_response_exponent = vanilla_plus::MID_SLOPE * surround_gamma`.
 - Uses Test37's native `highlights`, `shadows`, `contrast`, and `purity_scale`
   (`Saturation`) sliders (with `Exposure` and `Peak Brightness`);
-  `Highlight Definition`, `Shadow Softness`, `Blowout`, `Deep Shadow`, and
-  `Gamut Target` are PhotocurrentDRT only.
+  `Blowout`, `Deep Shadow`, and `Gamut Target` are PhotocurrentDRT only.
 - Uses Test37's default folded Log 1-Step (`C0 SafeQuad`) gamut fit to BT.2020
   (`gamut_smoothness = 2`).
 
@@ -753,17 +746,16 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
-- PhotocurrentDRT: on WARP (`CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper`,
-  64³ LUT), top grey reaches 1000 and 10000 nits (within 2e-5 of peak) at
-  peaks 1000 and 10000 nits at default sliders, with Highlight Intensity /
-  Shadow Brightness at 0.5, and with any one slider at its extreme (0 or 2;
-  Blowout and Deep Shadow at 1). Every texel stays inside BT.2020
-  `[0, peak]` (min 0.00000) with 0 NaNs and 0 Infs.
-- PsychoV: its greys on WARP match PhotocurrentDRT's within 2e-6 of the peak at
-  1000/203 and 2e-5 at 10000/203, and reach the peak at the LUT top. Over
-  the same grid, nothing leaves BT.2020 or passes the peak at the default
-  sliders or with any one slider at its extreme (0 or 2; Deep
-  Shadow at 1), and none gives NaN or Inf.
+- PhotocurrentDRT: float32 sweep across 203–10000 nits and the full grading,
+  flare, roll-off, blowout, and white-clip parameter space gives 0 NaNs and
+  0 Infs, anchor preservation within 2e-10, exact 0 cross-anchor bleed, and
+  exact peak reach at `white_clip` (including clip-below-peak stretch);
+  standalone `photocurrent_drt.hlsli` compiles warning-free under DXC
+  (`ps_6_6` HV2021, `ps_6_0` HV2018) and FXC (`ps_5_0`).
+- PsychoV: runs unmodified original Test37 (`tonemap/psychov/test37.hlsli` and
+  `radial37.hlsli`, include paths only), anchored to `0.18` in and Vanilla+'s
+  post-surround mid grey out with `cone_response_exponent = MID_SLOPE *
+  surround_gamma` and BT.2020 gamut fit.
 - The composites and the late composite: bit-exact on WARP, each over 64
   random sets of textures, LUTs and parameters that toggle every branch;
   where the game's soft-light grain gives NaN, Vanilla does too. On a GPU,

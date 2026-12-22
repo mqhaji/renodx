@@ -55,13 +55,11 @@ static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightn
 static const uint ODT_PHOTOCURRENT_DRT = 4;  // RenoDX: PhotocurrentDRT on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, anchored to Vanilla+'s mid grey and slope
 
-// PhotocurrentDRT defaults fitted to Vanilla+.
-static const float PHOTOCURRENT_DRT_CONTRAST = vanilla_plus::MID_SLOPE * 0.94f;
-static const float PHOTOCURRENT_DRT_SHADOW_BRIGHTNESS = 0.53f;
-static const float PHOTOCURRENT_DRT_SHADOW_SOFTNESS = 0.9f;
-static const float PHOTOCURRENT_DRT_HIGHLIGHT_DEFINITION = 0.9f;
-static const float PHOTOCURRENT_DRT_SHOULDER_STRENGTH = 1.5f;
-static const float PHOTOCURRENT_DRT_HIGHLIGHT_INTENSITY = 0.52f;
+// PhotocurrentDRT defaults matched to Vanilla+'s mid grey and slope.
+static const float PHOTOCURRENT_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
+static const float PHOTOCURRENT_DRT_HIGHLIGHTS = 1.f;
+static const float PHOTOCURRENT_DRT_SHADOWS = 1.f / 1.12f;
+static const float PHOTOCURRENT_DRT_HIGHLIGHT_ROLLOFF = 1.f;
 static const float PHOTOCURRENT_DRT_RRT_SATURATION = 0.96f;
 
 // The tone map's values that depend on the display rather than the grade.
@@ -263,20 +261,13 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       drt.peak = max(RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS, drt.anchor_out + 1e-6f);
       drt.exposure = RENODX_TONE_MAP_EXPOSURE;
       drt.contrast = PHOTOCURRENT_DRT_CONTRAST * surround_gamma * RENODX_TONE_MAP_CONTRAST;
-      drt.flare = pow(RENODX_TONE_MAP_DEEP_SHADOW, 5.f);
-      drt.highlight_contrast = PHOTOCURRENT_DRT_HIGHLIGHT_DEFINITION * RENODX_TONE_MAP_HIGHLIGHT_DEFINITION;
-      drt.shadow_contrast = 2.f - (PHOTOCURRENT_DRT_SHADOW_SOFTNESS + RENODX_TONE_MAP_SHADOW_SOFTNESS - 1.f);
-      drt.highlights = PHOTOCURRENT_DRT_HIGHLIGHT_INTENSITY + RENODX_TONE_MAP_HIGHLIGHT_INTENSITY - 1.f;
-      drt.shadows = PHOTOCURRENT_DRT_SHADOW_BRIGHTNESS + RENODX_TONE_MAP_SHADOW_BRIGHTNESS - 1.f;
+      drt.highlights = PHOTOCURRENT_DRT_HIGHLIGHTS * RENODX_TONE_MAP_HIGHLIGHTS;
+      drt.shadows = PHOTOCURRENT_DRT_SHADOWS * RENODX_TONE_MAP_SHADOWS;
+      drt.flare = RENODX_TONE_MAP_FLARE;
+      drt.highlight_rolloff = PHOTOCURRENT_DRT_HIGHLIGHT_ROLLOFF;
+      drt.white_clip = quasilog::Decode(1.f).x;
       drt.saturation = PHOTOCURRENT_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;
-      drt.shoulder_strength = PHOTOCURRENT_DRT_SHOULDER_STRENGTH;
-      float top_graded = photocurrent_drt::ApplyAnchoredTonalGrading(
-                             exp2(vanilla_plus::LUT_TOP_STOP).xxx,
-                             drt.contrast, drt.flare,
-                             drt.highlight_contrast, drt.shadow_contrast,
-                             drt.highlights, drt.shadows).x;
-      drt.white_clip = max(top_graded * drt.anchor_out, drt.anchor_out + 1e-6f);
       if (RENODX_TONE_MAP_GAMUT_TARGET == TONE_MAP_GAMUT_TARGET_DCI_P3) {
         drt.gamut_to_xyz = photocurrent_drt::GAMUT_DCI_P3;
       } else if (RENODX_TONE_MAP_GAMUT_TARGET == TONE_MAP_GAMUT_TARGET_BT2020 || RENODX_DISPLAY_RED_PRIMARY.y <= 0.f) {
@@ -294,8 +285,8 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       pv.anchor_out = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, surround_gamma);
       pv.peak = max(RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS, pv.anchor_out + 1e-6f);
       pv.exposure = RENODX_TONE_MAP_EXPOSURE;
-      pv.highlights = RENODX_TONE_MAP_HIGHLIGHT_INTENSITY;
-      pv.shadows = RENODX_TONE_MAP_SHADOW_BRIGHTNESS;
+      pv.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
+      pv.shadows = RENODX_TONE_MAP_SHADOWS;
       pv.contrast = RENODX_TONE_MAP_CONTRAST;
       pv.saturation = RENODX_TONE_MAP_SATURATION;
       pv.cone_response_exponent = vanilla_plus::MID_SLOPE * surround_gamma;

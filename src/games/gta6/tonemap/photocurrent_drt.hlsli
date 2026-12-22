@@ -17,11 +17,12 @@
 #endif
 
 // PhotocurrentDRT: Standalone per-cone CIE CAM16 M16 display rendering transform.
-// Applies per-cone anchored tonal grading and C-infinity shoulder (emergent
-// Bezold-Brucke shifts and cusp-aware highlight desaturation), saturation,
-// highlight blowout, 6-face Yf-preserving gamut compression into an arbitrary
-// D65 target gamut (q = 32 hull, asymmetric p = 16 / 8 roll-off), and
-// 3-pathway cortical H-K luminance compensation.
+// Applies per-cone Unified Log-Normal C-infinity anchored grading and highlight
+// shoulder (zero cross-anchor bleed, emergent Bezold-Brucke shifts, and
+// cusp-aware highlight desaturation), saturation, stops-native highlight
+// blowout, 6-face Yf-preserving gamut compression into an arbitrary D65 target
+// gamut (q = 32 hull, asymmetric p = 16 / 8 roll-off), and 3-pathway cortical
+// H-K luminance compensation.
 //
 // Zero external includes. Entry points: ApplyBT709, ApplyBT2020, ApplyAP1
 // (diffuse-white-relative input and output).
@@ -170,45 +171,49 @@ float3x3 CreateGamutFromPrimaries(float2 red_xy, float2 green_xy, float2 blue_xy
       primaries[2] * scale);
 }
 
-float3 CInfinityTransition(float3 position) {
-  const bool3 interior = abs(position - 0.5f) < 0.5f;
-  const float3 t = Select3(interior, position, 0.5f.xxx);
-  const float3 value = rcp(1.f + exp2((1.f - 2.f * t) / (t * (1.f - t))));
-  return Select3(interior, value, saturate(position));
+// 5-coeff rational tanh fit for erf(u / sqrt(2)) (max error 1.44e-6); clamped
+// to [-5.5, 5.5] where erf is exact +/-1 in float32 to avoid tanh INF/INF NaN.
+float3 NormalCdf(float3 u) {
+  float3 x = clamp(u * 0.7071067812f, -5.5f, 5.5f);
+  float3 x2 = x * x;
+  float3 arg = x * mad(x2, mad(x2, 0.0365043f, 0.3982305f), 1.128388f)
+               * rcp(mad(x2, mad(x2, 0.0084701f, 0.261925f), 1.f));
+  return mad(0.5f, tanh(arg), 0.5f);
 }
 
-// Identity through anchor with a C-infinity join; maps clip to peak and stays flat above.
-float3 CInfinityRollOff(float3 color, float3 peak, float3 anchor, float compression_strength, float3 clip) {
-  float3 shoulder_range = peak - anchor;
-  float3 clip_range = clip - anchor;
-  float3 clipped_distance = min(max(color - anchor, 0.f), clip_range);
-  float3 remaining_distance = clip_range - clipped_distance;
-  float3 denom = abs(clip - peak) * clipped_distance;
-  float3 inverse_position = Select3(denom == 0.f, 0.f.xxx, (shoulder_range * remaining_distance) / denom);
-  float3 flat_weight = exp2(-inverse_position * rcp(compression_strength));
-  float3 transition = clipped_distance * flat_weight * rcp(clip_range * (flat_weight + inverse_position));
-  return mad(peak - clip, transition, min(color, clip));
+// Integral of the log-normal CDF Phi(ln(t / pivot) / sigma); C-infinity flat
+// at t = 0 with slope 0 -> 1 (exact 0.5 at t = pivot).
+float3 LogNormalRamp(float3 t, float pivot, float sigma) {
+  const bool3 pos = t > 0.f;
+  float3 safe_t = Select3(pos, t, 1.f.xxx);
+  float3 z = log(safe_t * rcp(pivot)) * rcp(sigma);
+  float3 value = safe_t * NormalCdf(z)
+                 - (pivot * exp(0.5f * sigma * sigma)) * NormalCdf(z - sigma);
+  return Select3(pos, value, 0.f.xxx);
 }
 
 // ---------------------------------------------------------------------------
 // 3. Configuration
 // ---------------------------------------------------------------------------
 
+// Callers must enforce valid parameter ranges:
+//   peak > anchor_out > 0, anchor_in > 0, white_clip > anchor_in, exposure > 0,
+//   contrast > 0, highlights > 0, shadows > 0 (higher = brighter),
+//   flare in [0, 1.5], highlight_rolloff in [0.2, 1.0],
+//   saturation >= 0, blowout in [0, 1].
 struct Config {
   float peak;
   float anchor_in;
   float anchor_out;
   float exposure;
   float contrast;
-  float flare;
-  float highlight_contrast;
-  float shadow_contrast;
   float highlights;
   float shadows;
+  float flare;
+  float highlight_rolloff;
+  float white_clip;
   float saturation;
   float blowout;
-  float shoulder_strength;
-  float white_clip;
   float3x3 gamut_to_xyz;  // D65 target RGB -> CIE XYZ (use GAMUT_* or CreateGamutFromPrimaries)
 };
 
@@ -216,18 +221,16 @@ Config CreateConfig(float peak = 1000.f / 203.f) {
   Config config;
   config.anchor_in = 0.18f;
   config.anchor_out = 0.18f;
-  config.peak = max(peak, config.anchor_out + 1e-6f);
+  config.peak = peak;
   config.exposure = 1.f;
   config.contrast = 1.f;
-  config.flare = 0.f;
-  config.highlight_contrast = 1.f;
-  config.shadow_contrast = 1.f;
   config.highlights = 1.f;
   config.shadows = 1.f;
+  config.flare = 0.f;
+  config.highlight_rolloff = 0.58f;
+  config.white_clip = 100.f;
   config.saturation = 1.f;
   config.blowout = 0.f;
-  config.shoulder_strength = 1.5f;
-  config.white_clip = 100.f;
   config.gamut_to_xyz = GAMUT_BT2020;
   return config;
 }
@@ -236,70 +239,18 @@ Config CreateConfig(float peak = 1000.f / 203.f) {
 // 4. Tone-mapping stages
 // ---------------------------------------------------------------------------
 
-// Vectorized C-infinity anchored tonal grading (contrast, flare, highlight/shadow contrast and intensity).
-float3 ApplyAnchoredTonalGrading(
-    float3 normalized, float contrast, float flare,
-    float highlight_contrast, float shadow_contrast, float highlights, float shadows) {
-  const bool3 pos = normalized > 0.f;
-  float3 graded = Select3(pos, normalized, 1.f.xxx);
+static const float GRADE_PIVOT_STOPS = 2.5f;
+static const float GRADE_SIGMA = 0.65f;
 
-  [branch]
-  if (contrast != 1.f || flare > 0.f) {
-    float3 exponent = contrast.xxx;
-    [branch]
-    if (flare > 0.f) {
-      const bool3 shadow = graded < 1.f;
-      const float3 distance = Select3(shadow, 1.f - graded, 1.f.xxx);
-      const float3 weight = Select3(shadow, exp2(-graded / distance), 0.f.xxx);
-      exponent *= 1.f + weight * flare / (graded + flare);
-    }
-    const float3 stops = log2(graded);
-    const float3 highlight_stops = max(stops, 0.f);
-    const float3 displacement = (contrast - 1.f) * highlight_stops;
-    const float3 magnitude = abs(displacement);
-    const float3 weight = Select3(magnitude > 0.f, exp2(-rcp(magnitude)), 0.f.xxx);
-    const float3 output_highlights = highlight_stops + displacement / mad(magnitude, weight, 1.f);
-    graded = exp2(mad(exponent, min(stops, 0.f), output_highlights));
-  }
-
-  [branch]
-  if (highlight_contrast != 1.f && any(graded > 1.f)) {
-    const float3 distance = max(graded - 1.f, 0.f);
-    const float3 squared = distance * distance;
-    const float3 weight = Select3(squared > 0.f, exp2(-rcp(squared)), 0.f.xxx);
-    const float3 flat_distance = (1.f + squared) * weight;
-    graded += distance * (pow(1.f + flat_distance, 0.5f * (highlight_contrast - 1.f)) - 1.f);
-  }
-
-  [branch]
-  if (shadow_contrast != 1.f && any(graded < 1.f)) {
-    const float3 distance = saturate(1.f - graded);
-    const float3 squared = distance * distance;
-    const float3 weight = Select3(squared > 0.f, exp2(1.f - rcp(squared)), 0.f.xxx);
-    graded *= pow(1.f + squared * distance * weight, 1.f - shadow_contrast);
-  }
-
-  [branch]
-  if (highlights != 1.f || shadows != 1.f) {
-    const float inverse_range = 1.f / 7.f;
-    const float3 stops = log2(max(graded, FLOAT_MIN_NORMAL));
-    float3 displacement = 0.f;
-    [branch]
-    if (highlights != 1.f && any(stops > 1.f)) {
-      const float adjustment = highlights - 1.f;
-      const float amount = adjustment * mad(1.5f, abs(adjustment), 0.5f);
-      displacement += amount * CInfinityTransition((stops - 1.f) * inverse_range);
-    }
-    [branch]
-    if (shadows != 1.f && any(stops < -1.f)) {
-      const float adjustment = shadows - 1.f;
-      const float amount = adjustment * mad(1.5f, abs(adjustment), 0.5f);
-      displacement += amount * CInfinityTransition((-1.f - stops) * inverse_range);
-    }
-    graded *= exp2(displacement);
-  }
-
-  return Select3(pos, graded, 0.f.xxx);
+// Log-normal survival shoulder mapping [0, clip_stops] -> [0, peak_stops]
+// (compresses when clip_stops > peak_stops, stretches when below), flat above.
+float3 ApplyHighlightShoulder(float3 stops, float peak_stops, float clip_stops, float rolloff) {
+  float pivot = min(clip_stops, peak_stops) * exp(-0.5f * rolloff * rolloff);
+  float k = (clip_stops - peak_stops) * rcp(LogNormalRamp(clip_stops.xxx, pivot, rolloff).x);
+  float3 pos_stops = max(stops, 0.f);
+  float3 rolled = pos_stops - k * LogNormalRamp(pos_stops, pivot, rolloff);
+  float3 shoulder = Select3(stops >= clip_stops, peak_stops.xxx, rolled);
+  return Select3(stops > 0.f, shoulder, stops);
 }
 
 // Helmholtz-Kohlrausch luminance ratio Y_HK,orig / Y_HK,final from 3-pathway
@@ -323,17 +274,34 @@ float ComputeHKLuminanceRatio(float3 d, float final_s) {
 
 // Core transform operating on non-negative D65-normalized M16 cones; returns D65 CIE XYZ.
 float3 ApplyCore(float3 m16_in, Config config) {
-  // 1. Per-cone CAM16 M16 tonal grading and C-infinity shoulder (emergent Bezold-Brucke).
+  // 1. Per-cone CAM16 M16 Unified Log-Normal grading and shoulder (emergent Bezold-Brucke).
   if (all(m16_in == 0.f)) return 0.f;
 
-  float3 m16_graded = ApplyAnchoredTonalGrading(
-                          m16_in, config.contrast, config.flare,
-                          config.highlight_contrast, config.shadow_contrast,
-                          config.highlights, config.shadows)
-                      * config.anchor_out;
-  float3 m16_out = CInfinityRollOff(
-      m16_graded, config.peak.xxx, config.anchor_out.xxx,
-      config.shoulder_strength, config.white_clip.xxx);
+  const bool3 pos = m16_in > 0.f;
+  float3 safe_m16 = Select3(pos, m16_in, 1.f.xxx);
+  float3 stops = log2(safe_m16);
+
+  float c = config.contrast;
+  float c_h = c * config.highlights;
+  float c_s = c * rcp(config.shadows);
+  float3 grade_ramp = LogNormalRamp(abs(stops), GRADE_PIVOT_STOPS, GRADE_SIGMA);
+  float3 flare_term = 0.f;
+  [branch]
+  if (config.flare > 0.f && any(stops < 0.f)) {
+    float flare_pivot = 3.f - 2.f * log2(config.flare);
+    flare_term = LogNormalRamp(-stops, flare_pivot, GRADE_SIGMA);
+  }
+  float3 graded_stops = Select3(
+      stops >= 0.f,
+      c * stops + (c_h - c) * grade_ramp,
+      -(c * (-stops) + (c_s - c) * grade_ramp + flare_term));
+
+  float peak_stops = log2(config.peak / config.anchor_out);
+  float clip_in_stops = log2(config.white_clip / config.anchor_in);
+  float clip_stops = c * clip_in_stops
+                     + (c_h - c) * LogNormalRamp(clip_in_stops.xxx, GRADE_PIVOT_STOPS, GRADE_SIGMA).x;
+  float3 out_stops = ApplyHighlightShoulder(graded_stops, peak_stops, clip_stops, config.highlight_rolloff);
+  float3 m16_out = Select3(pos, config.anchor_out * exp2(out_stops), 0.f.xxx);
 
   float yf_out = dot(YF_AXIS_WEIGHTS, m16_out);
   if (yf_out <= 0.f) return 0.f;
@@ -343,18 +311,18 @@ float3 ApplyCore(float3 m16_in, Config config) {
   float3 m16_chroma = m16_out;
   float yf_chroma = yf_out;
   [branch]
-  if (config.blowout > 0.f && any(m16_graded > config.anchor_out)) {
-    float blowout_peak = config.anchor_out + (config.peak - config.anchor_out) * exp2(-saturate(config.blowout));
-    m16_chroma = CInfinityRollOff(
-        m16_graded, blowout_peak.xxx, config.anchor_out.xxx,
-        config.shoulder_strength, config.white_clip.xxx);
+  if (config.blowout > 0.f && any(graded_stops > 0.f)) {
+    float blowout_peak_stops = peak_stops * lerp(1.f, 0.75f, config.blowout);
+    float3 chroma_stops = ApplyHighlightShoulder(
+        graded_stops, blowout_peak_stops, clip_stops, config.highlight_rolloff);
+    m16_chroma = Select3(pos, config.anchor_out * exp2(chroma_stops), 0.f.xxx);
     yf_chroma = dot(YF_AXIS_WEIGHTS, m16_chroma);
   }
 
   // Cube-root opponent offset around Yf in M16: d = sat * ((M16 / Yf)^(1/3) - 1).
   float inv_yf_chroma = rcp(max(yf_chroma, FLOAT_MIN_NORMAL));
   float3 cbrt_m16 = Select3(m16_chroma > 0.f, pow(max(m16_chroma * inv_yf_chroma, 0.f), 1.f / 3.f), 0.f.xxx);
-  float3 d = max(config.saturation, 0.f) * (cbrt_m16 - 1.f);
+  float3 d = config.saturation * (cbrt_m16 - 1.f);
   if (Max3(abs(d)) <= 1e-7f) {
     return (axis * config.peak) * D65_XYZ;
   }
