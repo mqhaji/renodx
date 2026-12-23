@@ -30,8 +30,8 @@ float4 main(
       float3 white = 1.f;
 
       if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PHOTOCURRENT_DRT) {
-        to_space = mul(photocurrent_drt::BT709_TO_M16, renodx::color::AP1_TO_BT709_MAT);
-        to_bt709 = photocurrent_drt::M16_TO_BT709;
+        to_space = mul(photocurrent_drt::BT709_TO_M16_MAT, renodx::color::AP1_TO_BT709_MAT);
+        to_bt709 = photocurrent_drt::M16_TO_BT709_MAT;
         white = photocurrent_drt::WHITE_M16;
       } else if (RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV) {
         to_space = mul(renodx::tonemap::psychov::PSYCHO37_BT709_TO_LMS, renodx::color::AP1_TO_BT709_MAT);

@@ -75,9 +75,9 @@ struct ToneMapConfig {
   float reference_nits;     // the chroma boost's mid grey
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
-  vanilla_plus::Curve vanilla_plus_curve;            // ODT_VANILLA_PLUS only
-  photocurrent_drt::Config photocurrent_drt_config;  // ODT_PHOTOCURRENT_DRT only
-  psychov::Config psychov_config;                    // ODT_PSYCHOV only
+  vanilla_plus::Curve vanilla_plus_curve;                    // ODT_VANILLA_PLUS only
+  photocurrent_drt::PreparedConfig photocurrent_drt_config;  // ODT_PHOTOCURRENT_DRT only
+  psychov::Config psychov_config;                            // ODT_PSYCHOV only
 };
 
 float ApplyOdtToneScale(float x, ToneMapConfig config, SlotBuffer params) {
@@ -150,7 +150,8 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
 
   float3 tonemapped;
   if (config.odt == ODT_PHOTOCURRENT_DRT) {
-    tonemapped = vanilla_plus::SDR_WHITE * photocurrent_drt::ApplyAP1(mul(renodx::color::AP0_TO_AP1_MAT, aces), config.photocurrent_drt_config);
+    tonemapped = vanilla_plus::SDR_WHITE * photocurrent_drt::ApplyAP1(
+        mul(renodx::color::AP0_TO_AP1_MAT, aces), config.photocurrent_drt_config);
   } else if (config.odt == ODT_PSYCHOV) {
     static const float3x3 AP0_TO_BT709_MAT = mul(renodx::color::AP1_TO_BT709_MAT, renodx::color::AP0_TO_AP1_MAT);
     float3 bt709 = mul(AP0_TO_BT709_MAT, aces);
@@ -273,15 +274,8 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       drt.white_clip = quasilog::Decode(1.f).x;
       drt.saturation = PHOTOCURRENT_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;
-      if (RENODX_TONE_MAP_GAMUT_TARGET == TONE_MAP_GAMUT_TARGET_DCI_P3) {
-        drt.gamut_to_xyz = photocurrent_drt::GAMUT_DCI_P3;
-      } else if (RENODX_TONE_MAP_GAMUT_TARGET == TONE_MAP_GAMUT_TARGET_BT2020 || RENODX_DISPLAY_RED_PRIMARY.y <= 0.f) {
-        drt.gamut_to_xyz = photocurrent_drt::GAMUT_BT2020;
-      } else {
-        drt.gamut_to_xyz = photocurrent_drt::CreateGamutFromPrimaries(
-            RENODX_DISPLAY_RED_PRIMARY, RENODX_DISPLAY_GREEN_PRIMARY, RENODX_DISPLAY_BLUE_PRIMARY);
-      }
-      config.photocurrent_drt_config = drt;
+      drt.gamut_to_xyz = RENODX_TONE_MAP_GAMUT_TO_XYZ;
+      config.photocurrent_drt_config = photocurrent_drt::PrepareConfig(drt, RENODX_TONE_MAP_M16_TO_TARGET);
     } else if (use_psychov) {
       config.odt = ODT_PSYCHOV;
       float surround_gamma = params.Float(PARAM_SURROUND_GAMMA);
