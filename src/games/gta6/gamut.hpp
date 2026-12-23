@@ -19,7 +19,7 @@ namespace gamut {
 using Matrix = std::array<float, 9>;
 
 // clang-format off
-constexpr Matrix DISPLAYP3 = {
+constexpr Matrix DCI_P3 = {
      0.4865709486f,  0.2656676932f,  0.1982172852f,
      0.2289745641f,  0.6917385218f,  0.0792869141f,
      0.0000000000f,  0.0451133819f,  1.0439443689f};
@@ -121,7 +121,7 @@ inline DetectedEdid DetectFromOutputDesc(const DXGI_OUTPUT_DESC1& desc) {
 inline void WriteToShaderInjection(int gamut_target, const Matrix& edid_gamut_to_xyz, ShaderInjectData* data) {
   const Matrix* selected = &edid_gamut_to_xyz;
   switch (gamut_target) {
-    case TONE_MAP_GAMUT_TARGET_DCI_P3: selected = &DISPLAYP3; break;
+    case TONE_MAP_GAMUT_TARGET_DCI_P3: selected = &DCI_P3; break;
     case TONE_MAP_GAMUT_TARGET_BT2020: selected = &BT2020; break;
     default:                           break;
   }

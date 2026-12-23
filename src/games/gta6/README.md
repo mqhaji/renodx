@@ -540,7 +540,7 @@ The mod runs with the game in HDR.
 | Contrast | Raises or lowers contrast around mid grey (default 50). PhotopicDRT and PsychoV |
 | Saturation | Adds or removes color everywhere (default 50). PhotopicDRT and PsychoV |
 | Blowout | Highlight blowout (default 0): attenuates `M16^(1/3)` opponent chroma by the analytic highlight-shoulder compression (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping target-peak `Yf`. PhotopicDRT only |
-| Deep Shadow | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotopicDRT only |
+| Flare | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotopicDRT only |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -687,7 +687,7 @@ tone scale:
   surround_gamma` (`1.3181` log-slope at `f(x) = 0.18`).
 - Uses Test37's native `highlights`, `shadows`, `contrast`, and `purity_scale`
   (`Saturation`) sliders (with `Exposure` and `Peak Brightness`);
-  `Blowout`, `Deep Shadow`, and `Gamut Target` are PhotopicDRT only.
+  `Blowout`, `Flare`, and `Gamut Target` are PhotopicDRT only.
 - Uses Test37's default folded Log 1-Step (`C0 SafeQuad`) gamut fit to BT.2020
   (`gamut_smoothness = 2`).
 
