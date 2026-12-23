@@ -53,17 +53,12 @@ static const uint ODT_SSTS = 1;              // ACES 1.1 SSTS from the parameter
 static const uint ODT_C9_48_NITS = 2;        // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightness, without the black crush
 static const uint ODT_PHOTOPIC_DRT = 4;      // RenoDX: PhotopicDRT on the scene, shaped after Vanilla+
-static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR ACES at 0.18 output
+static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR's mid gray and slope
 
 // PhotopicDRT defaults matched to SDR's mid gray and slope.
 static const float PHOTOPIC_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
 static const float PHOTOPIC_DRT_SHADOWS = 0.92f;
 static const float PHOTOPIC_DRT_RRT_SATURATION = 0.96f;
-
-// PsychoV-37 defaults matched to SDR ACES 1.0 where f(0.26470) = 0.18
-// (pre-tonemap exposure drop, neutral 0.18/0.18 anchors, and log-slope there).
-static const float PSYCHOV_EXPOSURE_SCALE = 0.68001f;
-static const float PSYCHOV_MID_SLOPE = 1.3435f;
 
 // The tone map's values that depend on the display rather than the grade.
 struct ToneMapConfig {
@@ -280,12 +275,24 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       pv.anchor_in = QUASI_LOG_GRAY;
       pv.anchor_out = QUASI_LOG_GRAY;
       pv.peak = max(RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS, pv.anchor_out + 1e-6f);
-      pv.exposure = PSYCHOV_EXPOSURE_SCALE * RENODX_TONE_MAP_EXPOSURE;
+      // Solve PsychoV-37's scalar Naka-Rushton curve so scene 0.18 matches SDR's
+      // mid gray and log-slope while keeping 0.18 / 0.18 adaptation anchors.
+      float target_y = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, surround_gamma);
+      float target_slope = vanilla_plus::MID_SLOPE * surround_gamma;
+      float h = max((renodx::tonemap::psychov::PSYCHO37_REFERENCE_SIMULTANEOUS_RANGE_LOG10 * 0.5f)
+                        / log10(pv.peak / pv.anchor_out),
+                    1.f);
+      float k = pow(pv.anchor_out / pv.peak, h);
+      float u_h = pow(target_y / pv.peak, h);
+      float inv_slope = (1.f - u_h) / target_slope;
+      float exposure_scale = pow(target_y / pv.anchor_out, inv_slope)
+                             * pow((1.f - k) / (1.f - u_h), inv_slope / h);
+      pv.exposure = exposure_scale * RENODX_TONE_MAP_EXPOSURE;
       pv.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
       pv.shadows = RENODX_TONE_MAP_SHADOWS;
       pv.contrast = RENODX_TONE_MAP_CONTRAST;
       pv.saturation = RENODX_TONE_MAP_SATURATION;
-      pv.cone_response_exponent = PSYCHOV_MID_SLOPE * surround_gamma;
+      pv.cone_response_exponent = target_slope * (1.f - k) / (1.f - u_h);
       config.psychov_config = pv;
     } else {
       if (RENODX_TONE_MAP_EXPOSURE != 1.f) aces *= RENODX_TONE_MAP_EXPOSURE;

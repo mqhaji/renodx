@@ -680,10 +680,11 @@ Its defaults start from SDR's mid gray and slope:
 apart from include paths) on the scene in BT.709, in place of the RRT and the
 tone scale:
 
-- Neutral `0.18` in / `0.18` out anchors (`QUASI_LOG_GRAY`) with a `0.68001`
-  pre-tonemap exposure drop (`0.18 / 0.26470`, solving `SDR_ACES(x) = 0.18` at
-  `0.9811` surround gamma) and `cone_response_exponent = 1.3435 *
-  surround_gamma` (`1.3181` log-slope at `f(x) = 0.18`).
+- Neutral `0.18` in / `0.18` out anchors (`QUASI_LOG_GRAY`), solving
+  `exposure` and `cone_response_exponent` analytically from `pv.peak` and
+  `surround_gamma` so scene `0.18` matches SDR's surround-adjusted mid gray
+  (`pow(MID_Y / SDR_WHITE, surround_gamma)`) and log-slope
+  (`1.5565 * surround_gamma`).
 - Uses Test37's native `highlights`, `shadows`, `contrast`, and `purity_scale`
   (`Saturation`) sliders (with `Exposure` and `Peak Brightness`);
   `Blowout`, `Flare`, and `Gamut Target` are PhotopicDRT only.
@@ -773,9 +774,9 @@ compared:
   (`ps_5_0`), DXC (`ps_6_0`, `ps_6_6`), and SPIR-V (`-spirv -DVULKAN`).
 - PsychoV: runs unmodified original Test37 (`tonemap/psychov/test37.hlsli` and
   `radial37.hlsli`, include paths only), with neutral `0.18` / `0.18` anchors,
-  a `0.68001` pre-tonemap exposure drop (`0.18 / 0.26470`, where
-  `SDR_ACES(x) = 0.18`), `cone_response_exponent = 1.3435 * surround_gamma`
-  (`1.3181` log-slope at `f(x) = 0.18`), and BT.2020 gamut fit.
+  analytically solved `exposure` and `cone_response_exponent` matching SDR's
+  surround-adjusted mid gray and `1.5565 * surround_gamma` log-slope at scene
+  `0.18` across peaks, and BT.2020 gamut fit.
 - The composites and the late composite: bit-exact on WARP, each over 64
   random sets of textures, LUTs and parameters that toggle every branch;
   where the game's soft-light grain gives NaN, Vanilla does too. On a GPU,
