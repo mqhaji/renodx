@@ -39,7 +39,7 @@ flowchart TB
 
   subgraph hdr["HDR"]
     direction TB
-    hdr_builder("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xE73565EE</b> &nbsp;tone-map LUT builder<span style='float:right;background:#0f3b36;color:#5eead4;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>compute</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>QuasiLog &rarr; BT.709 &rarr; AP0, gamut compression<br/>RRT glow, red modifier and saturation<br/>ACES 1.1 SSTS from black level to peak, mid grey from paper white<br/>chroma boost, ODT saturation</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>3D LUT: QuasiLog input &rarr;<br/>linear AP1 nits<br/>r16g16b16a16_float, 64³</td></tr></table></div>")
+    hdr_builder("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xE73565EE</b> &nbsp;tone-map LUT builder<span style='float:right;background:#0f3b36;color:#5eead4;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>compute</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>CS_BakeACESWithGamutCompressTonemapOnlyLUT_QuasiLogShaper</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>QuasiLog &rarr; BT.709 &rarr; AP0, gamut compression<br/>RRT glow, red modifier and saturation<br/>ACES 1.1 SSTS from black level to peak, mid gray from paper white<br/>chroma boost, ODT saturation</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>3D LUT: QuasiLog input &rarr;<br/>linear AP1 nits<br/>r16g16b16a16_float, 64³</td></tr></table></div>")
     hdr_post("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0xA3630520</b> &nbsp;post composite<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_CompositeNMB; also Composite, Noise, NMBNoise,<br/>MaskedLUTs, NMBMaskedLUTs</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>scene, NMB layer, postfx gradients, bloom<br/>LUT path: local exposure (bilateral grid),<br/>lens flares, contrast, 1D curves, grading LUT,<br/>depth and mask LUT blends, tone-map LUT<br/>vignette, scotopic shift, overlay, dither<br/>targets matched by size and draw order:<br/>scene r16g16b16a16_float; bloom r11g11b10_float, 1920×1080;<br/>exposure r32g32b32a32_float, 1×1; luminance r16_float, 480×270</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>r11g11b10_float<br/>linear AP1 nits</td></tr></table></div>")
     hdr_blur("<div style='width:700px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>post-composite</b> &nbsp;effects, menu blur &amp; UI blur<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>CS_DepthUpscale, entity highlights, post-fx mask, CS_TAA2_Sharpen, PS_LensDistortion, distortion warp, mosaic, blurred edges, TelescopicSight, timed fades<br/>menus: noise mask 0xD9090F00, two blurs, then PS_LateComposite 0x17BAEC4E (vignette &amp; grain again)<br/>photo mode: 1920×1080 to 480×270; weapon wheel: UI blur copies 0xDAF86E13 &amp; 0x30D3D32A<br/>radar draws onto its target before UI</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>blended onto the post output (0xFBE3A61D), r11g11b10_float</td></tr></table></div>")
     hdr_ss("<div style='width:560px;text-align:left;font-family:Segoe UI,system-ui,sans-serif;color:#e6edf3;font-size:18px;line-height:1.45;white-space:normal'><b style='font-family:Consolas,ui-monospace,monospace'>0x97225C33</b> &nbsp;HDR screenshot &amp; script capture<span style='float:right;background:#262350;color:#a5b4fc;border-radius:999px;padding:1px 9px;font-size:13px;font-weight:600'>pixel</span><br/><span style='font-family:Consolas,ui-monospace,monospace;font-size:15px;color:#8b949e'>PS_BlitHDRGameScreenshotToSRGB / PS_ScriptImageCapture 0xB5E13126</span><hr style='border:0;border-top:1px solid #26405f;margin:7px 0 6px'/><table style='width:100%;border-collapse:collapse;table-layout:fixed'><tr><td style='vertical-align:top;width:63%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>IN</span><br/>screenshot (im pass 9): brightness, shoulder, unadapted AP1 &rarr; BT.709, gamma 2.2<br/>script capture (postfx pass 31): piecewise sRGB/gamma curve only</td><td style='vertical-align:top;width:37%;padding:0 12px 0 0'><span style='color:#8b949e;font-size:14px;letter-spacing:0.06em'>OUT</span><br/>screenshot / capture target</td></tr></table></div>")
@@ -202,7 +202,7 @@ archives (`31928ef38b7f4426.sgd`, `42609f942ec6700e.sgd`). Addresses are in
 ## Grading passes (`grading/`)
 
 Grading LUTs use the QuasiLog shaper in `quasilog.hlsli`: scene-linear
-BT.709 in log2 with mid grey at code 428 of 1023 and 14 stops, offset so
+BT.709 in log2 with mid gray at code 428 of 1023 and 14 stops, offset so
 that code 0 is black. The passes share one parameter buffer
 (`grading/grading.hlsli`). In capture order:
 
@@ -298,7 +298,7 @@ shader passes the exposure as a scale and in EV. In order:
 7. the tone map, picked by a flag in the parameters (offset 1296, `.y`):
    - **LUT path** (always seen):
      1. local exposure from the bilateral grid and a blurred luminance
-        texture: contrast below and above mid grey, plus a detail amount
+        texture: contrast below and above mid gray, plus a detail amount
      2. lens flares (`LensFlareTexture`, sampled with a blue-noise jitter),
         then times the exposure
      3. optional contrast around a pivot: `pivot * (x / pivot)^contrast`
@@ -535,12 +535,12 @@ The mod runs with the game in HDR.
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlights | Brightens or darkens highlights above mid grey (default 50). PhotopicDRT and PsychoV |
-| Shadows | Brightens or darkens shadows below mid grey (default 50; higher brightens). PhotopicDRT and PsychoV |
-| Contrast | Raises or lowers contrast around mid grey (default 50). PhotopicDRT and PsychoV |
+| Highlights | Brightens or darkens highlights above mid gray (default 50). PhotopicDRT and PsychoV |
+| Shadows | Brightens or darkens shadows below mid gray (default 50; higher brightens). PhotopicDRT and PsychoV |
+| Contrast | Raises or lowers contrast around mid gray (default 50). PhotopicDRT and PsychoV |
 | Saturation | Adds or removes color everywhere (default 50). PhotopicDRT and PsychoV |
 | Blowout | Highlight blowout (default 0): attenuates `M16^(1/3)` opponent chroma by the analytic highlight-shoulder compression (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping target-peak `Yf`. PhotopicDRT only |
-| Flare | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotopicDRT only |
+| Flare | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid gray and above. PhotopicDRT only |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -591,7 +591,7 @@ than encoded values:
 6. The HDR screenshot blit skips the brightness mapping, normalizes to Game
    Brightness, applies a per-channel C-infinity roll-off
    (`renodx::tonemap::CInfinityRollOff` at strength 1.5, anchored at the tone
-   mappers' display mid grey, mapping Peak Brightness / Game Brightness to 1)
+   mappers' display mid gray, mapping Peak Brightness / Game Brightness to 1)
    in each tone mapper's working space (AP1 for Vanilla+, CAM16 M16 for
    PhotopicDRT, Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
    BT.709, and encodes with gamma 2.2.
@@ -613,10 +613,10 @@ black crush and with its top at Peak Brightness:
   6.5 to 18 stops), capped at the tone-map LUT's input top (+8.14 stops) so
   the peak is reached. The cap applies past about 2.1 times Game Brightness.
 - The high coefficients are rebuilt the way ACES 1.0 builds its tables: end
-  pairs from mid grey (SDR's contrast) and the top, SDR's shape between. When
+  pairs from mid gray (SDR's contrast) and the top, SDR's shape between. When
   capped, the top keeps the slope the uncapped curve has at the LUT top, so
   upper midtones rise with peak about as in ACES; otherwise it flattens into
-  the peak. If SDR's shape can't keep its mid-grey contrast in the stops
+  the peak. If SDR's shape can't keep its mid-gray contrast in the stops
   available, it blends toward a straight ramp.
 
 **PhotopicDRT** (`tonemap/photopic_drt.hlsli`, standalone with no
@@ -633,10 +633,10 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   returning `peak * D65_XYZ` when all channels reach `clip_stops` before
   `ApplyHighlightShoulder`.
 - Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored bounded midtone
-  contrast (`c_h = highlights`, relaxing smoothly toward `1.0` above mid grey)
+  contrast (`c_h = highlights`, relaxing smoothly toward `1.0` above mid gray)
   and linear-headroom highlight shoulder (`u = exp2(graded_stops) - 1`,
   `LogNormalRampFromMean` + `ApplyHighlightShoulder`, zero cross-anchor bleed
-  between shadows, mid grey, highlights, and peak; reaching the peak at the
+  between shadows, mid gray, highlights, and peak; reaching the peak at the
   tone-map LUT's input top, +8.14 stops, and stretching smoothly upward when
   `white_clip` maps below `peak`) for emergent Bezold–Brücke shifts, consistent
   cross-peak midtone/diffuse-white brightness, and cusp-aware highlight
@@ -662,9 +662,9 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   `max_rgb < peak * 0.9999` branch guard) and `[0, peak]` clamp.
   PhotopicDRT skips the game's luminance-only mode.
 
-Its defaults start from SDR's mid grey and slope:
+Its defaults start from SDR's mid gray and slope:
 
-- Mid grey at SDR's value and slope (`1.5565` in log-log), carrying the
+- Mid gray at SDR's value and slope (`1.5565` in log-log), carrying the
   dark → dim surround power.
 - `shadows = 0.92` (scaled by `Shadows`) and
   `white_clip = quasilog::Decode(1.0).x` (`50.80` linear); `highlights`
@@ -680,7 +680,7 @@ Its defaults start from SDR's mid grey and slope:
 apart from include paths) on the scene in BT.709, in place of the RRT and the
 tone scale:
 
-- Neutral `0.18` in / `0.18` out anchors (`QUASI_LOG_GREY`) with a `0.68001`
+- Neutral `0.18` in / `0.18` out anchors (`QUASI_LOG_GRAY`) with a `0.68001`
   pre-tonemap exposure drop (`0.18 / 0.26470`, solving `SDR_ACES(x) = 0.18` at
   `0.9811` surround gamma) and `cone_response_exponent = 1.3435 *
   surround_gamma` (`1.3181` log-slope at `f(x) = 0.18`).
@@ -701,7 +701,7 @@ drawn onto the game target over a tinted backdrop (0xFD181791):
 - **PS_BlitHDRBlackLevelCalibration 0x7730C892** (not in the mod; named
   from the shader dump by 4 of its 5 literals): no tone map or PQ math (0
   log/exp/rcp ops in RDNA2 ISA). The CPU PQ-encodes its slider values
-  (`0x142912cd0`), and the shader writes fixed grey levels in 8×8 cells
+  (`0x142912cd0`), and the shader writes fixed gray levels in 8×8 cells
   with a logo from two textures and 0.25 near the edges.
 - **PS_BlitHDRPeakBrightnessCalibration** and **PS_BlitCalibration** share
   its source file and aren't in the mod; Peak Brightness also blits CPU
@@ -760,7 +760,7 @@ compared:
   same kind of difference the Vanilla builders show there.
 - Vanilla+: its tone scale on WARP matches a model of the construction
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
-  model's slope only falls above mid grey and doesn't jump at mid grey or
+  model's slope only falls above mid gray and doesn't jump at mid gray or
   the toe.
 - PhotopicDRT: float32 audit across `235,000+` adversarial cases (negative-cone
   sanitization, extreme `PrepareConfig` parameter combinations, 180,000 Stage 2
@@ -790,8 +790,8 @@ compared:
 - The HDR game screenshot blit (0x97225C33): bit-exact on WARP in Vanilla
   over 32 random sets (including negative, zero and high-nit inputs;
   524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1),
-  PhotopicDRT (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
-  (0.357534), keep AP1 greys neutral on the C-infinity roll-off (0.706273 at
+  PhotopicDRT (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid gray untouched
+  (0.357534), keep AP1 grays neutral on the C-infinity roll-off (0.706273 at
   half white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with
   no NaN, and match their per-space analytical curves on chromatic
   highlights; SDR skips the roll-off (0.729740 at half white, 0.953238 at
@@ -811,7 +811,7 @@ To check the mod:
    calibration menu look the same as without the mod.
 4. Pick SDR and compare with the game's SDR output (HDR off) on a gamma
    2.4 display, at a paused scene with UI on screen.
-5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
+5. Pick Vanilla+ and check that it looks like SDR around mid gray, with
    highlights up to Peak Brightness.
 6. Pick PhotopicDRT and PsychoV and check that each looks close to Vanilla+,
    and that each grading, local exposure and effect slider changes the

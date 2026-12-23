@@ -188,7 +188,7 @@ float4 main(
     // --- Local exposure ---
     // The grid holds each tile's average log luminance per luminance bin;
     // the blurred texture is the fallback where a bin is empty. The scene
-    // moves toward mid grey by the contrast below or above it, and keeps the
+    // moves toward mid gray by the contrast below or above it, and keeps the
     // detail around that average.
     float local_exposure = 1.f;
     float4 local = params.Float4(960);  // x: postfx_local_exposure_enabled, y: sh_contrast, z: hl_contrast, w: dt_contrast
@@ -206,7 +206,7 @@ float4 main(
       float average = cell.y < 0.001f ? blurred : cell.x * (1.f / cell.y);
       float log_scene = log_exposure + log_luminance;
       float base = mad(params.Float(976), blurred - average, average + log_exposure);  // 976: postfx_local_exposure_blur_lum_amount
-      float from_grey = base - log2(QUASI_LOG_GREY);
+      float from_gray = base - log2(QUASI_LOG_GRAY);
       float shadow_contrast = RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST != 1.f
                                   ? lerp(1.f, local.y, RENODX_LOCAL_EXPOSURE_SHADOW_CONTRAST)
                                   : local.y;
@@ -216,8 +216,8 @@ float4 main(
       float detail_contrast = RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST != 1.f
                                   ? lerp(1.f, local.w, RENODX_LOCAL_EXPOSURE_DETAIL_CONTRAST)
                                   : local.w;
-      float contrast = from_grey > 0.f ? highlight_contrast : shadow_contrast;
-      local_exposure = exp2(mad(contrast, from_grey, mad(detail_contrast, log_scene - base, log2(QUASI_LOG_GREY) - log_scene)));
+      float contrast = from_gray > 0.f ? highlight_contrast : shadow_contrast;
+      local_exposure = exp2(mad(contrast, from_gray, mad(detail_contrast, log_scene - base, log2(QUASI_LOG_GRAY) - log_scene)));
     }
 
     // --- Lens flares (LensFlareTexture), jittered by blue noise ---
@@ -311,8 +311,8 @@ float4 main(
     // Same shaper; the game decodes the code and encodes it again, which only
     // floors codes far below black.
     Texture3D<float4> tonemap_lut = ResourceDescriptorHeap[GetSlotDescriptor(slot + 992u)];
-    float3 tonemap_code = mad(1.f / QUASI_LOG_STOPS, log2(mad(QUASI_LOG_GREY, exp2(QUASI_LOG_STOPS * (code - QUASI_LOG_GREY_CODE)), 1e-7f)),
-                              QUASI_LOG_GREY_CODE - log2(QUASI_LOG_GREY) / QUASI_LOG_STOPS);
+    float3 tonemap_code = mad(1.f / QUASI_LOG_STOPS, log2(mad(QUASI_LOG_GRAY, exp2(QUASI_LOG_STOPS * (code - QUASI_LOG_GRAY_CODE)), 1e-7f)),
+                              QUASI_LOG_GRAY_CODE - log2(QUASI_LOG_GRAY) / QUASI_LOG_STOPS);
     color = tonemap_lut.SampleLevel(s1, ComputeLutCoordinate(tonemap_code, lut_params.z), 0.f).rgb;
   }
 

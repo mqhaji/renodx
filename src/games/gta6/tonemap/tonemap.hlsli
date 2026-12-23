@@ -38,7 +38,7 @@ static const uint PARAM_CHROMA_BOOST = 332;     // <= 0 disables
 static const uint PARAM_CHROMA_RANGE = 336;     // float2: chroma / I where the boost fades out
 static const uint PARAM_SHADOW_RANGE = 344;     // float2: log2(Y / reference) where it fades in
 static const uint PARAM_HIGHLIGHT_RANGE = 352;  // float2: log2(Y / reference) where it fades out
-static const uint PARAM_REFERENCE_NITS = 360;   // SDR 4.8, HDR mid grey
+static const uint PARAM_REFERENCE_NITS = 360;   // SDR 4.8, HDR mid gray
 static const uint PARAM_INTENSITY_FLOOR = 364;  // fraction of the reference's I
 
 // The ODT tone scale (AP1 in, nits out), read from the parameter buffer:
@@ -55,7 +55,7 @@ static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightn
 static const uint ODT_PHOTOPIC_DRT = 4;      // RenoDX: PhotopicDRT on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR ACES at 0.18 output
 
-// PhotopicDRT defaults matched to SDR's mid grey and slope.
+// PhotopicDRT defaults matched to SDR's mid gray and slope.
 static const float PHOTOPIC_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
 static const float PHOTOPIC_DRT_SHADOWS = 0.92f;
 static const float PHOTOPIC_DRT_RRT_SATURATION = 0.96f;
@@ -70,7 +70,7 @@ struct ToneMapConfig {
   uint odt;                 // ODT_*
   float black;              // nits at 0 (ACES Y_2_linCV)
   float white;              // nits at 1
-  float reference_nits;     // the chroma boost's mid grey
+  float reference_nits;     // the chroma boost's mid gray
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
   vanilla_plus::Curve vanilla_plus_curve;                    // ODT_VANILLA_PLUS only
@@ -277,8 +277,8 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       config.odt = ODT_PSYCHOV;
       float surround_gamma = params.Float(PARAM_SURROUND_GAMMA);
       psychov::Config pv;
-      pv.anchor_in = QUASI_LOG_GREY;
-      pv.anchor_out = QUASI_LOG_GREY;
+      pv.anchor_in = QUASI_LOG_GRAY;
+      pv.anchor_out = QUASI_LOG_GRAY;
       pv.peak = max(RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS, pv.anchor_out + 1e-6f);
       pv.exposure = PSYCHOV_EXPOSURE_SCALE * RENODX_TONE_MAP_EXPOSURE;
       pv.highlights = RENODX_TONE_MAP_HIGHLIGHTS;

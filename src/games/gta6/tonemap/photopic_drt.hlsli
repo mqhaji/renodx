@@ -71,7 +71,7 @@
 //     single unbounded Naka-Rushton or exp2 CInfinityRollOff curve:
 //     An unbounded c > 1 curve inflates diffuse white and upper midtones as
 //     display peak rises (400 -> 10000 nits). Relaxing contrast smoothly toward
-//     highlights (1.0 neutral) above mid grey keeps diffuse white consistent
+//     highlights (1.0 neutral) above mid gray keeps diffuse white consistent
 //     across peaks while carrying a proportional midtone boost upward. The
 //     linear-headroom log-normal shoulder (u = exp2(stops) - 1, default
 //     highlight_rolloff = 1.35) tracks Michaelis-Menten (n = 1) behavior with
@@ -103,7 +103,7 @@
 //   - Cone basis: Tested pure Michaelis-Menten (n = 1.0) and Valeton-van
 //     Norren (n = 0.74) per-cone compression across M16, Stockman-Sharpe
 //     (CIE 170-2 / Wuerger 2020), HPE, and Smith-Pokorny. M16 holds P3 Blue
-//     within ~-0.6 deg (vs. ~-15 deg in unsharpened LMS) and halves mid-grey
+//     within ~-0.6 deg (vs. ~-15 deg in unsharpened LMS) and halves mid-gray
 //     max hue error.
 //   - Gamut rays: Abney constant-hue sweeps across M16^(1/3) (2.26 deg avg)
 //     vs. M16^0.42 (2.41 deg) and linear M16 (5.65 deg).
@@ -426,10 +426,10 @@ static const float3x3 BT2020 = internal::BT2020_TO_XYZ_MAT;
 //   saturation >= 0, blowout in [0, 1].
 struct Config {
   float peak;               // Peak-to-diffuse-white ratio (peak_nits / diffuse_white_nits)
-  float anchor_in;          // Scene mid-grey input anchor (default 0.18)
-  float anchor_out;         // Display mid-grey output anchor (default 0.18)
+  float anchor_in;          // Scene mid-gray input anchor (default 0.18)
+  float anchor_out;         // Display mid-gray output anchor (default 0.18)
   float exposure;           // Pre-tonemap linear scale (typical UI [0, 2], neutral 1)
-  float contrast;           // Mid-grey log-slope multiplier (typical UI (0, 2], neutral 1)
+  float contrast;           // Mid-gray log-slope multiplier (typical UI (0, 2], neutral 1)
   float highlights;         // Upper-highlight target slope (UI (0, 2], neutral 1; higher = brighter)
   float shadows;            // Shadow-toe factor (UI [0, 2], neutral 1; higher = brighter)
   float flare;              // Deep-black flare compensation (UI [0, 1], neutral 0; higher = darker)
@@ -491,7 +491,7 @@ PreparedConfig PrepareConfig(Config config) {
   prepared.exposure_over_anchor_in = config.exposure / config.anchor_in;
   prepared.anchor_over_peak = config.anchor_out / config.peak;
 
-  // Contrast relaxes smoothly toward highlights (1.0) above mid grey;
+  // Contrast relaxes smoothly toward highlights (1.0) above mid gray;
   // shadows mirror highlights symmetrically via c_s = c * (2 - shadows).
   float c = config.contrast;
   prepared.contrast = c;

@@ -53,7 +53,7 @@ LUT builders read. `out` offsets are the shaders' byte offsets.
 
 - Mode = `settings[8]`. Modes 0-2 copy a 0x70-byte c9 preset from
   0x147b95b50 + `mode * 0x70`. Mode 2 then builds the SSTS with
-  `InitTsParams` 0x1456a6f80 (min `D[0x34]`, max `D[4]`, mid-grey target
+  `InitTsParams` 0x1456a6f80 (min `D[0x34]`, max `D[4]`, mid-gray target
   `D[0x40]`).
   Mode 3 is a custom c9 (stops `settings[0..1]`, max nits `settings[2]`,
   scale `settings[3]`) solved by 0x1428fb7a0; nothing selects it.
@@ -99,7 +99,7 @@ settings, 0x149188cd0 + `index * 0x11e50`.
   `+0x140` from `rdi + 0x11d54`, `+0x14C` from `rdi + 0x11c08` and
   `+0x11c14` (chroma boost, ranges), `+0x134` from `rdi + 0x11d50`,
   `+0x13C` from byte `rdi + 0x11d5c`, `+0x11C` from `rdi + 0x11d60`,
-  `+0x168` (chroma reference nits) = HDR ? mid-grey target : 4.8.
+  `+0x168` (chroma reference nits) = HDR ? mid-gray target : 4.8.
 - 0x14162ddb0 fills those render-settings fields each frame from the
   timecycle frame-current float array at 0x14ab49af8–0x14ab49b3c (indices
   `0x36e`–`0x37f` in the 24-byte-per-entry `.rdata` descriptor table starting
@@ -146,8 +146,8 @@ and, on a change:
 | 0x149162c7c | black level, nits | 0 | 0x142912c00 |
 | 0x149162c80, c84 | accepted black level | 0, 0.5 | initializer only |
 | 0x149162c88 | black-level slider | 50 | 0x142912bd0 |
-| 0x149162c8c | mid-grey target, nits | 35 | `SetPaperWhite`, `SetPeak` |
-| 0x149162c90 | mid-grey target offset input | 50 | initializer only |
+| 0x149162c8c | mid-gray target, nits | 35 | `SetPaperWhite`, `SetPeak` |
+| 0x149162c90 | mid-gray target offset input | 50 | initializer only |
 | 0x149162ca0 | | | 0x145785c99 (visual settings) |
 | 0x149162ca5 | custom white point (output scale switch) | 0 | initializer only |
 | 0x149162cb8 | 1 / SDR brightness gamma, set every frame | 0.4545 (1 / 2.2) | 0x14011f8e0, from the frame end and 0x1417bfb69 |
@@ -158,13 +158,13 @@ and, on a change:
 - Black-level table: 21 floats at 0x146300710, read by 0x142912b90
   (`table[min(slider / 5, 20)]`).
 - `PaperWhiteFromSliders` 0x1429128f0 `(&paper_white, &mid, 0x149162c90,
-  slider, peak)`: the mid-grey target, then the reference from 0x142912b70, then
+  slider, peak)`: the mid-gray target, then the reference from 0x142912b70, then
   paper white. Constants at 0x146163fb0-0x146163fc8 (log2 of 50, 35, 20,
   15 and 60, and the stop offsets).
 - `EvalReference` 0x1456a6f30 `(min, max, mid)`: `InitTsParams`, then
   0x1456a7540 evaluates the SSTS at `log10(x) = 0.3991865` (0.18 · 2^3.8).
 - `Ratio` 0x1456a6f10: `(a - b) / max(c - b, 1e-6)`.
-- Getters: 0x140120130 mid-grey target, 0x1401201a0 output scale divisor,
+- Getters: 0x140120130 mid-gray target, 0x1401201a0 output scale divisor,
   0x1401201b0 ratio (computes it if negative).
 - Visual settings at startup: 0x145785bf0 reads entries by name hash with
   0x14501aca0 `(hash, default)`.
@@ -200,7 +200,7 @@ copy):
 | 0x11be8 | custom white point switch |
 | 0x11bec | black level |
 | 0x11bf4 | output scale divisor |
-| 0x11bf8 | mid-grey target |
+| 0x11bf8 | mid-gray target |
 | 0x11bfc | ratio |
 | 0x11d24, 0x11d34 | paper white |
 | 0x11d2c | 0.6 |
@@ -376,7 +376,7 @@ The HDR buffer (0xA0 bytes, built at `rsp + 0x30`):
 | 0x80 | custom white point switch |
 | 0x84 | 4.39e-5 |
 | 0x8C | input scale = output scale divisor (1) |
-| 0x90 | mid-grey target |
+| 0x90 | mid-gray target |
 | 0x94 | output scale = ratio |
 
 The display buffer (0x68 bytes, `rsp + 0xE0`, from 0x1401201e0): two

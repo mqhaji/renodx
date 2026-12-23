@@ -30,7 +30,7 @@ and the ICtCp chroma boost off (`postfx_vibrancy_amount = 0`); neither is set
 by any weather cycle or normal modifier, and only three cheat-code filter
 modifiers override them (see [Timecycle](#timecycle)). Captures also showed
 red modifier and glow at 1. Only dim surround (off in HDR) and the chroma-boost
-reference (the mid-grey target in HDR) differ by mode.
+reference (the mid-gray target in HDR) differ by mode.
 
 ### Brightness
 
@@ -44,7 +44,7 @@ the sRGB curve nor 2.2. The exe also holds an sRGB preset (moncurve 2.4,
 0.055), but nothing selects it.
 
 On a display with a 2.2 power, a 2.4 encode shows `pow(Y, 2.2 / 2.4)`: mid
-grey (about 10% of white) shows at about 12%.
+gray (about 10% of white) shows at about 12%.
 
 ## HDR
 
@@ -78,7 +78,7 @@ other paper whites the black level moves the image through that mapping.
 
 **Paper white** sets two values, used in different shaders:
 
-1. A mid-grey target for the tone-map LUT. It is not the curve's mid point:
+1. A mid-gray target for the tone-map LUT. It is not the curve's mid point:
    the SSTS keeps ACES's fixed mid point (4.8 nits at scene 0.18, slope
    1.55). The target sets an exposure shift of the curve's input so that
    scene 0.18 lands on it (see Tone map). With `s` the slider value:
@@ -91,7 +91,7 @@ other paper whites the black level moves the image through that mapping.
 2. A paper-white level in nits, and from it a ratio that the output pass
    (`PS_BlitHDRACES`) applies to the tone-mapped image: a scale after the
    tone map, in a separate shader. The reference is the tone curve's output
-   3.8 stops above scene mid grey (scene 0.18 · 2^3.8 ≈ 2.51):
+   3.8 stops above scene mid gray (scene 0.18 · 2^3.8 ≈ 2.51):
    - from 50: `paper_white = reference * 2^(k * (s / 50 - 1))`, with k = 0.25,
      or 0.5 when the peak is above 1000
    - below 50: `paper_white = reference * (min(100, 0.35 * peak) / reference)^(1 - s / 50)`
@@ -109,23 +109,23 @@ the ratio, so the ratio moves the image's peak (Output pass).
 HDR uses the third preset: the ACES 1.1 single-stage tone scale (SSTS), with
 min = black level, max = peak, ACES's fixed mid point and an output scale of
 1, so the LUT holds AP1 nits. Dark → dim surround is off and the
-chroma-boost reference is the mid-grey target. Differences from stock ACES
+chroma-boost reference is the mid-gray target. Differences from stock ACES
 1.1:
 
 - `lookup_ACESmax` maps 48 to 10000 nits onto 6.5 to 15 stops; stock maps
   them onto 6.5 to 18. `lookup_ACESmin` is stock: 0.0001 to 0.02 nits onto
   -15 to -6.5 stops.
-- The mid-grey target is never 4.8 nits, so the stock exposure shift
+- The mid-gray target is never 4.8 nits, so the stock exposure shift
   always runs: the CPU inverts a curve built with the same min and max at
   the target and shifts the curve's input points by that exposure, so that
   scene 0.18 lands on the target. The min and max stops come from
-  `lookup_ACESmin` and `lookup_ACESmax`, which assume a 4.8-nit mid grey,
+  `lookup_ACESmin` and `lookup_ACESmax`, which assume a 4.8-nit mid gray,
   and the shift moves them with it: at paper white 50 the curve reaches its
   peak about 2 stops sooner above scene 0.18 than the lookup gives. At
   paper white 50, the reference 3.8 stops up reaches 277 nits at a peak of
   400, 355 at 600 and 465 at 1000.
 - The tone-map LUT's QuasiLog input ends at scene 50.87 (+8.14 stops above
-  mid grey); brighter input clamps to the top texel. The SSTS reaches its
+  mid gray); brighter input clamps to the top texel. The SSTS reaches its
   maximum at +8.46 stops at peak 600 and +9.31 at 1000, so the LUT tops out
   at 0.998 × and 0.974 × the peak. The CPU also writes 50.87 into the output
   pass's buffer (offset 0x70).
@@ -137,13 +137,13 @@ shoulder on AP1 luminance that starts at 0.9 × peak with strength 0.5. The
 shoulder levels off at 1.1 × peak, and maps an input at the peak to 0.967 ×
 peak. So at paper white 50 the brightest output is 3% under the peak
 setting. Below 50 the ratio pulls the peak down; above 50 it pushes it past
-the shoulder start. It scales mid grey too, so the output mid grey equals
-the mid-grey target only at 50.
+the shoulder start. It scales mid gray too, so the output mid gray equals
+the mid-gray target only at 50.
 
 With the defaults (peak 600, black 0.04 nits), from a model of the CPU math
 (including the LUT's input limit):
 
-| Paper white | Mid-grey target (nits) | Paper white (nits) | Ratio | Output peak (nits) | Output mid grey (nits) |
+| Paper white | Mid-gray target (nits) | Paper white (nits) | Ratio | Output peak (nits) | Output mid gray (nits) |
 |---|---|---|---|---|---|
 | 0 | 20.0 | 100 | 0.357 | 210 | 7.2 |
 | 10 | 23.5 | 124 | 0.412 | 244 | 9.7 |
@@ -167,7 +167,7 @@ scales are both paper-white nits.
 ### Startup values
 
 Before the menu applies its settings, the HDR values start at paper white
-300 nits, peak 1000, both sliders 50 and a mid-grey target of 35 nits. The
+300 nits, peak 1000, both sliders 50 and a mid-gray target of 35 nits. The
 visual settings file has matching paper-white entries (below); whether the
 game still reads them was not traced.
 

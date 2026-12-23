@@ -13,7 +13,7 @@ static const float SDR_MID = 4.8f;  // also the RRT tone scale of 0.18
 static const float SDR_WHITE = 48.f;
 static const float SDR_MAX_STOP = 6.5f;
 
-// Mid grey: SDR's value with its black removed, and the log-log slope there.
+// Mid gray: SDR's value with its black removed, and the log-log slope there.
 static const float MID_Y = (SDR_MID - SDR_BLACK) * SDR_WHITE / (SDR_WHITE - SDR_BLACK);
 static const float MID_SLOPE = 1.5565f;
 
@@ -26,10 +26,10 @@ static const float BLACK_NITS = 0.0001f;
 // Top: stock ACES 1.1's stop for the peak, capped at the LUT input's top.
 static const float ACES_MAX_Y = 10000.f;
 static const float ACES_MAX_STOP = 18.f;
-static const float LUT_TOP_STOP = log2(quasilog::Decode(1.f).x / QUASI_LOG_GREY);
+static const float LUT_TOP_STOP = log2(quasilog::Decode(1.f).x / QUASI_LOG_GRAY);
 
 static const float KNOTS = 7.f;  // c9 segments per half
-// SDR's slope at mid grey, per knot
+// SDR's slope at mid gray, per knot
 static const float SDR_SLOPE = KNOTS * (C9_48_NITS_COEFS_HIGH[1] - C9_48_NITS_COEFS_HIGH[0]);
 
 struct Curve {
@@ -39,8 +39,8 @@ struct Curve {
   float toe_power;
 };
 
-// High coefficients as fractions of mid grey to the top, built as ACES 1.0
-// builds them: end pairs from the slopes at mid grey and at the top (per unit
+// High coefficients as fractions of mid gray to the top, built as ACES 1.0
+// builds them: end pairs from the slopes at mid gray and at the top (per unit
 // of that range), SDR's shape between. If SDR's shape can't keep the mid
 // slope, it blends toward a straight ramp, and past it at extremes.
 void ComputeHighCoefs(float mid_slope, float top_slope, out float coefs[10]) {
@@ -48,7 +48,7 @@ void ComputeHighCoefs(float mid_slope, float top_slope, out float coefs[10]) {
   float shape = min((mid_slope - ramp_slope) / (SDR_SLOPE - ramp_slope), 1.f);
   [unroll]
   for (int i = 0; i < KNOTS; ++i) {
-    // SDR's mid grey to white is 1
+    // SDR's mid gray to white is 1
     coefs[i] = lerp(ramp_slope * (i - 0.5f) / KNOTS, C9_48_NITS_COEFS_HIGH[i] - log10(SDR_MID), shape);
   }
   coefs[7] = 1.f - 0.5f * top_slope / KNOTS;

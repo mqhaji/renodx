@@ -39,12 +39,12 @@ float4 main(
         white = renodx::tonemap::psychov::PSYCHO37_WHITE_LMS;
       }
 
-      // Mid grey in Game-Brightness-relative display units, shared by Vanilla+,
+      // Mid gray in Game-Brightness-relative display units, shared by Vanilla+,
       // PhotopicDRT and PsychoV after the 0.9811 dark -> dim surround power.
-      float mid_grey = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, 0.9811f);
+      float mid_gray = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, 0.9811f);
 
       color = mul(to_space, color) / white;
-      color = renodx::tonemap::CInfinityRollOff(color, 1.f.xxx, mid_grey.xxx, 1.5f, peak_ratio.xxx);
+      color = renodx::tonemap::CInfinityRollOff(color, 1.f.xxx, mid_gray.xxx, 1.5f, peak_ratio.xxx);
       color = mul(to_bt709, color * white);
     } else {
       color = mul(renodx::color::AP1_TO_BT709_MAT, color);
