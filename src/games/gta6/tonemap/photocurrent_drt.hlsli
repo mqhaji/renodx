@@ -539,7 +539,7 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   [branch]
   if (min_in < 0.f) {
     float yf_in = dot(YF_AXIS_WEIGHTS, m16_in);
-    m16_in = (yf_in > 0.f) ? ((m16_in - min_in) * (yf_in / (yf_in - min_in))) : 0.f;
+    m16_in = (yf_in > 0.f) ? ((m16_in - min_in) * (yf_in / max(yf_in - min_in, FLOAT_MIN_NORMAL))) : 0.f;
   }
   if (all(m16_in == 0.f)) return 0.f;
 
@@ -561,6 +561,8 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
     graded_stops -= LogNormalRampFromMean(
         -stops, config.flare_inv_mean.xxx, config.flare_mean.xxx, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
   }
+
+  if (all(pos) && all(graded_stops >= config.clip_stops)) return config.peak * D65_XYZ;
 
   float3 highlight_compression;
   float3 m16_out = Select3(
@@ -602,13 +604,10 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
     float s_cap = (min_d < -1e-6f) ? min(16.f, -1.f / min_d) : 16.f;
 
     float3 d2 = d * d;
-    float3 d3 = d2 * d;
     float w1 = 3.f * dot(YF_AXIS_WEIGHTS, d);
     float w2 = 3.f * dot(YF_AXIS_WEIGHTS, d2);
-    float w3 = dot(YF_AXIS_WEIGHTS, d3);
     float3 a1 = 3.f * mul(config.m16_d65_to_target, d) - w1;
     float3 a2 = 3.f * mul(config.m16_d65_to_target, d2) - w2;
-    float3 a3 = mul(config.m16_d65_to_target, d3) - w3;
 
     // 2nd-order face-intersection seed along the cube-root opponent ray.
     float3 sc0 = Select3(a1 >= 0.f, hi_weight.xxx, (-1.f).xxx);
@@ -620,9 +619,13 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 
     // Safeguarded Newton on sqrt(||face_distance||_32) == 1 and thresholdless
     // asymmetric roll-off (p = 16 in-gamut, p = 8 out-of-gamut; skipped for
-    // s >= 5 where compressed_s rounds to 1.0 in float32).
-    float compressed_s = 1.f;
-    if (s < 5.f) {
+    // s >= 3 where compressed_s rounds to 1.0 in float32).
+    [branch]
+    if (s < 3.f) {
+      float3 d3 = d2 * d;
+      float w3 = dot(YF_AXIS_WEIGHTS, d3);
+      float3 a3 = mul(config.m16_d65_to_target, d3) - w3;
+
       float lo = 0.f;
       float hi = s_cap;
       bool has_hi = false;
@@ -642,8 +645,8 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
         float3 u4 = u2 * u2;
         float3 u8 = u4 * u4;
         float3 u16 = u8 * u8;
-        float sum_p32 = dot(u16, u16);
-        float norm_p32 = pow(max(sum_p32, 0.f), 1.f / 32.f);
+        float sum_p32 = max(dot(u16, u16), FLOAT_MIN_NORMAL);
+        float norm_p32 = pow(sum_p32, 1.f / 32.f);
         float dist = (mx_raw * inv_den) * norm_p32;
         float3 d_raw = (dq - (dden * inv_den) * q) * sc;
         float ddist = dot((u16 * u8) * (u4 * u2 * u), d_raw) * (inv_den * norm_p32 / sum_p32);
@@ -670,7 +673,7 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 
       // Overflow- and underflow-safe form of r / (1 + r^16 / (0.5 + r^8))^(1/8) in s = 1 / r.
       // Three nested sqrt() compute the 1/8th power without log2/exp2.
-      compressed_s = s;
+      float compressed_s = s;
       if (s >= 0.02f) {
         float inv_m = 1.f / max(s, 1.f);
         float2 t2 = float2(inv_m, s * inv_m);
@@ -680,15 +683,15 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
         float roll_denom = 0.5f * t8.y * t8.y + t8.x * t8.y;
         compressed_s = sqrt(sqrt(sqrt(roll_denom / (t8.x * t8.x + roll_denom))));
       }
-    }
-    final_s = lerp(1.f, compressed_s, (float)(PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH));
+      final_s = lerp(1.f, compressed_s, (float)(PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH));
 
-    // Reconstruct target RGB from the precomputed cubic: M * ps / D = 1 + Q / D.
-    if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
-      inv_denom_final = 1.f / (final_s * (final_s * (final_s * w3 + w2) + w1) + 1.f);
-      float3 q_final = final_s * (final_s * (final_s * a3 + a2) + a1);
-      target_rgb = (axis * config.peak) * (q_final * inv_denom_final + 1.f);
-      reconstructed = true;
+      // Reconstruct target RGB from the precomputed cubic: M * ps / D = 1 + Q / D.
+      if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
+        inv_denom_final = 1.f / (final_s * (final_s * (final_s * w3 + w2) + w1) + 1.f);
+        float3 q_final = final_s * (final_s * (final_s * a3 + a2) + a1);
+        target_rgb = (axis * config.peak) * (q_final * inv_denom_final + 1.f);
+        reconstructed = true;
+      }
     }
   }
   if (!reconstructed) {
@@ -700,13 +703,17 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 
   // 3. Hellwig et al. (2022) CAM16-HK luminance compensation (headroom-capped to peak).
   if (PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
-    float hk_ratio = ComputeHKLuminanceRatio(
-        max(1.f + d, 0.f), max(1.f + final_s * d, 0.f), inv_denom_final, max(yf_out * config.anchor_out, 1e-4f));
-    float desired_boost = max(hk_ratio - 1.f, 0.f)
-                          * (float)(PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH);
-    float headroom = max(config.peak / max(Max3(target_rgb), 1e-12f) - 1.f, 0.f);
-    if (desired_boost > 0.f && headroom > 0.f) {
-      target_rgb *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
+    float max_rgb = Max3(target_rgb);
+    [branch]
+    if (max_rgb < config.peak * 0.9999f) {
+      float hk_ratio = ComputeHKLuminanceRatio(
+          max(1.f + d, 0.f), max(1.f + final_s * d, 0.f), inv_denom_final, max(yf_out * config.anchor_out, 1e-4f));
+      float desired_boost = max(hk_ratio - 1.f, 0.f)
+                            * (float)(PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH);
+      if (desired_boost > 0.f) {
+        float headroom = config.peak / max(max_rgb, 1e-12f) - 1.f;
+        target_rgb *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
+      }
     }
   }
   return mul(config.gamut_to_xyz, clamp(target_rgb, 0.f, config.peak));
