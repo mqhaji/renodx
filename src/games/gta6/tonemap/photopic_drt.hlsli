@@ -52,13 +52,15 @@
 //   - CAM16 M16 over unsharpened Stockman-Sharpe / HPE LMS:
 //     Unsharpened LMS^-1 has strong +S -> X coupling (~+0.40), which twists
 //     bright Blue ~-15 deg toward Cyan under per-cone compression. M16
-//     (Li et al. 2017, https://doi.org/10.1002/col.22131) models horizontal-
-//     cell sharpening (~+0.15 coupling), stays strictly positive on the
-//     CIE 1931 spectral locus, holds P3 Blue within ~-0.6 deg, and unifies
-//     all three stages. Luminance Yf uses Stockman-Sharpe 2-deg V*(lambda)
-//     (Stockman & Sharpe 2000, https://doi.org/10.1016/S0042-6989(00)00021-3;
-//     Sharpe et al. 2005, https://doi.org/10.1167/5.11.3), whose weights are
-//     strictly positive on all three M16 cones (unlike CIE 1931 Y in M16).
+//     (Li et al. 2017; CAM16 formulation:
+//     https://arxiv.org/abs/1802.06067) models horizontal-cell sharpening
+//     (~+0.15 coupling), stays strictly positive on the CIE 1931 spectral
+//     locus, holds P3 Blue within ~-0.6 deg, and unifies all three stages.
+//     Luminance Yf uses Stockman-Sharpe 2-deg V*(lambda) (Stockman & Sharpe
+//     2000; Sharpe et al. 2005 / CIE 170-2:
+//     https://github.com/colour-science/colour/blob/v0.4.7/colour/colorimetry/transformations.py#L289-L293),
+//     whose weights are strictly positive on all three M16 cones (unlike
+//     CIE 1931 Y in M16).
 //   - Per-cone compression over scalar luminance + post-hoc hue/chroma curves:
 //     Avoids fitted hue-shift hacks; Bezold-Brucke shifts, natural highlight
 //     desaturation toward D65, and chroma-contrast coupling with grading
@@ -75,7 +77,7 @@
 //     primary saturation pinch than exp2-based CInfinityRollOff.
 //   - M16^(1/3) opponent rays over linear M16 rays (or Oklab / IPT):
 //     Cuts Abney constant-hue error by ~2.5x vs. linear rays (cf. Mizokami
-//     et al. 2006, https://doi.org/10.1167/6.9.12), stays in M16 without extra
+//     et al. 2006, https://pmc.ncbi.nlm.nih.gov/articles/PMC2583218/), stays in M16 without extra
 //     color-space round-trips, and has an exact cubic inverse (v^3) so Newton
 //     needs no pow() or matrix multiplies while preserving Yf analytically.
 //     Stage 2 uses 1/3 (2.26 deg avg Abney error vs. 2.41 deg for 0.42), while
@@ -88,11 +90,12 @@
 //     (1991):
 //     Fairchild-Pirrotta goes negative above diffuse white (Y > 1), and
 //     Nayatani uses luminance-invariant u'v' H-K that overpredicts on wide-
-//     gamut displays. Hellwig 2022 (https://doi.org/10.1002/col.22793) runs
-//     directly in M16 and decays cleanly at HDR highlights. Configured for Dim
-//     surround at L_A = 20 cd/m^2 (20% of 100 nits, matching ACES 2.0);
-//     because F_L cancels out of relative J and C, output varies by < 0.03%
-//     across 80-1000 nits.
+//     gamut displays. Hellwig 2022 (Hellwig, Stolitzka & Fairchild 2022;
+//     https://github.com/colour-science/colour/blob/v0.4.7/colour/appearance/hellwig2022.py)
+//     runs directly in M16 and decays cleanly at HDR highlights. Configured
+//     for Dim surround at L_A = 20 cd/m^2 (20% of 100 nits, matching ACES
+//     2.0); because F_L cancels out of relative J and C, output varies by
+//     < 0.03% across 80-1000 nits.
 //
 // Validation summary:
 //   - Cone basis: Tested pure Michaelis-Menten (n = 1.0) and Valeton-van
@@ -137,8 +140,8 @@ namespace photopic_drt {
 // 1. Color constants, internal matrices, and math helpers
 // ---------------------------------------------------------------------------
 
-// CIE CAM16 spectrally sharpened cone matrix M16 (Li et al. 2017,
-// https://doi.org/10.1002/col.22131).
+// CIE CAM16 spectrally sharpened cone matrix M16 (Li et al. 2017; CAM16
+// formulation: https://arxiv.org/abs/1802.06067).
 static const float3x3 XYZ_TO_M16_MAT = float3x3(
     0.401288f, 0.650173f, -0.051461f,
     -0.250268f, 1.204414f, 0.045854f,
@@ -314,7 +317,8 @@ float3 ApplyHighlightShoulder(float3 stops, float peak_over_anchor, float clip_s
   return result;
 }
 
-// Hellwig, Stolitzka & Fairchild (2022) CAM16-HK (https://doi.org/10.1002/col.22793),
+// Hellwig, Stolitzka & Fairchild (2022) CAM16-HK
+// (https://github.com/colour-science/colour/blob/v0.4.7/colour/appearance/hellwig2022.py),
 // Dim surround at L_A = 20 cd/m^2 (20% of 100 nits, matching ACES 2.0).
 static const float HK_C = 0.59f;
 static const float HK_NC = 0.9f;
