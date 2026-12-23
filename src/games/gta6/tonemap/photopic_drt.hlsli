@@ -36,11 +36,13 @@
 //     not saturate like a global display LUT at monitor luminances; the
 //     optic nerve carries 6 half-rectified spatial center-surround RGC
 //     channels (Lum, RG, BY ON/OFF), and physiological Bezold-Brucke shifts
-//     arise from differential opponent-pathway nonlinearity (Ejima &
-//     Takahashi 1984, https://pubmed.ncbi.nlm.nih.gov/6534013/) rather than
-//     independent cone clipping. Meanwhile, a real-time per-pixel / 3D-LUT
-//     transform cannot run spatial RGC pyramids (and games already run
-//     spatial local exposure and bloom upstream). PhotopicDRT therefore
+//     arise from differential opponent-pathway nonlinearity (Yager & Taylor
+//     1970, https://link.springer.com/article/10.3758/BF03208666; Akita &
+//     Ejima 1988,
+//     https://www.jstage.jst.go.jp/article/psysoc/31/2/31_1988.63/_article)
+//     rather than independent cone clipping. Meanwhile, a real-time
+//     per-pixel / 3D-LUT transform cannot run spatial RGC pyramids (and
+//     games already run spatial local exposure and bloom upstream). PhotopicDRT therefore
 //     treats M16 strictly as a well-behaved 3x3 working basis and uses
 //     neutral-surround psychophysical models as engineering approximations,
 //     not biophysical retinal simulation.
