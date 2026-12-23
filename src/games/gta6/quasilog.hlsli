@@ -12,13 +12,16 @@ static const float QUASI_LOG_GRAY_CODE = 428.f / 1023.f;
 static const float QUASI_LOG_BLACK = QUASI_LOG_GRAY * exp2(-QUASI_LOG_STOPS * QUASI_LOG_GRAY_CODE);
 
 namespace quasilog {
-float3 Decode(float3 code) {
-  return mad(QUASI_LOG_GRAY, exp2(QUASI_LOG_STOPS * (code - QUASI_LOG_GRAY_CODE)), -QUASI_LOG_BLACK);
-}
-
-float3 Encode(float3 color) {
-  return log2((color + QUASI_LOG_BLACK + 1e-7f) / QUASI_LOG_GRAY) / QUASI_LOG_STOPS + QUASI_LOG_GRAY_CODE;
-}
+#define QUASILOG_FUNCTION_GENERATOR(T)                                                                       \
+  T Decode(T code) {                                                                                         \
+    return mad(QUASI_LOG_GRAY, exp2(QUASI_LOG_STOPS * (code - QUASI_LOG_GRAY_CODE)), -QUASI_LOG_BLACK);      \
+  }                                                                                                          \
+  T Encode(T color) {                                                                                        \
+    return log2((color + QUASI_LOG_BLACK + 1e-7f) / QUASI_LOG_GRAY) / QUASI_LOG_STOPS + QUASI_LOG_GRAY_CODE; \
+  }
+QUASILOG_FUNCTION_GENERATOR(float)
+QUASILOG_FUNCTION_GENERATOR(float3)
+#undef QUASILOG_FUNCTION_GENERATOR
 }  // namespace quasilog
 
 #endif  // SRC_GAMES_GTA6_QUASILOG_HLSLI_

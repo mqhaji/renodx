@@ -266,7 +266,7 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       drt.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
       drt.shadows = PHOTOPIC_DRT_SHADOWS * RENODX_TONE_MAP_SHADOWS;
       drt.flare = RENODX_TONE_MAP_FLARE;
-      drt.white_clip = quasilog::Decode(1.f).x;
+      drt.white_clip = quasilog::Decode(1.f);
       drt.saturation = PHOTOPIC_DRT_SATURATION * (params.Float(PARAM_ODT_SATURATION) / ACES_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;
       drt.gamut_to_xyz = RENODX_TONE_MAP_GAMUT_TO_XYZ;

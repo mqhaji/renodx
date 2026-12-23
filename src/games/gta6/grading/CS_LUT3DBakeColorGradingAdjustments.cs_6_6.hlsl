@@ -178,7 +178,7 @@ float3 ApplyLinearColorGrading(float3 color, SlotBuffer params) {
 
 float3 ApplyLogColorGrading(float3 color, SlotBuffer params) {
   float luma = dot(color, BT709_LUMA);
-  float luma_code = quasilog::Encode(luma.xxx).x;
+  float luma_code = quasilog::Encode(luma);
   float3 bounds = params.Float3(GRADE_LOG_GRADING + TONAL_RANGE_BOUNDS);
   float overlap = 0.33f * max(0.f, bounds.y - bounds.x);
   float shadows_out = smoothstep(0.f, bounds.x + overlap, luma_code);

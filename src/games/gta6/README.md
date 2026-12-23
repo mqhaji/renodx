@@ -726,7 +726,7 @@ Its defaults start from SDR's mid gray and slope:
 - Mid gray at SDR's value and slope (`1.5565` in log-log), carrying the
   dark → dim surround power.
 - `shadows = 0.92` (scaled by `Shadows`) and
-  `white_clip = quasilog::Decode(1.0).x` (`50.80` linear); `highlights`
+  `white_clip = quasilog::Decode(1.0)` (`50.80` linear); `highlights`
   (`1.0`, scaled by `Highlights`) and `highlight_rolloff`
   (`1.35`) use `CreateConfig()`'s defaults (which also defaults to
   `white_clip = 100.0`).

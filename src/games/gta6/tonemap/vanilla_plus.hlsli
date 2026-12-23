@@ -26,7 +26,7 @@ static const float BLACK_NITS = 0.0001f;
 // Top: stock ACES 1.1's stop for the peak, capped at the LUT input's top.
 static const float ACES_MAX_Y = 10000.f;
 static const float ACES_MAX_STOP = 18.f;
-static const float LUT_TOP_STOP = log2(quasilog::Decode(1.f).x / QUASI_LOG_GRAY);
+static const float LUT_TOP_STOP = log2(quasilog::Decode(1.f) / QUASI_LOG_GRAY);
 
 static const float KNOTS = 7.f;  // c9 segments per half
 // SDR's slope at mid gray, per knot
