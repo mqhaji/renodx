@@ -178,9 +178,12 @@ float3x3 FromPrimariesImpl(float2 red_xy, float2 green_xy, float2 blue_xy) {
 }
 
 static const float3x3 M16_TO_XYZ_MAT = Invert3x3(XYZ_TO_M16_MAT);
-static const float3x3 BT709_TO_XYZ_MAT = FromPrimariesImpl(float2(0.64f, 0.33f), float2(0.30f, 0.60f), float2(0.15f, 0.06f));
-static const float3x3 DCI_P3_TO_XYZ_MAT = FromPrimariesImpl(float2(0.68f, 0.32f), float2(0.265f, 0.69f), float2(0.15f, 0.06f));
-static const float3x3 BT2020_TO_XYZ_MAT = FromPrimariesImpl(float2(0.708f, 0.292f), float2(0.170f, 0.797f), float2(0.131f, 0.046f));
+static const float3x3 BT709_TO_XYZ_MAT = FromPrimariesImpl(
+    float2(0.64f, 0.33f), float2(0.30f, 0.60f), float2(0.15f, 0.06f));
+static const float3x3 DCI_P3_TO_XYZ_MAT = FromPrimariesImpl(
+    float2(0.68f, 0.32f), float2(0.265f, 0.69f), float2(0.15f, 0.06f));
+static const float3x3 BT2020_TO_XYZ_MAT = FromPrimariesImpl(
+    float2(0.708f, 0.292f), float2(0.170f, 0.797f), float2(0.131f, 0.046f));
 static const float3x3 XYZ_TO_BT709_MAT = Invert3x3(BT709_TO_XYZ_MAT);
 static const float3x3 XYZ_TO_BT2020_MAT = Invert3x3(BT2020_TO_XYZ_MAT);
 static const float3x3 AP1_TO_XYZ_MAT = float3x3(
@@ -404,7 +407,7 @@ static const float3x3 BT2020 = internal::BT2020_TO_XYZ_MAT;
 // ---------------------------------------------------------------------------
 
 // Callers must enforce valid parameter ranges:
-//   peak > anchor_out > 0, anchor_in > 0, white_clip > anchor_in, exposure > 0,
+//   peak > anchor_out > 0, anchor_in > 0, white_clip > anchor_in, exposure >= 0,
 //   contrast > 0, highlights > 0, shadows > 0 (higher = brighter),
 //   flare in [0, 1.5], highlight_rolloff in [0.25, 2.5],
 //   saturation >= 0, blowout in [0, 1].

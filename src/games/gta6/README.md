@@ -626,6 +626,12 @@ GTA VI precomputes `gamut_to_xyz` on CPU and calls
 `PrepareConfig` + `ApplyAP1`) in place of the RRT and tone scale; GTA VI's
 defaults and config setup live in `tonemap/tonemap.hlsli`:
 
+- `Yf`-preserving `M16 >= 0` input sanitization zeroes non-positive `Yf`
+  luminance and projects positive-`Yf` negative-cone inputs onto `M16 >= 0` at
+  constant `Yf` (BT.709, DCI-P3, BT.2020, AP1, and the CIE 1931 spectral locus
+  sit strictly inside `M16 >= 0`, so 0% are touched), followed by an early-out
+  returning `peak * D65_XYZ` when all channels reach `clip_stops` before
+  `ApplyHighlightShoulder`.
 - Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored bounded midtone
   contrast (`c_h = highlights`, relaxing smoothly toward `1.0` above mid grey)
   and linear-headroom highlight shoulder (`u = exp2(graded_stops) - 1`,
@@ -647,12 +653,14 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   `q = 32` corner-smoothed hull from the asymmetric `p = 16` in-gamut /
   `p = 8` out-of-gamut thresholdless roll-off (precomputed cubic polynomial,
   2nd-order face seed, and 3-iteration safeguarded Newton on
-  `sqrt(||face_distance||_32) = 1` with `s < 5` skip for both Newton and
-  roll-off), followed by zero-trig Dim-surround Hellwig, Stolitzka & Fairchild
-  (2022) CAM16-HK luminance compensation (`EvalHellwig2022JHK` +
+  `sqrt(||face_distance||_32) = 1` with `s < 3` skip for Newton, roll-off, and
+  deferred cubic `d3` work), followed by zero-trig Dim-surround (`L_A = 20 cd/m²`,
+  100-nit reference matching ACES 2.0) Hellwig, Stolitzka & Fairchild (2022)
+  CAM16-HK luminance compensation (`EvalHellwig2022JHK` +
   `ComputeHKLuminanceRatio`, Chebyshev 4-harmonic `e_t` and 2-harmonic `f(h)`
-  with 1-step local-exponent inversion, headroom-capped to `peak`) and
-  `[0, peak]` clamp. PhotocurrentDRT skips the game's luminance-only mode.
+  with 1-step local-exponent inversion, headroom-capped to `peak` behind a
+  `max_rgb < peak * 0.9999` branch guard) and `[0, peak]` clamp.
+  PhotocurrentDRT skips the game's luminance-only mode.
 
 Its defaults start from SDR's mid grey and slope:
 
@@ -755,12 +763,13 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
-- PhotocurrentDRT: float32 stress sweep across 200,000 extreme AP1 inputs
-  (BT.709, DCI-P3, EDID QD-OLED, and BT.2020 targets), 100–10000 nits, and the
-  full grading, flare, roll-off, blowout, and white-clip space gives 0 NaNs
-  and 0 Infs, anchor preservation within 5.2e-8, zero cross-anchor bleed,
-  exact peak reach at `white_clip` (including clip-below-peak stretch), and
-  Hellwig 2022 Dim-surround H–K accuracy within 0.03% MAE; standalone
+- PhotocurrentDRT: float32 audit across `235,000+` adversarial cases (negative-cone
+  sanitization, extreme `PrepareConfig` parameter combinations, 180,000 Stage 2
+  rays across BT.709, DCI-P3, and BT.2020 targets, and 50,000 OOG Stage 3 H–K
+  rays) gives 0 NaNs and 0 Infs, 0 missed rays with the `s < 3` skip,
+  anchor preservation within 5.2e-8, zero cross-anchor bleed, exact peak reach
+  at `white_clip` (including clip-below-peak stretch), and `< 0.03%` Hellwig
+  2022 Dim-surround H–K variance across 80–1000 nits; standalone
   `photocurrent_drt.hlsli` compiles warning-free (`/WX` / `-WX`) under FXC
   (`ps_5_0`), DXC (`ps_6_0`, `ps_6_6`), and SPIR-V (`-spirv -DVULKAN`).
 - PsychoV: runs unmodified original Test37 (`tonemap/psychov/test37.hlsli` and
