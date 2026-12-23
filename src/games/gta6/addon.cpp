@@ -29,23 +29,19 @@ constexpr float FALLBACK_PEAK_NITS = 1000.f;
 constexpr std::array<float, 9> DISPLAYP3_TO_XYZ_MAT = {
     0.4865709486f, 0.2656676932f, 0.1982172852f,
     0.2289745641f, 0.6917385218f, 0.0792869141f,
-    0.0000000000f, 0.0451133819f, 1.0439443689f,
-};
+    0.0000000000f, 0.0451133819f, 1.0439443689f};
 constexpr std::array<float, 9> BT2020_TO_XYZ_MAT = {
     0.6369580483f, 0.1446169036f, 0.1688809752f,
     0.2627002120f, 0.6779980715f, 0.0593017165f,
-    0.0000000000f, 0.0280726930f, 1.0609850577f,
-};
+    0.0000000000f, 0.0280726930f, 1.0609850577f};
 constexpr std::array<float, 9> M16_D65_TO_DISPLAYP3_MAT = {
     4.1835884542f, -3.1375010678f, -0.0460870202f,
     -0.8407750345f, 1.9652899148f, -0.1245149987f,
-    0.0215301334f, -0.1181540487f, 1.0966239178f,
-};
+    0.0215301334f, -0.1181540487f, 1.0966239178f};
 constexpr std::array<float, 9> M16_D65_TO_BT2020_MAT = {
     2.9877756485f, -1.9804710838f, -0.0073043122f,
     -0.6001806626f, 1.7058694605f, -0.1056888925f,
-    0.0013145744f, -0.0778274193f, 1.0765128450f,
-};
+    0.0013145744f, -0.0778274193f, 1.0765128450f};
 std::array<float, 9> edid_gamut_to_xyz_mat = BT2020_TO_XYZ_MAT;
 std::array<float, 9> edid_m16_to_target_mat = M16_D65_TO_BT2020_MAT;
 float peak_nits_default = FALLBACK_PEAK_NITS;
@@ -535,8 +531,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
       return {
           c00 * inv_det, c10 * inv_det, c20 * inv_det,
           c01 * inv_det, c11 * inv_det, c21 * inv_det,
-          c02 * inv_det, c12 * inv_det, c22 * inv_det,
-      };
+          c02 * inv_det, c12 * inv_det, c22 * inv_det};
     };
     const std::array<double, 9> primaries = {
         red_xy[0] / static_cast<double>(red_xy[1]),
@@ -547,26 +542,22 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
         1.0,
         (1.0 - red_xy[0] - red_xy[1]) / red_xy[1],
         (1.0 - green_xy[0] - green_xy[1]) / green_xy[1],
-        (1.0 - blue_xy[0] - blue_xy[1]) / blue_xy[1],
-    };
+        (1.0 - blue_xy[0] - blue_xy[1]) / blue_xy[1]};
     const std::array<double, 9> inv_primaries = invert_3x3(primaries);
     constexpr std::array<double, 3> D65_XYZ = {0.9504559271, 1.0000000001, 1.0890577507};
     const std::array<double, 3> scale = {
         inv_primaries[0] * D65_XYZ[0] + inv_primaries[1] * D65_XYZ[1] + inv_primaries[2] * D65_XYZ[2],
         inv_primaries[3] * D65_XYZ[0] + inv_primaries[4] * D65_XYZ[1] + inv_primaries[5] * D65_XYZ[2],
-        inv_primaries[6] * D65_XYZ[0] + inv_primaries[7] * D65_XYZ[1] + inv_primaries[8] * D65_XYZ[2],
-    };
+        inv_primaries[6] * D65_XYZ[0] + inv_primaries[7] * D65_XYZ[1] + inv_primaries[8] * D65_XYZ[2]};
     const std::array<double, 9> gamut_to_xyz = {
         primaries[0] * scale[0], primaries[1] * scale[1], primaries[2] * scale[2],
         primaries[3] * scale[0], primaries[4] * scale[1], primaries[5] * scale[2],
-        primaries[6] * scale[0], primaries[7] * scale[1], primaries[8] * scale[2],
-    };
+        primaries[6] * scale[0], primaries[7] * scale[1], primaries[8] * scale[2]};
     const std::array<double, 9> xyz_to_gamut = invert_3x3(gamut_to_xyz);
     constexpr std::array<double, 9> M16_D65_TO_XYZ_MAT = {
         1.8165134834, -1.0279230074, 0.1618655983,
         0.3780459210, 0.6316907313, -0.0097366501,
-        -0.0154539437, -0.0346853793, 1.1391970711,
-    };
+        -0.0154539437, -0.0346853793, 1.1391970711};
     for (int row = 0; row < 3; ++row) {
       for (int col = 0; col < 3; ++col) {
         const int idx = row * 3 + col;

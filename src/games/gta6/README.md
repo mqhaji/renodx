@@ -529,7 +529,7 @@ The mod runs with the game in HDR.
 | Setting | Use |
 |---|---|
 | Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV-37), SDR; defaults to RenoDX (PhotocurrentDRT) |
-| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback). PhotocurrentDRT only |
+| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback; `gamut_to_xyz` and `m16_to_target` matrices precomputed on CPU). PhotocurrentDRT only |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
@@ -619,34 +619,35 @@ black crush and with its top at Peak Brightness:
   available, it blends toward a straight ramp.
 
 **PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`, standalone with no
-includes) exposes `ApplyBT709`, `ApplyBT2020`, and `ApplyAP1` (diffuse-white-
-relative input and output; GTA VI calls `ApplyAP1` directly) in place of the
-RRT and tone scale; GTA VI's defaults and config setup
-(including `config.exposure` and `config.gamut_to_xyz`) live in
-`tonemap/tonemap.hlsli`:
+includes) exposes `ApplyBT709`, `ApplyBT2020`, and `ApplyAP1` (overloaded for
+both `Config` and `PreparedConfig`, diffuse-white-relative input and output;
+GTA VI precomputes `gamut_to_xyz` and `m16_to_target` on CPU and calls
+`PrepareConfig` + `ApplyAP1`) in place of the RRT and tone scale; GTA VI's
+defaults and config setup live in `tonemap/tonemap.hlsli`:
 
-- Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored grading and
-  highlight shoulder (`LogNormalRamp` + `ApplyHighlightShoulder`, zero
-  cross-anchor bleed between shadows, mid grey, highlights, and peak; reaching
-  the peak at the tone-map LUT's input top, +8.14 stops, and stretching smoothly
-  upward when `white_clip` maps below `peak`) for emergent Bezold–Brücke shifts
-  and cusp-aware highlight desaturation, followed by combined RRT (`0.96`) and
-  ODT (`0.93`) saturation plus user saturation applied in `M16^(1/3)` around
-  `Yf`. When Blowout > 0, the `M16^(1/3)` chromaticity re-runs
+- Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored artistic grading
+  and highlight shoulder (`LogNormalRampFromMean` + `ApplyHighlightShoulder`,
+  zero cross-anchor bleed between shadows, mid grey, highlights, and peak;
+  reaching the peak at the tone-map LUT's input top, +8.14 stops, and
+  stretching smoothly upward when `white_clip` maps below `peak`) for emergent
+  Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
+  combined RRT (`0.96`) and ODT (`0.93`) saturation plus user saturation
+  applied in `M16^(1/3)` around Stockman–Sharpe 2° `V*(λ)` luminance (`Yf`).
+  When Blowout > 0, the `M16^(1/3)` chromaticity re-runs
   `ApplyHighlightShoulder` at `peak_stops * lerp(1, 0.75, blowout)` while
   keeping target-peak `Yf`.
 - Unified 6-face `Yf`-preserving cube-root gamut compression into an arbitrary
-  D65 target gamut (`config.gamut_to_xyz`, with `GAMUT_BT709`, `GAMUT_DCI_P3`,
-  `GAMUT_BT2020`, and `CreateGamutFromPrimaries`) decoupling the `q = 32`
-  corner-smoothed hull from the asymmetric `p = 16` in-gamut / `p = 8`
-  out-of-gamut thresholdless roll-off (precomputed cubic polynomial, 2nd-order
-  face seed, and 4-iteration safeguarded Newton on
-  `sqrt(||face_distance||_32) = 1` with `s < 5` skip), followed by 3-pathway
-  cortical Helmholtz–Kohlrausch luminance compensation
-  (`ComputeHKLuminanceRatio`, magnocellular `A` plus sublinear parvocellular
-  `|L' - M'|` and koniocellular S-ON `max(S' - (L' + M') / 2, 0)`,
-  headroom-capped to `peak`) and `[0, peak]` clamp. PhotocurrentDRT skips the
-  game's luminance-only mode.
+  D65 target gamut (`config.gamut_to_xyz`, with `gamut::BT709`,
+  `gamut::DCI_P3`, `gamut::BT2020`, and `gamut::FromPrimaries`) decoupling the
+  `q = 32` corner-smoothed hull from the asymmetric `p = 16` in-gamut /
+  `p = 8` out-of-gamut thresholdless roll-off (precomputed cubic polynomial,
+  2nd-order face seed, and 3-iteration safeguarded Newton on
+  `sqrt(||face_distance||_32) = 1` with `s < 5` skip for both Newton and
+  roll-off), followed by zero-trig Dim-surround Hellwig, Stolitzka & Fairchild
+  (2022) CAM16-HK luminance compensation (`EvalHellwig2022JHK` +
+  `ComputeHKLuminanceRatio`, Chebyshev 4-harmonic `e_t` and 2-harmonic `f(h)`
+  with 1-step local-exponent inversion, headroom-capped to `peak`) and
+  `[0, peak]` clamp. PhotocurrentDRT skips the game's luminance-only mode.
 
 Its defaults start from Vanilla+'s mid grey and slope:
 
@@ -747,12 +748,14 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
-- PhotocurrentDRT: float32 sweep across 203–10000 nits and the full grading,
-  flare, roll-off, blowout, and white-clip parameter space gives 0 NaNs and
-  0 Infs, anchor preservation within 2e-10, exact 0 cross-anchor bleed, and
-  exact peak reach at `white_clip` (including clip-below-peak stretch);
-  standalone `photocurrent_drt.hlsli` compiles warning-free under DXC
-  (`ps_6_6` HV2021, `ps_6_0` HV2018) and FXC (`ps_5_0`).
+- PhotocurrentDRT: float32 stress sweep across 200,000 extreme AP1 inputs
+  (BT.709, DCI-P3, EDID QD-OLED, and BT.2020 targets), 100–10000 nits, and the
+  full grading, flare, roll-off, blowout, and white-clip space gives 0 NaNs
+  and 0 Infs, anchor preservation within 5.2e-8, zero cross-anchor bleed,
+  exact peak reach at `white_clip` (including clip-below-peak stretch), and
+  Hellwig 2022 Dim-surround H–K accuracy within 0.03% MAE; standalone
+  `photocurrent_drt.hlsli` compiles warning-free (`/WX` / `-WX`) under FXC
+  (`ps_5_0`), DXC (`ps_6_0`, `ps_6_6`), and SPIR-V (`-spirv -DVULKAN`).
 - PsychoV: runs unmodified original Test37 (`tonemap/psychov/test37.hlsli` and
   `radial37.hlsli`, include paths only), with neutral `0.18` / `0.18` anchors,
   a `0.68001` pre-tonemap exposure drop (`0.18 / 0.26470`, where
