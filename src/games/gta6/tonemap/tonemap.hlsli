@@ -52,7 +52,7 @@ static const uint ODT_C9 = 0;                // ACES 1.0 c9 from the parameters
 static const uint ODT_SSTS = 1;              // ACES 1.1 SSTS from the parameters
 static const uint ODT_C9_48_NITS = 2;        // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightness, without the black crush
-static const uint ODT_PHOTOPIC_DRT = 4;  // RenoDX: PhotopicDRT on the scene, shaped after Vanilla+
+static const uint ODT_PHOTOPIC_DRT = 4;      // RenoDX: PhotopicDRT on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR ACES at 0.18 output
 
 // PhotopicDRT defaults matched to SDR's mid grey and slope.
@@ -74,7 +74,7 @@ struct ToneMapConfig {
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
   vanilla_plus::Curve vanilla_plus_curve;                    // ODT_VANILLA_PLUS only
-  photopic_drt::PreparedConfig photopic_drt_config;  // ODT_PHOTOPIC_DRT only
+  photopic_drt::PreparedConfig photopic_drt_config;          // ODT_PHOTOPIC_DRT only
   psychov::Config psychov_config;                            // ODT_PSYCHOV only
 };
 

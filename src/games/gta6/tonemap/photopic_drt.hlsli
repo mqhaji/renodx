@@ -289,7 +289,7 @@ float3 LogNormalRampFromMean(float3 t, float3 inv_mean, float3 mean, float log2_
 
 // Engineered C-infinity log-normal survival shoulder in linear headroom
 // u = exp2(stops) - 1, mapping [0, clip_stops] -> [1, peak_over_anchor]
-// (compresses when clip_stops > peak_stops, stretches when below), flat
+// (compresses when clip_headroom > peak_headroom, stretches when below), flat
 // above. Uses the complementary CDF bar_hi = Phi(-(mid + half_sigma)) so
 // large u values have zero float32 cancellation.
 float3 ApplyHighlightShoulder(float3 stops, float peak_over_anchor, float clip_stops,
