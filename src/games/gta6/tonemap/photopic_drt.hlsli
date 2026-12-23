@@ -156,7 +156,7 @@
 //     smoothness, and float32 cancellation up to ~1e8 headroom (1 ULP).
 //   - H-K & portability: ~0.5% worst-case Hellwig 2022 H-K boost variance
 //     across 80-1000 nits diffuse white; verified /WX across FXC SM5, DXC
-//     SM6.0/6.6, and SPIR-V.
+//     SM6.0/6.6, SPIR-V, and Slang.
 //
 // Contract, limitations, and non-goals:
 //   - Single-pixel, static D65 neutral-surround scope: Stage 2 Abney rays
@@ -181,8 +181,12 @@
 namespace photopic_drt {
 
 // ---------------------------------------------------------------------------
-// 1. Color constants, internal matrices, and math helpers
+// 1. Internal color matrices, math helpers, and curve primitives
 // ---------------------------------------------------------------------------
+
+namespace internal {
+
+// -- Color matrices and luminance weights --
 
 // CIE CAM16 spectrally sharpened working matrix M16 (Li et al. 2017; CAM16
 // formulation: https://arxiv.org/abs/1802.06067).
@@ -190,69 +194,50 @@ static const float3x3 XYZ_TO_M16_MAT = float3x3(
     0.401288f, 0.650173f, -0.051461f,
     -0.250268f, 1.204414f, 0.045854f,
     -0.002079f, 0.048952f, 0.953127f);
-
-namespace internal {
+static const float3x3 M16_TO_XYZ_MAT = float3x3(
+    1.8620678551f, -1.0112546305f, 0.1491867754f,
+    0.3875265432f, 0.6214474419f, -0.0089739852f,
+    -0.0158414989f, -0.0341229380f, 1.0499644369f);
 
 static const float2 D65_XY = float2(0.3127f, 0.3290f);
 static const float3 D65_XYZ = float3(D65_XY.x / D65_XY.y, 1.f, (1.f - D65_XY.x - D65_XY.y) / D65_XY.y);
-
-float3x3 Invert3x3(float3x3 m) {
-  float a = m[0][0], b = m[0][1], c = m[0][2];
-  float d = m[1][0], e = m[1][1], f = m[1][2];
-  float g = m[2][0], h = m[2][1], i = m[2][2];
-
-  float A = e * i - f * h;
-  float B = -(d * i - f * g);
-  float C = d * h - e * g;
-  float D = -(b * i - c * h);
-  float E = a * i - c * g;
-  float F = -(a * h - b * g);
-  float G = b * f - c * e;
-  float H = -(a * f - c * d);
-  float I = a * e - b * d;
-
-  float det = a * A + b * B + c * C;
-  float inv_det = (det != 0.f) ? (1.f / det) : 0.f;
-  return float3x3(
-             A, D, G,
-             B, E, H,
-             C, F, I)
-         * inv_det;
-}
-
-float3x3 FromPrimariesImpl(float2 red_xy, float2 green_xy, float2 blue_xy) {
-  float3x3 primaries = float3x3(
-      red_xy.x / red_xy.y, green_xy.x / green_xy.y, blue_xy.x / blue_xy.y,
-      1.f, 1.f, 1.f,
-      (1.f - red_xy.x - red_xy.y) / red_xy.y,
-      (1.f - green_xy.x - green_xy.y) / green_xy.y,
-      (1.f - blue_xy.x - blue_xy.y) / blue_xy.y);
-  float3 scale = mul(Invert3x3(primaries), D65_XYZ);
-  return float3x3(
-      primaries[0] * scale,
-      primaries[1] * scale,
-      primaries[2] * scale);
-}
-
-static const float3x3 M16_TO_XYZ_MAT = Invert3x3(XYZ_TO_M16_MAT);
-static const float3x3 BT709_TO_XYZ_MAT = FromPrimariesImpl(
-    float2(0.64f, 0.33f), float2(0.30f, 0.60f), float2(0.15f, 0.06f));
-static const float3x3 DCI_P3_TO_XYZ_MAT = FromPrimariesImpl(
-    float2(0.68f, 0.32f), float2(0.265f, 0.69f), float2(0.15f, 0.06f));
-static const float3x3 BT2020_TO_XYZ_MAT = FromPrimariesImpl(
-    float2(0.708f, 0.292f), float2(0.170f, 0.797f), float2(0.131f, 0.046f));
-static const float3x3 XYZ_TO_BT709_MAT = Invert3x3(BT709_TO_XYZ_MAT);
-static const float3x3 XYZ_TO_BT2020_MAT = Invert3x3(BT2020_TO_XYZ_MAT);
-static const float3x3 AP1_TO_XYZ_MAT = float3x3(
-    0.6624541811f, 0.1340042065f, 0.1561876870f,
-    0.2722287168f, 0.6740817658f, 0.0536895174f,
-    -0.0055746495f, 0.0040607335f, 1.0103391003f);
-static const float3x3 XYZ_TO_AP1_MAT = Invert3x3(AP1_TO_XYZ_MAT);
 static const float3x3 D65_TO_D60_MAT = float3x3(
     1.01303493f, 0.00610525766f, -0.0149709433f,
     0.00769822997f, 0.998163342f, -0.00503203831f,
     -0.00284131732f, 0.00468515651f, 0.924506127f);
-static const float3x3 D60_TO_D65_MAT = Invert3x3(D65_TO_D60_MAT);
+static const float3x3 D60_TO_D65_MAT = float3x3(
+    0.9872239937f, -0.0061132284f, 0.0159532879f,
+    -0.0075983716f, 1.0018614950f, 0.0053300357f,
+    0.0030725769f, -0.0050959614f, 1.0816806153f);
+
+static const float3x3 BT709_TO_XYZ_MAT = float3x3(
+    0.4123907993f, 0.3575843394f, 0.1804807884f,
+    0.2126390059f, 0.7151686788f, 0.0721923154f,
+    0.0193308187f, 0.1191947798f, 0.9505321522f);
+static const float3x3 XYZ_TO_BT709_MAT = float3x3(
+    3.2409699419f, -1.5373831776f, -0.4986107603f,
+    -0.9692436363f, 1.8759675015f, 0.0415550574f,
+    0.0556300797f, -0.2039769589f, 1.0569715142f);
+static const float3x3 DCI_P3_TO_XYZ_MAT = float3x3(
+    0.4865709486f, 0.2656676932f, 0.1982172852f,
+    0.2289745641f, 0.6917385218f, 0.0792869141f,
+    0.0000000000f, 0.0451133819f, 1.0439443689f);
+static const float3x3 BT2020_TO_XYZ_MAT = float3x3(
+    0.6369580483f, 0.1446169036f, 0.1688809752f,
+    0.2627002120f, 0.6779980715f, 0.0593017165f,
+    0.0000000000f, 0.0280726930f, 1.0609850577f);
+static const float3x3 XYZ_TO_BT2020_MAT = float3x3(
+    1.7166511880f, -0.3556707838f, -0.2533662814f,
+    -0.6666843518f, 1.6164812366f, 0.0157685458f,
+    0.0176398574f, -0.0427706133f, 0.9421031212f);
+static const float3x3 AP1_TO_XYZ_MAT = float3x3(
+    0.6624541811f, 0.1340042065f, 0.1561876870f,
+    0.2722287168f, 0.6740817658f, 0.0536895174f,
+    -0.0055746495f, 0.0040607335f, 1.0103391003f);
+static const float3x3 XYZ_TO_AP1_MAT = float3x3(
+    1.6410233797f, -0.3248032942f, -0.2364246952f,
+    -0.6636628587f, 1.6153315917f, 0.0167563477f,
+    0.0117218943f, -0.0082844420f, 0.9883948585f);
 
 // Stockman-Sharpe 2-deg LMS fit and photopic luminance V*(lambda) weights.
 static const float3x3 XYZ_TO_STOCKMAN_LMS_MAT = float3x3(
@@ -278,6 +263,9 @@ static const float3x3 XYZ_D65_TO_AP1_MAT = mul(XYZ_TO_AP1_MAT, D65_TO_D60_MAT);
 
 static const float3 RAW_YF_WEIGHTS = mul(mul(STOCKMAN_LMS_TO_YF, XYZ_TO_STOCKMAN_LMS_MAT), M16_TO_XYZ_MAT) * WHITE_M16;
 static const float3 YF_AXIS_WEIGHTS = RAW_YF_WEIGHTS / (RAW_YF_WEIGHTS.x + RAW_YF_WEIGHTS.y + RAW_YF_WEIGHTS.z);
+
+// -- Scalar, vector, and matrix math helpers --
+
 static const float FLOAT_MIN_NORMAL = 1.17549435e-38f;
 
 float Min3(float3 v) {
@@ -288,25 +276,75 @@ float Max3(float3 v) {
   return max(v.x, max(v.y, v.z));
 }
 
-float3 Select3(bool3 condition, float3 true_value, float3 false_value) {
-#if __SHADER_TARGET_MAJOR >= 6 || defined(VULKAN)
-  return select(condition, true_value, false_value);
-#else
-  return condition ? true_value : false_value;
+#if defined(VULKAN) || defined(__SLANG__)
+#define PHOTOPIC_DRT_USE_SELECT 1
+#elif defined(__SHADER_TARGET_MAJOR)
+#if __SHADER_TARGET_MAJOR >= 6
+#define PHOTOPIC_DRT_USE_SELECT 1
 #endif
+#endif
+
+#ifdef PHOTOPIC_DRT_USE_SELECT
+#undef PHOTOPIC_DRT_USE_SELECT
+#define PHOTOPIC_DRT_SELECT_GENERATOR(B, T)            \
+  T Select(B condition, T true_value, T false_value) { \
+    return select(condition, true_value, false_value); \
+  }
+#else
+#define PHOTOPIC_DRT_SELECT_GENERATOR(B, T)            \
+  T Select(B condition, T true_value, T false_value) { \
+    return condition ? true_value : false_value;       \
+  }
+#endif
+PHOTOPIC_DRT_SELECT_GENERATOR(bool, float)
+PHOTOPIC_DRT_SELECT_GENERATOR(bool3, float3)
+#undef PHOTOPIC_DRT_SELECT_GENERATOR
+
+float3 Select(bool3 condition, float true_value, float false_value) {
+  return Select(condition, true_value.xxx, false_value.xxx);
 }
+
+float3x3 Invert3x3(float3x3 m) {
+  float a = m[0][0], b = m[0][1], c = m[0][2];
+  float d = m[1][0], e = m[1][1], f = m[1][2];
+  float g = m[2][0], h = m[2][1], i = m[2][2];
+
+  float A = e * i - f * h;
+  float B = -(d * i - f * g);
+  float C = d * h - e * g;
+  float D = -(b * i - c * h);
+  float E = a * i - c * g;
+  float F = -(a * h - b * g);
+  float G = b * f - c * e;
+  float H = -(a * f - c * d);
+  float I = a * e - b * d;
+
+  float det = a * A + b * B + c * C;
+  float inv_det = (det != 0.f) ? (1.f / det) : 0.f;
+  return float3x3(
+             A, D, G,
+             B, E, H,
+             C, F, I)
+         * inv_det;
+}
+
+// -- Log-normal curve primitives --
 
 // 5-coeff rational erf fit (max error 1.44e-6) using the logistic identity
 // 0.5 * tanh(a) + 0.5 = 1 / (1 + exp(-2 * a)). Kept over tanh() because tanh()
 // cancels to 0 past x = -5.5, whereas exp(-2 * a) keeps float32 tail precision
 // down to ~2e-19 at x = -8.5 for the complementary CDF bar_hi.
-float3 NormalCdfFromScaled(float3 x) {
-  x = clamp(x, -8.5f, 8.5f);
-  float3 x2 = x * x;
-  float3 arg = x * (1.128388f + x2 * (0.3982305f + x2 * 0.0365043f))
-               / (1.f + x2 * (0.261925f + x2 * 0.0084701f));
-  return 1.f / (1.f + exp(-2.f * arg));
-}
+#define PHOTOPIC_DRT_NORMAL_CDF_GENERATOR(T)                      \
+  T NormalCdfFromScaled(T x) {                                    \
+    x = clamp(x, -8.5f, 8.5f);                                    \
+    T x2 = x * x;                                                 \
+    T arg = x * (1.128388f + x2 * (0.3982305f + x2 * 0.0365043f)) \
+            / (1.f + x2 * (0.261925f + x2 * 0.0084701f));         \
+    return 1.f / (1.f + exp(-2.f * arg));                         \
+  }
+PHOTOPIC_DRT_NORMAL_CDF_GENERATOR(float)
+PHOTOPIC_DRT_NORMAL_CDF_GENERATOR(float3)
+#undef PHOTOPIC_DRT_NORMAL_CDF_GENERATOR
 
 // Integral of the log-normal CDF parameterized by:
 //   mean       = pivot * exp(0.5 * sigma^2)
@@ -322,41 +360,219 @@ static const float GRADE_INV_MEAN_STOPS = 1.f / GRADE_MEAN_STOPS;
 static const float GRADE_LOG2_SCALE = LN2_INV_SQRT2 / GRADE_SIGMA;
 static const float GRADE_HALF_SIGMA = HALF_INV_SQRT2 * GRADE_SIGMA;
 
-float3 LogNormalRampFromMean(float3 t, float3 inv_mean, float3 mean, float log2_scale, float half_sigma) {
-  const bool3 pos = t > 0.f;
-  float3 safe_t = Select3(pos, t, 1.f.xxx);
-  float3 mid = log2(safe_t * inv_mean) * log2_scale;
-  float3 value = safe_t * NormalCdfFromScaled(mid + half_sigma)
-                 - mean * NormalCdfFromScaled(mid - half_sigma);
-  return Select3(pos, value, 0.f.xxx);
+#define PHOTOPIC_DRT_LOG_NORMAL_RAMP_GENERATOR(B, T)            \
+  T LogNormalRampFromMean(T t, float inv_mean, float mean,      \
+                          float log2_scale, float half_sigma) { \
+    const B pos = t > 0.f;                                      \
+    T safe_t = Select(pos, t, (T)1.f);                          \
+    T mid = log2(safe_t * inv_mean) * log2_scale;               \
+    T value = safe_t * NormalCdfFromScaled(mid + half_sigma)    \
+              - mean * NormalCdfFromScaled(mid - half_sigma);   \
+    return Select(pos, value, (T)0.f);                          \
+  }
+PHOTOPIC_DRT_LOG_NORMAL_RAMP_GENERATOR(bool, float)
+PHOTOPIC_DRT_LOG_NORMAL_RAMP_GENERATOR(bool3, float3)
+#undef PHOTOPIC_DRT_LOG_NORMAL_RAMP_GENERATOR
+
+}  // namespace internal
+
+// ---------------------------------------------------------------------------
+// 2. Public color constants and target gamuts
+// ---------------------------------------------------------------------------
+
+static const float3x3 XYZ_TO_M16_MAT = internal::XYZ_TO_M16_MAT;
+static const float3x3 M16_TO_XYZ_MAT = internal::M16_TO_XYZ_MAT;
+static const float3x3 BT709_TO_M16_MAT = internal::BT709_TO_M16_MAT;
+static const float3 WHITE_M16 = internal::WHITE_M16;
+static const float3x3 M16_TO_BT709_MAT = mul(internal::XYZ_TO_BT709_MAT, internal::M16_TO_XYZ_MAT);
+
+namespace gamut {
+
+// Builds a D65-balanced target-RGB-to-XYZ matrix from CIE 1931 xy primaries.
+float3x3 FromPrimaries(float2 red_xy, float2 green_xy, float2 blue_xy) {
+  float3x3 primaries = float3x3(
+      red_xy.x / red_xy.y, green_xy.x / green_xy.y, blue_xy.x / blue_xy.y,
+      1.f, 1.f, 1.f,
+      (1.f - red_xy.x - red_xy.y) / red_xy.y,
+      (1.f - green_xy.x - green_xy.y) / green_xy.y,
+      (1.f - blue_xy.x - blue_xy.y) / blue_xy.y);
+  float3 scale = mul(internal::Invert3x3(primaries), internal::D65_XYZ);
+  return float3x3(
+      primaries[0] * scale,
+      primaries[1] * scale,
+      primaries[2] * scale);
 }
+
+// Built-in D65 target gamut matrices (target RGB -> CIE XYZ).
+static const float3x3 BT709 = internal::BT709_TO_XYZ_MAT;
+static const float3x3 DCI_P3 = internal::DCI_P3_TO_XYZ_MAT;
+static const float3x3 BT2020 = internal::BT2020_TO_XYZ_MAT;
+
+}  // namespace gamut
+
+// ---------------------------------------------------------------------------
+// 3. Configuration and precomputation
+// ---------------------------------------------------------------------------
+
+// Callers must enforce valid parameter ranges:
+//   peak > anchor_out > 0, anchor_in > 0, white_clip > anchor_in, exposure >= 0,
+//   contrast > 0, highlights > 0, shadows in [0, 2] (higher = brighter),
+//   flare in [0, 1.5], highlight_rolloff in [0.25, 2.5],
+//   saturation >= 0, blowout in [0, 1].
+struct Config {
+  float peak;               // Peak-to-diffuse-white ratio (peak_nits / diffuse_white_nits)
+  float anchor_in;          // Scene mid-gray input anchor (default 0.18)
+  float anchor_out;         // Display mid-gray output anchor (default 0.18)
+  float exposure;           // Pre-tonemap linear scale (typical UI [0, 2], neutral 1)
+  float contrast;           // Mid-gray log-slope multiplier (typical UI (0, 2], neutral 1)
+  float highlights;         // Upper-highlight target slope (UI (0, 2], neutral 1; higher = brighter)
+  float shadows;            // Shadow-toe factor (UI [0, 2], neutral 1; higher = brighter)
+  float flare;              // Deep-black flare compensation (UI [0, 1], neutral 0; higher = darker)
+  float highlight_rolloff;  // Shoulder log-normal width (UI [0.25, 2.5], default 1.35; higher = softer)
+  float white_clip;         // Scene value reaching peak (default 100, or LUT input ceiling)
+  float saturation;         // M16^(1/3) opponent chroma scale (typical UI [0, 2], neutral 1)
+  float blowout;            // Analytic highlight desaturation (UI [0, 1], neutral 0)
+  float3x3 gamut_to_xyz;    // D65 target RGB -> CIE XYZ (use gamut::* or gamut::FromPrimaries)
+};
+
+Config CreateConfig(float peak = 1000.f / 203.f) {
+  Config config;
+  config.peak = peak;
+  config.anchor_in = 0.18f;
+  config.anchor_out = 0.18f;
+  config.exposure = 1.f;
+  config.contrast = 1.f;
+  config.highlights = 1.f;
+  config.shadows = 1.f;
+  config.flare = 0.f;
+  config.highlight_rolloff = 1.35f;
+  config.white_clip = 100.f;
+  config.saturation = 1.f;
+  config.blowout = 0.f;
+  config.gamut_to_xyz = gamut::BT2020;
+  return config;
+}
+
+// Precomputed uniform constants and matrices for per-pixel / LUT evaluation.
+struct PreparedConfig {
+  float peak;
+  float anchor_out;
+  float exposure_over_anchor_in;
+  float anchor_over_peak;
+
+  float contrast;
+  float highlight_delta;
+  float shadow_delta;
+  float flare;
+  float flare_mean;
+  float flare_inv_mean;
+
+  float peak_over_anchor;
+  float clip_stops;
+  float shoulder_mean;
+  float shoulder_inv_mean;
+  float shoulder_log2_scale;
+  float shoulder_half_sigma;
+  float shoulder_k;
+  float shoulder_one_minus_k;
+
+  float blowout;
+  float saturation;
+  float3x3 gamut_to_xyz;
+  float3x3 m16_d65_to_target;
+};
+
+PreparedConfig PrepareConfig(Config config) {
+  PreparedConfig prepared;
+  prepared.peak = config.peak;
+  prepared.anchor_out = config.anchor_out;
+  prepared.exposure_over_anchor_in = config.exposure / config.anchor_in;
+  prepared.anchor_over_peak = config.anchor_out / config.peak;
+
+  // Contrast relaxes smoothly toward highlights (1.0) above mid gray;
+  // shadows mirror highlights symmetrically via c_s = c * (2 - shadows).
+  float c = config.contrast;
+  prepared.contrast = c;
+  prepared.highlight_delta = config.highlights - c;
+  prepared.shadow_delta = c * (config.shadows - 1.f);
+
+  prepared.flare = config.flare;
+  prepared.flare_mean = (config.flare > 0.f) ? (3.f - 2.f * log2(config.flare)) * internal::GRADE_MEAN_SCALE : 1.f;
+  prepared.flare_inv_mean = 1.f / prepared.flare_mean;
+
+  prepared.peak_over_anchor = config.peak / config.anchor_out;
+  float clip_in_stops = log2(config.white_clip / config.anchor_in);
+  float clip_stops = c * clip_in_stops;
+  if (prepared.highlight_delta != 0.f) {
+    clip_stops += prepared.highlight_delta
+                  * internal::LogNormalRampFromMean(
+                      clip_in_stops, internal::GRADE_INV_MEAN_STOPS, internal::GRADE_MEAN_STOPS,
+                      internal::GRADE_LOG2_SCALE, internal::GRADE_HALF_SIGMA);
+  }
+  prepared.clip_stops = clip_stops;
+
+  float peak_headroom = prepared.peak_over_anchor - 1.f;
+  float clip_headroom = exp2(clip_stops) - 1.f;
+  prepared.shoulder_log2_scale = internal::LN2_INV_SQRT2 / config.highlight_rolloff;
+  prepared.shoulder_half_sigma = internal::HALF_INV_SQRT2 * config.highlight_rolloff;
+  prepared.shoulder_mean = min(clip_headroom, peak_headroom);
+  prepared.shoulder_inv_mean = 1.f / prepared.shoulder_mean;
+  float mid_c = log2(clip_headroom * prepared.shoulder_inv_mean) * prepared.shoulder_log2_scale;
+  float hi_c = internal::NormalCdfFromScaled(mid_c + prepared.shoulder_half_sigma);
+  float lo_c = internal::NormalCdfFromScaled(mid_c - prepared.shoulder_half_sigma);
+  float bar_hi_c = internal::NormalCdfFromScaled(-(mid_c + prepared.shoulder_half_sigma));
+  float bar_lo_c = internal::NormalCdfFromScaled(-(mid_c - prepared.shoulder_half_sigma));
+  float denom_c = clip_headroom * hi_c - prepared.shoulder_mean * lo_c;
+  float inv_denom_c = 1.f / denom_c;
+  prepared.shoulder_k = (clip_headroom - peak_headroom) * inv_denom_c;
+  float num_omk = ((clip_headroom >= peak_headroom)
+                       ? (peak_headroom * bar_lo_c)
+                       : (peak_headroom - prepared.shoulder_mean * lo_c))
+                  - clip_headroom * bar_hi_c;
+  prepared.shoulder_one_minus_k = num_omk * inv_denom_c;
+
+  prepared.blowout = config.blowout;
+  prepared.saturation = config.saturation;
+  prepared.gamut_to_xyz = config.gamut_to_xyz;
+  prepared.m16_d65_to_target = mul(internal::Invert3x3(config.gamut_to_xyz), internal::M16_D65_TO_XYZ_MAT);
+  return prepared;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Transform stages and entry points
+// ---------------------------------------------------------------------------
+
+namespace internal {
+
+// -- Stage 1: Highlight shoulder --
 
 // Engineered C-infinity log-normal survival shoulder in linear headroom
 // u = exp2(stops) - 1, mapping [0, clip_stops] -> [1, peak_over_anchor]
 // (compresses when clip_headroom > peak_headroom, stretches when below), flat
 // above. Uses the complementary CDF bar_hi = Phi(-(mid + half_sigma)) so
 // large u values have zero float32 cancellation.
-float3 ApplyHighlightShoulder(float3 stops, float peak_over_anchor, float clip_stops,
-                              float mean, float inv_mean, float log2_scale, float half_sigma,
-                              float k, float one_minus_k, out float3 highlight_compression) {
-  float3 lin = exp2(min(stops, clip_stops));
+float3 ApplyHighlightShoulder(float3 stops, PreparedConfig config, out float3 highlight_compression) {
+  float3 lin = exp2(min(stops, config.clip_stops));
   float3 result = lin;
   highlight_compression = 0.f;
   [branch]
   if (any(stops > 0.f)) {
     float3 u = max(lin - 1.f, 0.f);
     const bool3 u_pos = u > 0.f;
-    float3 safe_u = Select3(u_pos, u, 1.f.xxx);
-    float3 mid = log2(safe_u * inv_mean) * log2_scale;
-    float3 bar_hi = Select3(u_pos, NormalCdfFromScaled(-(mid + half_sigma)), 1.f.xxx);
-    float3 lo = Select3(u_pos, NormalCdfFromScaled(mid - half_sigma), 0.f.xxx);
-    float3 y_lin = 1.f + one_minus_k * u + k * (u * bar_hi + mean * lo);
-    float3 shoulder = Select3(stops >= clip_stops, peak_over_anchor.xxx, y_lin);
-    result = Select3(stops > 0.f, shoulder, lin);
-    highlight_compression = Select3(stops > 0.f, saturate(k * (1.f - bar_hi)), 0.f.xxx);
+    float3 safe_u = Select(u_pos, u, 1.f);
+    float3 mid = log2(safe_u * config.shoulder_inv_mean) * config.shoulder_log2_scale;
+    float3 bar_hi = Select(u_pos, NormalCdfFromScaled(-(mid + config.shoulder_half_sigma)), 1.f);
+    float3 lo = Select(u_pos, NormalCdfFromScaled(mid - config.shoulder_half_sigma), 0.f);
+    float3 y_lin = 1.f + config.shoulder_one_minus_k * u
+                   + config.shoulder_k * (u * bar_hi + config.shoulder_mean * lo);
+    float3 shoulder = Select(stops >= config.clip_stops, config.peak_over_anchor, y_lin);
+    result = Select(stops > 0.f, shoulder, lin);
+    highlight_compression = Select(stops > 0.f, saturate(config.shoulder_k * (1.f - bar_hi)), 0.f);
   }
   return result;
 }
+
+// -- Stage 3: Hellwig, Stolitzka & Fairchild (2022) CAM16-HK --
 
 // Hellwig, Stolitzka & Fairchild (2022) CAM16-HK
 // (https://github.com/colour-science/colour/blob/v0.4.7/colour/appearance/hellwig2022.py),
@@ -432,162 +648,7 @@ float ComputeHKLuminanceRatio(float3 v_orig, float3 v_final, float inv_denom_fin
   return ratio;
 }
 
-}  // namespace internal
-
-// ---------------------------------------------------------------------------
-// 2. Public color constants and target gamuts
-// ---------------------------------------------------------------------------
-
-static const float3x3 M16_TO_XYZ_MAT = internal::M16_TO_XYZ_MAT;
-static const float3x3 BT709_TO_M16_MAT = internal::BT709_TO_M16_MAT;
-static const float3 WHITE_M16 = internal::WHITE_M16;
-static const float3x3 M16_TO_BT709_MAT = mul(internal::XYZ_TO_BT709_MAT, internal::M16_TO_XYZ_MAT);
-
-namespace gamut {
-
-// Builds a D65-balanced target-RGB-to-XYZ matrix from CIE 1931 xy primaries.
-float3x3 FromPrimaries(float2 red_xy, float2 green_xy, float2 blue_xy) {
-  return internal::FromPrimariesImpl(red_xy, green_xy, blue_xy);
-}
-
-// Built-in D65 target gamut matrices (target RGB -> CIE XYZ).
-static const float3x3 BT709 = internal::BT709_TO_XYZ_MAT;
-static const float3x3 DCI_P3 = internal::DCI_P3_TO_XYZ_MAT;
-static const float3x3 BT2020 = internal::BT2020_TO_XYZ_MAT;
-
-}  // namespace gamut
-
-// ---------------------------------------------------------------------------
-// 3. Configuration and precomputation
-// ---------------------------------------------------------------------------
-
-// Callers must enforce valid parameter ranges:
-//   peak > anchor_out > 0, anchor_in > 0, white_clip > anchor_in, exposure >= 0,
-//   contrast > 0, highlights > 0, shadows in [0, 2] (higher = brighter),
-//   flare in [0, 1.5], highlight_rolloff in [0.25, 2.5],
-//   saturation >= 0, blowout in [0, 1].
-struct Config {
-  float peak;               // Peak-to-diffuse-white ratio (peak_nits / diffuse_white_nits)
-  float anchor_in;          // Scene mid-gray input anchor (default 0.18)
-  float anchor_out;         // Display mid-gray output anchor (default 0.18)
-  float exposure;           // Pre-tonemap linear scale (typical UI [0, 2], neutral 1)
-  float contrast;           // Mid-gray log-slope multiplier (typical UI (0, 2], neutral 1)
-  float highlights;         // Upper-highlight target slope (UI (0, 2], neutral 1; higher = brighter)
-  float shadows;            // Shadow-toe factor (UI [0, 2], neutral 1; higher = brighter)
-  float flare;              // Deep-black flare compensation (UI [0, 1], neutral 0; higher = darker)
-  float highlight_rolloff;  // Shoulder log-normal width (UI [0.25, 2.5], default 1.35; higher = softer)
-  float white_clip;         // Scene value reaching peak (default 100, or LUT input ceiling)
-  float saturation;         // M16^(1/3) opponent chroma scale (typical UI [0, 2], neutral 1)
-  float blowout;            // Analytic highlight desaturation (UI [0, 1], neutral 0)
-  float3x3 gamut_to_xyz;    // D65 target RGB -> CIE XYZ (use gamut::* or gamut::FromPrimaries)
-};
-
-Config CreateConfig(float peak = 1000.f / 203.f) {
-  Config config;
-  config.peak = peak;
-  config.anchor_in = 0.18f;
-  config.anchor_out = 0.18f;
-  config.exposure = 1.f;
-  config.contrast = 1.f;
-  config.highlights = 1.f;
-  config.shadows = 1.f;
-  config.flare = 0.f;
-  config.highlight_rolloff = 1.35f;
-  config.white_clip = 100.f;
-  config.saturation = 1.f;
-  config.blowout = 0.f;
-  config.gamut_to_xyz = gamut::BT2020;
-  return config;
-}
-
-// Precomputed uniform constants and matrices for per-pixel / LUT evaluation.
-struct PreparedConfig {
-  float peak;
-  float anchor_out;
-  float exposure_over_anchor_in;
-  float anchor_over_peak;
-  float contrast;
-  float highlight_delta;
-  float shadow_delta;
-  float flare;
-  float flare_mean;
-  float flare_inv_mean;
-  float peak_over_anchor;
-  float clip_stops;
-  float shoulder_mean;
-  float shoulder_inv_mean;
-  float shoulder_log2_scale;
-  float shoulder_half_sigma;
-  float shoulder_k;
-  float shoulder_one_minus_k;
-  float blowout;
-  float saturation;
-  float3x3 gamut_to_xyz;
-  float3x3 m16_d65_to_target;
-};
-
-PreparedConfig PrepareConfig(Config config) {
-  PreparedConfig prepared;
-  prepared.peak = config.peak;
-  prepared.anchor_out = config.anchor_out;
-  prepared.exposure_over_anchor_in = config.exposure / config.anchor_in;
-  prepared.anchor_over_peak = config.anchor_out / config.peak;
-
-  // Contrast relaxes smoothly toward highlights (1.0) above mid gray;
-  // shadows mirror highlights symmetrically via c_s = c * (2 - shadows).
-  float c = config.contrast;
-  prepared.contrast = c;
-  prepared.highlight_delta = config.highlights - c;
-  prepared.shadow_delta = c * (config.shadows - 1.f);
-
-  prepared.flare = config.flare;
-  prepared.flare_mean = (config.flare > 0.f) ? (3.f - 2.f * log2(config.flare)) * internal::GRADE_MEAN_SCALE : 1.f;
-  prepared.flare_inv_mean = 1.f / prepared.flare_mean;
-
-  prepared.peak_over_anchor = config.peak / config.anchor_out;
-  float clip_in_stops = log2(config.white_clip / config.anchor_in);
-  float clip_stops = c * clip_in_stops;
-  if (prepared.highlight_delta != 0.f) {
-    clip_stops += prepared.highlight_delta
-                  * internal::LogNormalRampFromMean(
-                        clip_in_stops.xxx, internal::GRADE_INV_MEAN_STOPS.xxx, internal::GRADE_MEAN_STOPS.xxx,
-                        internal::GRADE_LOG2_SCALE, internal::GRADE_HALF_SIGMA)
-                        .x;
-  }
-  prepared.clip_stops = clip_stops;
-
-  float peak_headroom = prepared.peak_over_anchor - 1.f;
-  float clip_headroom = exp2(clip_stops) - 1.f;
-  prepared.shoulder_log2_scale = internal::LN2_INV_SQRT2 / config.highlight_rolloff;
-  prepared.shoulder_half_sigma = internal::HALF_INV_SQRT2 * config.highlight_rolloff;
-  prepared.shoulder_mean = min(clip_headroom, peak_headroom);
-  prepared.shoulder_inv_mean = 1.f / prepared.shoulder_mean;
-  float mid_c = log2(clip_headroom * prepared.shoulder_inv_mean) * prepared.shoulder_log2_scale;
-  float hi_c = internal::NormalCdfFromScaled((mid_c + prepared.shoulder_half_sigma).xxx).x;
-  float lo_c = internal::NormalCdfFromScaled((mid_c - prepared.shoulder_half_sigma).xxx).x;
-  float bar_hi_c = internal::NormalCdfFromScaled((-(mid_c + prepared.shoulder_half_sigma)).xxx).x;
-  float bar_lo_c = internal::NormalCdfFromScaled((-(mid_c - prepared.shoulder_half_sigma)).xxx).x;
-  float denom_c = clip_headroom * hi_c - prepared.shoulder_mean * lo_c;
-  float inv_denom_c = 1.f / denom_c;
-  prepared.shoulder_k = (clip_headroom - peak_headroom) * inv_denom_c;
-  float num_omk = ((clip_headroom >= peak_headroom)
-                       ? (peak_headroom * bar_lo_c)
-                       : (peak_headroom - prepared.shoulder_mean * lo_c))
-                  - clip_headroom * bar_hi_c;
-  prepared.shoulder_one_minus_k = num_omk * inv_denom_c;
-
-  prepared.blowout = config.blowout;
-  prepared.saturation = config.saturation;
-  prepared.gamut_to_xyz = config.gamut_to_xyz;
-  prepared.m16_d65_to_target = mul(internal::Invert3x3(config.gamut_to_xyz), internal::M16_D65_TO_XYZ_MAT);
-  return prepared;
-}
-
-// ---------------------------------------------------------------------------
-// 4. Core transform and entry points
-// ---------------------------------------------------------------------------
-
-namespace internal {
+// -- Core transform (Stages 1-3) --
 
 // Core transform operating on D65-normalized M16; returns D65 CIE XYZ.
 float3 ApplyCore(float3 m16_in, PreparedConfig config) {
@@ -601,33 +662,26 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   if (all(m16_in == 0.f)) return 0.f;
 
   const bool3 pos = m16_in > 0.f;
-  float3 safe_m16 = Select3(pos, m16_in, 1.f.xxx);
+  float3 safe_m16 = Select(pos, m16_in, 1.f);
   float3 stops = log2(safe_m16);
 
   float3 graded_stops = config.contrast * stops;
   [branch]
   if ((config.highlight_delta != 0.f && any(stops > 0.f)) || (config.shadow_delta != 0.f && any(stops < 0.f))) {
     float3 grade_ramp = LogNormalRampFromMean(
-        abs(stops), GRADE_INV_MEAN_STOPS.xxx, GRADE_MEAN_STOPS.xxx, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
-    graded_stops += Select3(stops >= 0.f, config.highlight_delta.xxx, config.shadow_delta.xxx) * grade_ramp;
+        abs(stops), GRADE_INV_MEAN_STOPS, GRADE_MEAN_STOPS, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
+    graded_stops += Select(stops >= 0.f, config.highlight_delta, config.shadow_delta) * grade_ramp;
   }
   [branch]
   if (config.flare > 0.f && any(stops < 0.f)) {
     graded_stops -= LogNormalRampFromMean(
-        -stops, config.flare_inv_mean.xxx, config.flare_mean.xxx, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
+        -stops, config.flare_inv_mean, config.flare_mean, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
   }
 
   if (all(pos) && all(graded_stops >= config.clip_stops)) return config.peak * D65_XYZ;
 
   float3 highlight_compression;
-  float3 m16_out = Select3(
-      pos,
-      ApplyHighlightShoulder(
-          graded_stops, config.peak_over_anchor, config.clip_stops,
-          config.shoulder_mean, config.shoulder_inv_mean,
-          config.shoulder_log2_scale, config.shoulder_half_sigma,
-          config.shoulder_k, config.shoulder_one_minus_k, highlight_compression),
-      0.f.xxx);
+  float3 m16_out = Select(pos, ApplyHighlightShoulder(graded_stops, config, highlight_compression), 0.f);
 
   float yf_out = dot(YF_AXIS_WEIGHTS, m16_out);
   if (yf_out <= 0.f) return 0.f;
@@ -636,7 +690,7 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 
   // Cube-root opponent offset around Yf in M16 with zero-cost analytic shoulder blowout.
   float inv_yf_out = 1.f / max(yf_out, FLOAT_MIN_NORMAL);
-  float3 cbrt_m16 = Select3(m16_out > 0.f, pow(max(m16_out * inv_yf_out, 0.f), 1.f / 3.f), 0.f.xxx);
+  float3 cbrt_m16 = Select(m16_out > 0.f, pow(max(m16_out * inv_yf_out, 0.f), 1.f / 3.f), 0.f);
   float chroma_gain = config.saturation * (1.f - config.blowout * dot(YF_AXIS_WEIGHTS, highlight_compression));
   float3 d = chroma_gain * (cbrt_m16 - 1.f);
   if (Max3(abs(d)) <= 1e-7f) {
@@ -665,11 +719,11 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
     float3 a2 = 3.f * mul(config.m16_d65_to_target, d2) - w2;
 
     // 2nd-order face-intersection seed along the cube-root opponent ray.
-    float3 sc0 = Select3(a1 >= 0.f, hi_weight.xxx, (-1.f).xxx);
+    float3 sc0 = Select(a1 >= 0.f, hi_weight, -1.f);
     float3 qa = sc0 * a2 - w2;
     float3 qb = sc0 * a1 - w1;
     float3 denom_q = qb + sqrt(max(qb * qb + 4.f * qa, 0.f));
-    float3 s_face = Select3(denom_q > 1e-12f, 2.f / denom_q, s_cap.xxx);
+    float3 s_face = Select(denom_q > 1e-12f, 2.f / denom_q, s_cap);
     float s = clamp(Min3(s_face), 1e-6f, s_cap);
 
     // Safeguarded Newton on sqrt(||face_distance||_32) == 1 and thresholdless
@@ -692,7 +746,7 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
         float dden = s * (s * (3.f * w3) + 2.f * w2) + w1;
         float inv_den = 1.f / den;
 
-        float3 sc = Select3(q >= 0.f, hi_weight.xxx, (-1.f).xxx);
+        float3 sc = Select(q >= 0.f, hi_weight, -1.f);
         float3 fd_raw = max(q * sc, 0.f);
         float mx_raw = max(Max3(fd_raw), 1e-12f);
         float3 u = fd_raw / mx_raw;
@@ -785,32 +839,18 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 //   photopic_drt::Config cfg = photopic_drt::CreateConfig(peak_nits / diffuse_white_nits);
 //   cfg.gamut_to_xyz = photopic_drt::gamut::DCI_P3;
 //   float3 out_rgb = photopic_drt::ApplyBT709(in_rgb, cfg);
-float3 ApplyBT709(float3 bt709, PreparedConfig config) {
-  float3 m16_in = mul(internal::BT709_TO_M16_D65_MAT, bt709 * config.exposure_over_anchor_in);
-  return mul(internal::XYZ_TO_BT709_MAT, internal::ApplyCore(m16_in, config));
-}
-
-float3 ApplyBT2020(float3 bt2020, PreparedConfig config) {
-  float3 m16_in = mul(internal::BT2020_TO_M16_D65_MAT, bt2020 * config.exposure_over_anchor_in);
-  return mul(internal::XYZ_TO_BT2020_MAT, internal::ApplyCore(m16_in, config));
-}
-
-float3 ApplyAP1(float3 ap1, PreparedConfig config) {
-  float3 m16_in = mul(internal::AP1_TO_M16_D65_MAT, ap1 * config.exposure_over_anchor_in);
-  return mul(internal::XYZ_D65_TO_AP1_MAT, internal::ApplyCore(m16_in, config));
-}
-
-float3 ApplyBT709(float3 bt709, Config config) {
-  return ApplyBT709(bt709, PrepareConfig(config));
-}
-
-float3 ApplyBT2020(float3 bt2020, Config config) {
-  return ApplyBT2020(bt2020, PrepareConfig(config));
-}
-
-float3 ApplyAP1(float3 ap1, Config config) {
-  return ApplyAP1(ap1, PrepareConfig(config));
-}
+#define PHOTOPIC_DRT_APPLY_GENERATOR(Name, ToM16Mat, FromXyzMat)           \
+  float3 Name(float3 color, PreparedConfig config) {                       \
+    float3 m16_in = mul(ToM16Mat, color * config.exposure_over_anchor_in); \
+    return mul(FromXyzMat, internal::ApplyCore(m16_in, config));           \
+  }                                                                        \
+  float3 Name(float3 color, Config config) {                               \
+    return Name(color, PrepareConfig(config));                             \
+  }
+PHOTOPIC_DRT_APPLY_GENERATOR(ApplyBT709, internal::BT709_TO_M16_D65_MAT, internal::XYZ_TO_BT709_MAT)
+PHOTOPIC_DRT_APPLY_GENERATOR(ApplyBT2020, internal::BT2020_TO_M16_D65_MAT, internal::XYZ_TO_BT2020_MAT)
+PHOTOPIC_DRT_APPLY_GENERATOR(ApplyAP1, internal::AP1_TO_M16_D65_MAT, internal::XYZ_D65_TO_AP1_MAT)
+#undef PHOTOPIC_DRT_APPLY_GENERATOR
 
 }  // namespace photopic_drt
 
