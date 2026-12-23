@@ -106,6 +106,7 @@ one file per variant.
 | Path | Contents |
 |---|---|
 | `addon.cpp` | The add-on: settings, display peak detection, shader replacement |
+| `gamut.hpp` | Precomputed target-gamut matrices and EDID primary detection/clamping for PhotocurrentDRT |
 | `shared.h` | The settings struct, its constant buffer (`b0, space50`), `RENODX_*` macros and the Tone Mapper values |
 | `common.hlsli` | Included by every shader: `shared.h`, the game's root constants and sampler, and bindless access (slot table, parameter buffers, descriptors) |
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, unadapted AP1 → XYZ → BT.709, ICtCp, BT.709 → AP0 |
