@@ -19,10 +19,10 @@
 #endif
 
 // PhotopicDRT: Standalone display rendering transform in D65-normalized
-// CIE CAM16 M16 cones. Zero external includes; diffuse-white-relative I/O.
+// CIE CAM16 M16. Zero external includes; diffuse-white-relative I/O.
 //
 // Pipeline:
-//   1. Per-cone M16 grading and highlight shoulder anchored at
+//   1. Per-channel M16 grading and highlight shoulder anchored at
 //      anchor_in -> anchor_out (https://www.desmos.com/calculator/ovt6nff5au).
 //   2. Yf-preserving 6-face gamut compression into an arbitrary D65 target
 //      gamut [0, peak]^3 along M16^(1/3) opponent rays (Yf = Stockman-Sharpe
@@ -30,21 +30,23 @@
 //   3. Zero-trig Hellwig, Stolitzka & Fairchild (2022) CAM16-HK luminance
 //      compensation, headroom-capped to peak.
 //
-// Modeling philosophy (vision-informed engineering, not retinal simulation):
+// Design philosophy (per-pixel engineering informed by colorimetry):
 //   A display transform targets a viewer who already looks at the screen with
-//   a real human visual system. Vision science supplies the compression basis
-//   (M16) and perceptual invariants (V*(lambda) luminance, Abney constant-hue
-//   rays, and inverting H-K brightness loss under gamut compression) rather
-//   than simulating raw cone bleaching, spatial RGC filtering, or temporal
-//   adaptation.
-//   - Emergent: Bezold-Brucke shifts, highlight desaturation toward D65, and
-//     chroma-contrast coupling emerge from per-cone M16 compression; Abney
-//     constant-hue paths emerge from M16^(1/3) opponent rays. These are
-//     validated against measurements rather than fitted to hue-shift tables.
-//   - Phenomenological: Post-receptoral/cortical effects that cannot emerge
-//     from cone compression alone (Stage 3 Helmholtz-Kohlrausch brightness
-//     inversion) use the peer-reviewed Hellwig, Stolitzka & Fairchild (2022)
-//     CAM16-HK model rather than ad-hoc fits.
+//   a real human visual system. Colorimetry and neutral-surround psychophysics
+//   supply the sharpened 3x3 working basis (M16), strictly positive luminance
+//   weights (Stockman-Sharpe 2-deg V*(lambda)), and neutral-surround
+//   approximations for gamut-compression hue stability (M16^(1/3) rays) and
+//   H-K brightness loss (CAM16-HK), rather than simulating retinal physiology.
+//   - Per-channel basis behavior: Table-free highlight hue skew, path-to-white
+//     desaturation toward D65, and chroma-contrast coupling come directly from
+//     per-channel M16 compression (without claiming to model retinal cone
+//     saturation or opponent-pathway Bezold-Brucke).
+//   - Neutral-surround psychophysical models: Stage 2's M16^(1/3) rays reduce
+//     uniform-patch Abney blue-to-purple drift vs. linear rays, and Stage 3
+//     uses Hellwig, Stolitzka & Fairchild (2022) CAM16-HK to counter apparent
+//     darkening when Stage 2 compresses out-of-gamut saturation. Both are
+//     isolated-patch, neutral-surround approximations rather than spatially
+//     local appearance models.
 //   - Engineered / artistic: The C-infinity Unified Log-Normal grading and
 //     shoulder controls (contrast, highlights, shadows, flare, blowout,
 //     saturation) are artistic controls chosen for smoothness, zero
@@ -53,20 +55,21 @@
 // Design choices and rejected alternatives:
 //   - CAM16 M16 over unsharpened Stockman-Sharpe / HPE LMS:
 //     Unsharpened LMS^-1 has strong +S -> X coupling (~+0.40), which twists
-//     bright Blue ~-15 deg toward Cyan under per-cone compression. M16
-//     (Li et al. 2017; CAM16 formulation:
-//     https://arxiv.org/abs/1802.06067) models horizontal-cell sharpening
-//     (~+0.15 coupling), stays strictly positive on the CIE 1931 spectral
-//     locus, holds P3 Blue within ~-0.6 deg, and unifies all three stages.
-//     Luminance Yf uses Stockman-Sharpe 2-deg V*(lambda) (Stockman & Sharpe
-//     2000; Sharpe et al. 2005 / CIE 170-2:
+//     bright Blue ~-15 deg toward Cyan under per-channel compression. M16
+//     (Li et al. 2017; open-access CAM16 formulation:
+//     https://arxiv.org/abs/1802.06067) is a mathematically optimized
+//     spectrally sharpened chromatic-adaptation basis (~+0.15 coupling) that
+//     stays strictly positive on the CIE 1931 spectral locus, holds P3 Blue
+//     within ~-0.6 deg, and unifies all three stages. Luminance Yf uses
+//     Stockman-Sharpe 2-deg V*(lambda) (Stockman & Sharpe 2000; Sharpe et al.
+//     2005 / CIE 170-2:
 //     https://github.com/colour-science/colour/blob/v0.4.7/colour/colorimetry/transformations.py#L289-L293),
-//     whose weights are strictly positive on all three M16 cones (unlike
-//     CIE 1931 Y in M16).
-//   - Per-cone compression over scalar luminance + post-hoc hue/chroma curves:
-//     Avoids fitted hue-shift hacks; Bezold-Brucke shifts, natural highlight
-//     desaturation toward D65, and chroma-contrast coupling with grading
-//     sliders emerge directly from per-cone compression.
+//     whose weights are strictly positive on all three M16 channels (unlike
+//     CIE 1931 Y in M16, whose third weight is negative).
+//   - Per-channel M16 compression over scalar luminance + hue/chroma tables:
+//     Avoids fitted hue-shift hacks; smooth highlight hue skew, natural
+//     highlight desaturation toward D65, and chroma-contrast coupling with
+//     grading sliders follow directly from per-channel compression.
 //   - Bounded midtone contrast + linear-headroom log-normal shoulder over a
 //     single unbounded Naka-Rushton or exp2 CInfinityRollOff curve:
 //     An unbounded c > 1 curve inflates diffuse white and upper midtones as
@@ -78,16 +81,16 @@
 //     C-infinity anchor continuity and much lower third-derivative jerk and
 //     primary saturation pinch than exp2-based CInfinityRollOff.
 //   - M16^(1/3) opponent rays over linear M16 rays (or Oklab / IPT):
-//     Cuts Abney constant-hue error by ~2.5x vs. linear rays (cf. Mizokami
-//     et al. 2006, https://pmc.ncbi.nlm.nih.gov/articles/PMC2583218/), stays in M16 without extra
-//     color-space round-trips, and has an exact cubic inverse (v^3) so Newton
-//     needs no pow() or matrix multiplies while preserving Yf analytically.
-//     Stage 2 uses 1/3 (2.26 deg avg Abney error vs. 2.41 deg for 0.42), while
-//     Stage 3 uses 0.42 verbatim from Hellwig 2022. Decouples the q = 32
-//     corner-smoothed hull from the asymmetric p = 16 in-gamut / p = 8
-//     out-of-gamut thresholdless roll-off (leaves r <= 0.80 >99.5% untouched;
-//     pulls pure boundary primaries r = 1 inward ~6% for seam-free OOG
-//     gradation).
+//     Cuts uniform-patch Abney constant-hue error by ~2.5x vs. linear rays
+//     (cf. Mizokami et al. 2006, https://pmc.ncbi.nlm.nih.gov/articles/PMC2583218/),
+//     stays in M16 without extra color-space round-trips, and has an exact
+//     cubic inverse (v^3) so Newton needs no pow() or matrix multiplies while
+//     preserving Yf analytically. Stage 2 uses 1/3 (2.26 deg avg Abney error
+//     vs. 2.41 deg for 0.42), while Stage 3 uses 0.42 verbatim from Hellwig
+//     2022. Decouples the q = 32 corner-smoothed hull from the asymmetric
+//     p = 16 in-gamut / p = 8 out-of-gamut thresholdless roll-off (leaves
+//     r <= 0.80 >99.5% untouched; pulls pure boundary primaries r = 1 inward
+//     ~6% for seam-free OOG gradation).
 //   - Hellwig 2022 CAM16-HK over Nayatani (1997) or CIELAB Fairchild-Pirrotta
 //     (1991):
 //     Fairchild-Pirrotta goes negative above diffuse white (Y > 1), and
@@ -96,39 +99,44 @@
 //     https://github.com/colour-science/colour/blob/v0.4.7/colour/appearance/hellwig2022.py)
 //     runs directly in M16 and decays cleanly at HDR highlights. Configured
 //     for Dim surround at L_A = 20 cd/m^2 (20% of 100 nits, matching ACES
-//     2.0); because F_L cancels out of relative J and C, output varies by
-//     < 0.03% across 80-1000 nits.
+//     2.0); because F_L nearly cancels in the J_HK ratio, the H-K boost stays
+//     within ~0.5% across 80-1000 nits diffuse white even on heavily
+//     compressed wide-gamut blue.
 //
 // Validation summary:
-//   - Cone basis: Tested pure Michaelis-Menten (n = 1.0) and Valeton-van
-//     Norren (n = 0.74) per-cone compression across M16, Stockman-Sharpe
+//   - Working basis: Tested pure Michaelis-Menten (n = 1.0) and Valeton-van
+//     Norren (n = 0.74) per-channel compression across M16, Stockman-Sharpe
 //     (CIE 170-2 / Wuerger 2020), HPE, and Smith-Pokorny. M16 holds P3 Blue
 //     within ~-0.6 deg (vs. ~-15 deg in unsharpened LMS) and halves mid-gray
 //     max hue error.
-//   - Gamut rays: Abney constant-hue sweeps across M16^(1/3) (2.26 deg avg)
-//     vs. M16^0.42 (2.41 deg) and linear M16 (5.65 deg).
+//   - Gamut rays: Uniform-patch Abney constant-hue sweeps across M16^(1/3)
+//     (2.26 deg avg) vs. M16^0.42 (2.41 deg) and linear M16 (5.65 deg).
 //   - Shoulder & precision: Cross-peak benchmarks (203-10000 nits; 3.3 nits
 //     diffuse-white drift from 4k -> 10k), third-derivative jerk |d3| (0.041
 //     vs. 0.103-0.152 for CInfinityRollOff), 6-primary saturation smoothness,
 //     and float32 cancellation up to ~1e8 headroom (1 ULP).
-//   - H-K & portability: < 0.03% Hellwig 2022 ratio variance across
-//     80-1000 nits diffuse white; verified /WX across FXC SM5, DXC SM6.0/6.6,
-//     and SPIR-V.
+//   - H-K & portability: ~0.5% worst-case Hellwig 2022 H-K boost variance
+//     across 80-1000 nits diffuse white; verified /WX across FXC SM5, DXC
+//     SM6.0/6.6, and SPIR-V.
 //
 // Contract, limitations, and non-goals:
-//   - Photopic cone-mediated scope: inspired by per-cone saturation and
-//     horizontal-cell sharpening, not a literal biophysical photoreceptor ODE
-//     (Valeton-van Norren n ~ 0.74).
-//   - Fixed D65 static adaptation (anchor_in -> anchor_out); intentionally
-//     omits spatial RGC center-surround filtering (avoids halos and fighting
-//     upstream local exposure), temporal adaptation, glare, cone noise,
-//     scotopic/Purkinje rod shifts, and absolute-luminance Hunt/Stevens
-//     scaling (keeping the authored look scale-invariant across 400-10000
-//     nits peaks).
+//   - Per-pixel Euclidean 3x3 scope: M16 is a sharpened chromatic working
+//     basis, not biological cone fundamentals or a biophysical photoreceptor
+//     ODE. Because M16 -> target_rgb has negative off-diagonals (like any
+//     wide-to-display 3x3 matrix), Stage 2's smooth 6-face roll-off handles
+//     the [0, peak]^3 boundary as a practical, 3D-LUT-compatible per-pixel
+//     tradeoff rather than a spatial or non-Euclidean transport model.
+//   - Fixed D65 static adaptation (anchor_in -> anchor_out); Stage 2 Abney
+//     rays and Stage 3 CAM16-HK are neutral-surround, isolated-patch
+//     approximations. Intentionally omits spatial RGC center-surround
+//     filtering (avoids halos and fighting upstream local exposure), temporal
+//     adaptation, glare, cone noise, scotopic/Purkinje rod shifts, and
+//     absolute-luminance Hunt/Stevens scaling (keeping the authored look
+//     scale-invariant across 400-10000 nits peaks).
 //   - Input sanitization: BT.709, DCI-P3, BT.2020, AP1, and the CIE 1931
 //     spectral locus all sit strictly inside M16 >= 0 (0% touched).
 //     Non-positive Yf luminance zeroes cleanly to black; positive-Yf
-//     negative-cone inputs (e.g. imaginary AP0 Blue or aggressive negative-RGB
+//     negative-M16 inputs (e.g. imaginary AP0 Blue or aggressive negative-RGB
 //     grading) project onto M16 >= 0 at constant Yf (C0; optional smooth
 //     precompression deferred to future work).
 //   - Inputs and parameters are trusted finite values; callers enforce valid
@@ -142,7 +150,7 @@ namespace photopic_drt {
 // 1. Color constants, internal matrices, and math helpers
 // ---------------------------------------------------------------------------
 
-// CIE CAM16 spectrally sharpened cone matrix M16 (Li et al. 2017; CAM16
+// CIE CAM16 spectrally sharpened working matrix M16 (Li et al. 2017; CAM16
 // formulation: https://arxiv.org/abs/1802.06067).
 static const float3x3 XYZ_TO_M16_MAT = float3x3(
     0.401288f, 0.650173f, -0.051461f,
@@ -337,7 +345,7 @@ static const float HK_AW = (3.05f * HK_RAW - 0.305f) * HK_NBB;
 static const float HK_INV_AW = 1.f / HK_AW;
 static const float HK_C_SCALE = 35.f * 43.f * HK_NC * HK_INV_AW;
 
-// Evaluates J_HK = J + f(h) * C^0.587 on unit-Yf D65-normalized M16 cones.
+// Evaluates J_HK = J + f(h) * C^0.587 on unit-Yf D65-normalized M16.
 // Uses Chebyshev harmonics for cos/sin(k * h) to avoid atan2 + trig ops.
 float EvalHellwig2022JHK(float3 m16_unit, float y_rel, out float lightness_j, out float hk_add) {
   float3 p = pow(max((HK_FL * y_rel) * m16_unit, 0.f), 0.42f);
@@ -547,9 +555,9 @@ PreparedConfig PrepareConfig(Config config) {
 
 namespace internal {
 
-// Core transform operating on D65-normalized M16 cones; returns D65 CIE XYZ.
+// Core transform operating on D65-normalized M16; returns D65 CIE XYZ.
 float3 ApplyCore(float3 m16_in, PreparedConfig config) {
-  // 1. Input sanitization & per-cone M16 grading / shoulder (emergent Bezold-Brucke).
+  // 1. Input sanitization & per-channel M16 grading / highlight shoulder.
   float min_in = Min3(m16_in);
   [branch]
   if (min_in < 0.f) {
@@ -612,7 +620,7 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   bool reconstructed = false;
   if (PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH > 0.f) {
     float hi_weight = axis / (1.f - axis);
-    // Keep all cones non-negative: 1 + s * d >= 0.
+    // Keep all M16 channels non-negative: 1 + s * d >= 0.
     float min_d = Min3(d);
     float s_cap = (min_d < -1e-6f) ? min(16.f, -1.f / min_d) : 16.f;
 

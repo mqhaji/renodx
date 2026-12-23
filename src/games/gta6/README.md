@@ -685,18 +685,18 @@ GTA VI precomputes `gamut_to_xyz` on CPU and calls
 defaults and config setup live in `tonemap/tonemap.hlsli`:
 
 - `Yf`-preserving `M16 >= 0` input sanitization zeroes non-positive `Yf`
-  luminance and projects positive-`Yf` negative-cone inputs onto `M16 >= 0` at
+  luminance and projects positive-`Yf` negative-M16 inputs onto `M16 >= 0` at
   constant `Yf` (BT.709, DCI-P3, BT.2020, AP1, and the CIE 1931 spectral locus
   sit strictly inside `M16 >= 0`, so 0% are touched), followed by an early-out
   returning `peak * D65_XYZ` when all channels reach `clip_stops` before
   `ApplyHighlightShoulder`.
-- Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored bounded midtone
+- Per-channel CIE CAM16 `M16` Unified Log-Normal `C∞` anchored bounded midtone
   contrast (`c_h = highlights`, relaxing smoothly toward `1.0` above mid gray)
   and linear-headroom highlight shoulder (`u = exp2(graded_stops) - 1`,
   `LogNormalRampFromMean` + `ApplyHighlightShoulder`, zero cross-anchor bleed
   between shadows, mid gray, highlights, and peak; reaching the peak at the
   tone-map LUT's input top, +8.14 stops, and stretching smoothly upward when
-  `white_clip` maps below `peak`) for emergent Bezold–Brücke shifts, consistent
+  `white_clip` maps below `peak`) for smooth per-channel highlight skew, consistent
   cross-peak midtone/diffuse-white brightness, and cusp-aware highlight
   desaturation, followed by saturation (`0.87` default, hand-tuned to roughly
   match Vanilla+ and scaled by user Saturation and relative ODT saturation)
@@ -826,13 +826,13 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid gray and doesn't jump at mid gray or
   the toe.
-- PhotopicDRT: float32 audit across `235,000+` adversarial cases (negative-cone
+- PhotopicDRT: float32 audit across `235,000+` adversarial cases (negative-M16
   sanitization, extreme `PrepareConfig` parameter combinations, 180,000 Stage 2
   rays across BT.709, DCI-P3, and BT.2020 targets, and 50,000 OOG Stage 3 H–K
   rays) gives 0 NaNs and 0 Infs, 0 missed rays with the `s < 3` skip,
   anchor preservation within 5.2e-8, zero cross-anchor bleed, exact peak reach
-  at `white_clip` (including clip-below-peak stretch), and `< 0.03%` Hellwig
-  2022 Dim-surround H–K variance across 80–1000 nits; standalone
+  at `white_clip` (including clip-below-peak stretch), and `~0.5%` worst-case Hellwig
+  2022 Dim-surround H–K boost variance across 80–1000 nits diffuse white; standalone
   `photopic_drt.hlsli` compiles warning-free (`/WX` / `-WX`) under FXC
   (`ps_5_0`), DXC (`ps_6_0`, `ps_6_6`), and SPIR-V (`-spirv -DVULKAN`).
 - PsychoV: runs unmodified original Test37 (`tonemap/psychov/test37.hlsli` and
