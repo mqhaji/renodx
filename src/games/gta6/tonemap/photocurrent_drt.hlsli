@@ -241,12 +241,12 @@ float3 ApplyHighlightShoulder(float3 stops, float peak_over_anchor, float clip_s
 }
 
 // Hellwig, Stolitzka & Fairchild (2022) CAM16-HK (https://doi.org/10.1002/col.22793),
-// Dim surround: c = 0.59, N_c = 0.9, Y_b = 20, L_A = 40.6 cd/m^2 (20% of 203 nits).
-static const float HK_FL = 0.5877130887f;
+// Dim surround: c = 0.59, N_c = 0.9, Y_b = 20, L_A = 20 cd/m^2 (20% of 100 nits).
+static const float HK_FL = 0.4641590666f;
 static const float HK_NBB = 1.0003040046f;
 static const float HK_CZ = 1.1370560213f;
-static const float HK_INV_AW = 0.0286107000f;
-static const float HK_C_SCALE = 38.7531932114f;
+static const float HK_INV_AW = 0.0315066668f;
+static const float HK_C_SCALE = 42.6757802075f;
 
 // Evaluates J_HK = J + f(h) * C^0.587 on unit-Yf D65-normalized M16 cones using
 // Chebyshev harmonics for cos/sin(k * h) (zero trig instructions).
