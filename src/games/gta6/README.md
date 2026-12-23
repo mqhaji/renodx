@@ -666,13 +666,12 @@ Its defaults start from SDR's mid grey and slope:
 
 - Mid grey at SDR's value and slope (`1.5565` in log-log), carrying the
   dark → dim surround power.
-- `shadows = 1 / 1.12` (scaled by `Shadows`) and
+- `shadows = 0.92` (scaled by `Shadows`) and
   `white_clip = quasilog::Decode(1.0).x` (`50.80` linear); `highlights`
   (`1.0`, scaled by `Highlights`) and `highlight_rolloff`
   (`1.35`) use `CreateConfig()`'s defaults (which also defaults to
   `white_clip = 100.0`).
-- Grading ramp constants `HIGHLIGHT_PIVOT_STOPS = 1.5`,
-  `SHADOW_PIVOT_STOPS = 2.5`, and `GRADE_SIGMA = 0.65`.
+- Grading ramp constants `GRADE_PIVOT_STOPS = 1.5` and `GRADE_SIGMA = 0.65`.
 - Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
   in PhotopicDRT.
 

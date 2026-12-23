@@ -57,7 +57,7 @@ static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 
 
 // PhotopicDRT defaults matched to SDR's mid grey and slope.
 static const float PHOTOPIC_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
-static const float PHOTOPIC_DRT_SHADOWS = 1.f / 1.12f;
+static const float PHOTOPIC_DRT_SHADOWS = 0.92f;
 static const float PHOTOPIC_DRT_RRT_SATURATION = 0.96f;
 
 // PsychoV-37 defaults matched to SDR ACES 1.0 where f(0.26470) = 0.18

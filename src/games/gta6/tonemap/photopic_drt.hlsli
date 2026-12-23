@@ -270,14 +270,11 @@ float3 NormalCdfFromScaled(float3 x) {
 //   half_sigma = 0.5 * sigma / sqrt(2)
 static const float LN2_INV_SQRT2 = log(2.f) / sqrt(2.f);
 static const float HALF_INV_SQRT2 = 0.5f / sqrt(2.f);
-static const float HIGHLIGHT_PIVOT_STOPS = 1.5f;
-static const float SHADOW_PIVOT_STOPS = 2.5f;
+static const float GRADE_PIVOT_STOPS = 1.5f;
 static const float GRADE_SIGMA = 0.65f;
 static const float GRADE_MEAN_SCALE = exp(0.5f * GRADE_SIGMA * GRADE_SIGMA);
-static const float HIGHLIGHT_MEAN_STOPS = HIGHLIGHT_PIVOT_STOPS * GRADE_MEAN_SCALE;
-static const float HIGHLIGHT_INV_MEAN_STOPS = 1.f / HIGHLIGHT_MEAN_STOPS;
-static const float SHADOW_MEAN_STOPS = SHADOW_PIVOT_STOPS * GRADE_MEAN_SCALE;
-static const float SHADOW_INV_MEAN_STOPS = 1.f / SHADOW_MEAN_STOPS;
+static const float GRADE_MEAN_STOPS = GRADE_PIVOT_STOPS * GRADE_MEAN_SCALE;
+static const float GRADE_INV_MEAN_STOPS = 1.f / GRADE_MEAN_STOPS;
 static const float GRADE_LOG2_SCALE = LN2_INV_SQRT2 / GRADE_SIGMA;
 static const float GRADE_HALF_SIGMA = HALF_INV_SQRT2 * GRADE_SIGMA;
 
@@ -422,7 +419,7 @@ static const float3x3 BT2020 = internal::BT2020_TO_XYZ_MAT;
 
 // Callers must enforce valid parameter ranges:
 //   peak > anchor_out > 0, anchor_in > 0, white_clip > anchor_in, exposure >= 0,
-//   contrast > 0, highlights > 0, shadows > 0 (higher = brighter),
+//   contrast > 0, highlights > 0, shadows in [0, 2] (higher = brighter),
 //   flare in [0, 1.5], highlight_rolloff in [0.25, 2.5],
 //   saturation >= 0, blowout in [0, 1].
 struct Config {
@@ -492,13 +489,12 @@ PreparedConfig PrepareConfig(Config config) {
   prepared.exposure_over_anchor_in = config.exposure / config.anchor_in;
   prepared.anchor_over_peak = config.anchor_out / config.peak;
 
-  // Contrast relaxes smoothly toward highlights (1.0) above mid grey.
+  // Contrast relaxes smoothly toward highlights (1.0) above mid grey;
+  // shadows mirror highlights symmetrically via c_s = c * (2 - shadows).
   float c = config.contrast;
-  float c_h = config.highlights;
-  float c_s = c / config.shadows;
   prepared.contrast = c;
-  prepared.highlight_delta = c_h - c;
-  prepared.shadow_delta = c - c_s;
+  prepared.highlight_delta = config.highlights - c;
+  prepared.shadow_delta = c * (config.shadows - 1.f);
 
   prepared.flare = config.flare;
   prepared.flare_mean = (config.flare > 0.f) ? (3.f - 2.f * log2(config.flare)) * internal::GRADE_MEAN_SCALE : 1.f;
@@ -510,7 +506,7 @@ PreparedConfig PrepareConfig(Config config) {
   if (prepared.highlight_delta != 0.f) {
     clip_stops += prepared.highlight_delta
                   * internal::LogNormalRampFromMean(
-                        clip_in_stops.xxx, internal::HIGHLIGHT_INV_MEAN_STOPS.xxx, internal::HIGHLIGHT_MEAN_STOPS.xxx,
+                        clip_in_stops.xxx, internal::GRADE_INV_MEAN_STOPS.xxx, internal::GRADE_MEAN_STOPS.xxx,
                         internal::GRADE_LOG2_SCALE, internal::GRADE_HALF_SIGMA)
                         .x;
   }
@@ -567,10 +563,8 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   float3 graded_stops = config.contrast * stops;
   [branch]
   if ((config.highlight_delta != 0.f && any(stops > 0.f)) || (config.shadow_delta != 0.f && any(stops < 0.f))) {
-    float3 grade_mean = Select3(stops >= 0.f, HIGHLIGHT_MEAN_STOPS.xxx, SHADOW_MEAN_STOPS.xxx);
-    float3 grade_inv_mean = Select3(stops >= 0.f, HIGHLIGHT_INV_MEAN_STOPS.xxx, SHADOW_INV_MEAN_STOPS.xxx);
     float3 grade_ramp = LogNormalRampFromMean(
-        abs(stops), grade_inv_mean, grade_mean, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
+        abs(stops), GRADE_INV_MEAN_STOPS.xxx, GRADE_MEAN_STOPS.xxx, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
     graded_stops += Select3(stops >= 0.f, config.highlight_delta.xxx, config.shadow_delta.xxx) * grade_ramp;
   }
   [branch]
