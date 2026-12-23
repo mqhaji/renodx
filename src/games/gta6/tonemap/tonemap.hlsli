@@ -55,11 +55,9 @@ static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightn
 static const uint ODT_PHOTOCURRENT_DRT = 4;  // RenoDX: PhotocurrentDRT on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR ACES at 0.18 output
 
-// PhotocurrentDRT defaults matched to Vanilla+'s mid grey and slope.
+// PhotocurrentDRT defaults matched to SDR's mid grey and slope.
 static const float PHOTOCURRENT_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
-static const float PHOTOCURRENT_DRT_HIGHLIGHTS = 1.f;
 static const float PHOTOCURRENT_DRT_SHADOWS = 1.f / 1.12f;
-static const float PHOTOCURRENT_DRT_HIGHLIGHT_ROLLOFF = 1.f;
 static const float PHOTOCURRENT_DRT_RRT_SATURATION = 0.96f;
 
 // PsychoV-37 defaults matched to SDR ACES 1.0 where f(0.26470) = 0.18
@@ -267,10 +265,9 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       drt.peak = max(RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS, drt.anchor_out + 1e-6f);
       drt.exposure = RENODX_TONE_MAP_EXPOSURE;
       drt.contrast = PHOTOCURRENT_DRT_CONTRAST * surround_gamma * RENODX_TONE_MAP_CONTRAST;
-      drt.highlights = PHOTOCURRENT_DRT_HIGHLIGHTS * RENODX_TONE_MAP_HIGHLIGHTS;
+      drt.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
       drt.shadows = PHOTOCURRENT_DRT_SHADOWS * RENODX_TONE_MAP_SHADOWS;
       drt.flare = RENODX_TONE_MAP_FLARE;
-      drt.highlight_rolloff = PHOTOCURRENT_DRT_HIGHLIGHT_ROLLOFF;
       drt.white_clip = quasilog::Decode(1.f).x;
       drt.saturation = PHOTOCURRENT_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;

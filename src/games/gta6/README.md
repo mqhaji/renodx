@@ -626,14 +626,17 @@ GTA VI precomputes `gamut_to_xyz` on CPU and calls
 `PrepareConfig` + `ApplyAP1`) in place of the RRT and tone scale; GTA VI's
 defaults and config setup live in `tonemap/tonemap.hlsli`:
 
-- Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored artistic grading
-  and highlight shoulder (`LogNormalRampFromMean` + `ApplyHighlightShoulder`,
-  zero cross-anchor bleed between shadows, mid grey, highlights, and peak;
-  reaching the peak at the tone-map LUT's input top, +8.14 stops, and
-  stretching smoothly upward when `white_clip` maps below `peak`) for emergent
-  Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
-  combined RRT (`0.96`) and ODT (`0.93`) saturation plus user saturation
-  applied in `M16^(1/3)` around Stockman–Sharpe 2° `V*(λ)` luminance (`Yf`).
+- Per-cone CIE CAM16 `M16` Unified Log-Normal `C∞` anchored bounded midtone
+  contrast (`c_h = highlights`, relaxing smoothly toward `1.0` above mid grey)
+  and linear-headroom highlight shoulder (`u = exp2(graded_stops) - 1`,
+  `LogNormalRampFromMean` + `ApplyHighlightShoulder`, zero cross-anchor bleed
+  between shadows, mid grey, highlights, and peak; reaching the peak at the
+  tone-map LUT's input top, +8.14 stops, and stretching smoothly upward when
+  `white_clip` maps below `peak`) for emergent Bezold–Brücke shifts, consistent
+  cross-peak midtone/diffuse-white brightness, and cusp-aware highlight
+  desaturation, followed by combined RRT (`0.96`) and ODT (`0.93`) saturation
+  plus user saturation applied in `M16^(1/3)` around Stockman–Sharpe 2° `V*(λ)`
+  luminance (`Yf`).
   When Blowout > 0, `M16^(1/3)` opponent chroma is attenuated by the analytic
   highlight-shoulder compression
   (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping
@@ -651,15 +654,17 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   with 1-step local-exponent inversion, headroom-capped to `peak`) and
   `[0, peak]` clamp. PhotocurrentDRT skips the game's luminance-only mode.
 
-Its defaults start from Vanilla+'s mid grey and slope:
+Its defaults start from SDR's mid grey and slope:
 
-- Mid grey at Vanilla+'s value and slope (`1.5565` in log-log), carrying the
+- Mid grey at SDR's value and slope (`1.5565` in log-log), carrying the
   dark → dim surround power.
-- `highlights = 1.0` (scaled by the `Highlights` ratio slider),
-  `shadows = 1 / 1.12` (scaled by `Shadows`), `highlight_rolloff = 1.0`,
-  and `white_clip = quasilog::Decode(1.0).x` (`50.80` linear; standalone
-  `CreateConfig()` defaults to `highlight_rolloff = 0.58`, `white_clip = 100.0`).
-- Grading ramp constants `GRADE_PIVOT_STOPS = 2.5` and `GRADE_SIGMA = 0.65`.
+- `shadows = 1 / 1.12` (scaled by `Shadows`) and
+  `white_clip = quasilog::Decode(1.0).x` (`50.80` linear); `highlights`
+  (`1.0`, scaled by the `Highlights` ratio slider) and `highlight_rolloff`
+  (`1.35`) use `CreateConfig()`'s defaults (which also defaults to
+  `white_clip = 100.0`).
+- Grading ramp constants `HIGHLIGHT_PIVOT_STOPS = 1.5`,
+  `SHADOW_PIVOT_STOPS = 2.5`, and `GRADE_SIGMA = 0.65`.
 - Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
   in PhotocurrentDRT.
 
