@@ -92,12 +92,12 @@ renodx::mods::shader::CustomShaders custom_shaders = {
 };
 #undef GameShader
 
-// PhotocurrentDRT and PsychoV share the core grading sliders.
+// PhotopicDRT and PsychoV share the core grading sliders.
 const auto is_graded_tone_map = []() {
-  return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
+  return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOPIC_DRT || shader_injection.tone_map_type == TONE_MAP_TYPE_PSYCHOV;
 };
-const auto is_photocurrent_drt = []() {
-  return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOCURRENT_DRT;
+const auto is_photopic_drt = []() {
+  return shader_injection.tone_map_type == TONE_MAP_TYPE_PHOTOPIC_DRT;
 };
 
 renodx::utils::settings::Settings settings = {
@@ -142,11 +142,11 @@ renodx::utils::settings::Settings settings = {
         .key = "ToneMapType",
         .binding = &shader_injection.tone_map_type,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = TONE_MAP_TYPE_PHOTOCURRENT_DRT,
+        .default_value = TONE_MAP_TYPE_PHOTOPIC_DRT,
         .label = "Tone Mapper",
         .section = "Tone Mapping",
         .tooltip = "Sets the tone mapper type.\nSDR matches the game's SDR output on a gamma 2.4 display, with white at Game Brightness.",
-        .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (PhotocurrentDRT)", "RenoDX (PsychoV-37)", "SDR"},
+        .labels = {"Vanilla", "RenoDX (Vanilla+)", "RenoDX (PhotopicDRT)", "RenoDX (PsychoV-37)", "SDR"},
     },
     tone_map_gamut_target_setting = new renodx::utils::settings::Setting{
         .key = "ToneMapGamutTarget",
@@ -155,9 +155,9 @@ renodx::utils::settings::Settings settings = {
         .default_value = TONE_MAP_GAMUT_TARGET_AUTO,
         .label = "Gamut Target",
         .section = "Tone Mapping",
-        .tooltip = "Sets the gamut compression target for PhotocurrentDRT.\nAuto (EDID) uses the display primaries reported by Windows (BT.2020 fallback).",
+        .tooltip = "Sets the gamut compression target for PhotopicDRT.\nAuto (EDID) uses the display primaries reported by Windows (BT.2020 fallback).",
         .labels = {"Auto (EDID)", "DCI-P3", "BT.2020"},
-        .is_enabled = is_photocurrent_drt,
+        .is_enabled = is_photopic_drt,
         .parse = [](float value) {
           gamut::WriteToShaderInjection(static_cast<int>(std::lround(value)), edid_gamut, &shader_injection);
           return value;
@@ -225,7 +225,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Fades the brightest highlights toward white.",
         .max = 100.f,
-        .is_enabled = is_photocurrent_drt,
+        .is_enabled = is_photopic_drt,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{
@@ -236,7 +236,7 @@ renodx::utils::settings::Settings settings = {
         .section = "Color Grading",
         .tooltip = "Darkens the deepest shadows, leaving mid grey and above unchanged.",
         .max = 100.f,
-        .is_enabled = is_photocurrent_drt,
+        .is_enabled = is_photopic_drt,
         .parse = [](float value) { return value * 0.01f; },
     },
     new renodx::utils::settings::Setting{

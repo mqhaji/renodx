@@ -106,7 +106,7 @@ one file per variant.
 | Path | Contents |
 |---|---|
 | `addon.cpp` | The add-on: settings, display peak detection, shader replacement |
-| `gamut.hpp` | Precomputed target-gamut matrices and EDID primary detection/clamping for PhotocurrentDRT |
+| `gamut.hpp` | Precomputed target-gamut matrices and EDID primary detection/clamping for PhotopicDRT |
 | `shared.h` | The settings struct, its constant buffer (`b0, space50`), `RENODX_*` macros and the Tone Mapper values |
 | `common.hlsli` | Included by every shader: `shared.h`, the game's root constants and sampler, and bindless access (slot table, parameter buffers, descriptors) |
 | `color.hlsli` | Color matrices the game uses: the ACES D65 → D60 adaptation, unadapted AP1 → XYZ → BT.709, ICtCp, BT.709 → AP0 |
@@ -118,7 +118,7 @@ one file per variant.
 | `grading/tonal/` | Tonal adjustment layer blends, 3 variants of `tonal_adjustments.hlsli` |
 | `exposure/` | The local exposure grid |
 | `composite/` | The post composite (6 variants of `composite.hlsli`), the late composite, and the vignette and film grain they share (`effects.hlsli`) |
-| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotocurrentDRT)'s standalone tone map (`photocurrent_drt.hlsli`, no includes; GTA VI's config is built in `tonemap.hlsli`), RenoDX (PsychoV-37)'s wrapper (`psychov.hlsli`), and the paper-white calibration page |
+| `tonemap/` | The ACES tone map (`aces.hlsli`, `tonemap.hlsli`), Vanilla+'s curve (`vanilla_plus.hlsli`), RenoDX (PhotopicDRT)'s standalone tone map (`photopic_drt.hlsli`, no includes; GTA VI's config is built in `tonemap.hlsli`), RenoDX (PsychoV-37)'s wrapper (`psychov.hlsli`), and the paper-white calibration page |
 | `tonemap/psychov/` | Original PsychoV Test37 (`test37.hlsli`, `radial37.hlsli`) |
 | `tonemap/lut/` | Tone-map LUT builders, 10 variants of `lut_builder.hlsli` |
 | `output/` | The HDR output pass, the HDR game screenshot blit, and the buffers they share with the UI blit (`output.hlsli`) |
@@ -529,18 +529,18 @@ The mod runs with the game in HDR.
 
 | Setting | Use |
 |---|---|
-| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV-37), SDR; defaults to RenoDX (PhotocurrentDRT) |
-| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback; `gamut_to_xyz` precomputed on CPU). PhotocurrentDRT only |
+| Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotopicDRT), RenoDX (PsychoV-37), SDR; defaults to RenoDX (PhotopicDRT) |
+| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback; `gamut_to_xyz` precomputed on CPU). PhotopicDRT only |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlights | Brightens or darkens highlights above mid grey (default 50). PhotocurrentDRT and PsychoV |
-| Shadows | Brightens or darkens shadows below mid grey (default 50; higher brightens). PhotocurrentDRT and PsychoV |
-| Contrast | Raises or lowers contrast around mid grey (default 50). PhotocurrentDRT and PsychoV |
-| Saturation | Adds or removes color everywhere (default 50). PhotocurrentDRT and PsychoV |
-| Blowout | Highlight blowout (default 0): attenuates `M16^(1/3)` opponent chroma by the analytic highlight-shoulder compression (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping target-peak `Yf`. PhotocurrentDRT only |
-| Deep Shadow | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotocurrentDRT only |
+| Highlights | Brightens or darkens highlights above mid grey (default 50). PhotopicDRT and PsychoV |
+| Shadows | Brightens or darkens shadows below mid grey (default 50; higher brightens). PhotopicDRT and PsychoV |
+| Contrast | Raises or lowers contrast around mid grey (default 50). PhotopicDRT and PsychoV |
+| Saturation | Adds or removes color everywhere (default 50). PhotopicDRT and PsychoV |
+| Blowout | Highlight blowout (default 0): attenuates `M16^(1/3)` opponent chroma by the analytic highlight-shoulder compression (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping target-peak `Yf`. PhotopicDRT only |
+| Deep Shadow | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotopicDRT only |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
 | Shadow Contrast | Strength of local exposure shadow contrast (`postfx_local_exposure_sh_contrast`), modulated toward neutral `1.0` when local exposure is enabled |
@@ -562,7 +562,7 @@ than encoded values:
    (`ToneMapForOutput` in `tonemap/tonemap.hlsli`) write linear AP1 nits
    with white at Game Brightness. SDR runs the game's SDR tone map (RRT,
    48-nit ODT, dark → dim surround, ODT saturation, chroma boost around
-   4.8 nits); Vanilla+ runs the same steps with its own curve. PhotocurrentDRT
+   4.8 nits); Vanilla+ runs the same steps with its own curve. PhotopicDRT
    and PsychoV skip the ACES gamut compression, the RRT, dark → dim surround
    and the ODT saturation, and keep the chroma boost (below). Exposure
    scales the scene first in all tone mappers.
@@ -593,7 +593,7 @@ than encoded values:
    (`renodx::tonemap::CInfinityRollOff` at strength 1.5, anchored at the tone
    mappers' display mid grey, mapping Peak Brightness / Game Brightness to 1)
    in each tone mapper's working space (AP1 for Vanilla+, CAM16 M16 for
-   PhotocurrentDRT, Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
+   PhotopicDRT, Stockman-CVRL LMS for PsychoV; skipped in SDR), adapts D60 → D65 to
    BT.709, and encodes with gamma 2.2.
 
 **SDR** shows the game's SDR image as a gamma 2.4 display with white at
@@ -619,7 +619,7 @@ black crush and with its top at Peak Brightness:
   the peak. If SDR's shape can't keep its mid-grey contrast in the stops
   available, it blends toward a straight ramp.
 
-**PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`, standalone with no
+**PhotopicDRT** (`tonemap/photopic_drt.hlsli`, standalone with no
 includes) exposes `ApplyBT709`, `ApplyBT2020`, and `ApplyAP1` (overloaded for
 both `Config` and `PreparedConfig`, diffuse-white-relative input and output;
 GTA VI precomputes `gamut_to_xyz` on CPU and calls
@@ -660,7 +660,7 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   `ComputeHKLuminanceRatio`, Chebyshev 4-harmonic `e_t` and 2-harmonic `f(h)`
   with 1-step local-exponent inversion, headroom-capped to `peak` behind a
   `max_rgb < peak * 0.9999` branch guard) and `[0, peak]` clamp.
-  PhotocurrentDRT skips the game's luminance-only mode.
+  PhotopicDRT skips the game's luminance-only mode.
 
 Its defaults start from SDR's mid grey and slope:
 
@@ -674,7 +674,7 @@ Its defaults start from SDR's mid grey and slope:
 - Grading ramp constants `HIGHLIGHT_PIVOT_STOPS = 1.5`,
   `SHADOW_PIVOT_STOPS = 2.5`, and `GRADE_SIGMA = 0.65`.
 - Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
-  in PhotocurrentDRT.
+  in PhotopicDRT.
 
 **PsychoV** (`tonemap/psychov.hlsli`) runs the original PsychoV Test37
 (`tonemap/psychov/test37.hlsli` and `tonemap/psychov/radial37.hlsli`, unmodified
@@ -687,7 +687,7 @@ tone scale:
   surround_gamma` (`1.3181` log-slope at `f(x) = 0.18`).
 - Uses Test37's native `highlights`, `shadows`, `contrast`, and `purity_scale`
   (`Saturation`) sliders (with `Exposure` and `Peak Brightness`);
-  `Blowout`, `Deep Shadow`, and `Gamut Target` are PhotocurrentDRT only.
+  `Blowout`, `Deep Shadow`, and `Gamut Target` are PhotopicDRT only.
 - Uses Test37's default folded Log 1-Step (`C0 SafeQuad`) gamut fit to BT.2020
   (`gamut_smoothness = 2`).
 
@@ -763,14 +763,14 @@ compared:
   within 2.1e-6. Over paper white 50 to 500 and peak 200 to 10000 nits, the
   model's slope only falls above mid grey and doesn't jump at mid grey or
   the toe.
-- PhotocurrentDRT: float32 audit across `235,000+` adversarial cases (negative-cone
+- PhotopicDRT: float32 audit across `235,000+` adversarial cases (negative-cone
   sanitization, extreme `PrepareConfig` parameter combinations, 180,000 Stage 2
   rays across BT.709, DCI-P3, and BT.2020 targets, and 50,000 OOG Stage 3 H–K
   rays) gives 0 NaNs and 0 Infs, 0 missed rays with the `s < 3` skip,
   anchor preservation within 5.2e-8, zero cross-anchor bleed, exact peak reach
   at `white_clip` (including clip-below-peak stretch), and `< 0.03%` Hellwig
   2022 Dim-surround H–K variance across 80–1000 nits; standalone
-  `photocurrent_drt.hlsli` compiles warning-free (`/WX` / `-WX`) under FXC
+  `photopic_drt.hlsli` compiles warning-free (`/WX` / `-WX`) under FXC
   (`ps_5_0`), DXC (`ps_6_0`, `ps_6_6`), and SPIR-V (`-spirv -DVULKAN`).
 - PsychoV: runs unmodified original Test37 (`tonemap/psychov/test37.hlsli` and
   `radial37.hlsli`, include paths only), with neutral `0.18` / `0.18` anchors,
@@ -791,7 +791,7 @@ compared:
 - The HDR game screenshot blit (0x97225C33): bit-exact on WARP in Vanilla
   over 32 random sets (including negative, zero and high-nit inputs;
   524288/524288 channels, max abs 0). At 1000/203, Vanilla+ (AP1),
-  PhotocurrentDRT (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
+  PhotopicDRT (CAM16 M16) and PsychoV (Stockman-CVRL LMS) leave mid grey untouched
   (0.357534), keep AP1 greys neutral on the C-infinity roll-off (0.706273 at
   half white, 0.840122 at 0.9× white, 0.860242 at white, 1.0 at peak) with
   no NaN, and match their per-space analytical curves on chromatic
@@ -814,6 +814,6 @@ To check the mod:
    2.4 display, at a paused scene with UI on screen.
 5. Pick Vanilla+ and check that it looks like SDR around mid grey, with
    highlights up to Peak Brightness.
-6. Pick PhotocurrentDRT and PsychoV and check that each looks close to Vanilla+,
+6. Pick PhotopicDRT and PsychoV and check that each looks close to Vanilla+,
    and that each grading, local exposure and effect slider changes the
    image.

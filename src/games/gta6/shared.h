@@ -84,11 +84,11 @@ cbuffer shader_injection : register(b0, space50) {
 
 // The Tone Mapper setting's values. After renodx.hlsl, whose draw.hlsl
 // declares its own TONE_MAP_TYPE_VANILLA.
-#define TONE_MAP_TYPE_VANILLA          0
-#define TONE_MAP_TYPE_VANILLA_PLUS     1
-#define TONE_MAP_TYPE_PHOTOCURRENT_DRT 2
-#define TONE_MAP_TYPE_PSYCHOV          3
-#define TONE_MAP_TYPE_SDR              4
+#define TONE_MAP_TYPE_VANILLA      0
+#define TONE_MAP_TYPE_VANILLA_PLUS 1
+#define TONE_MAP_TYPE_PHOTOPIC_DRT 2
+#define TONE_MAP_TYPE_PSYCHOV      3
+#define TONE_MAP_TYPE_SDR          4
 
 #define TONE_MAP_GAMUT_TARGET_AUTO   0
 #define TONE_MAP_GAMUT_TARGET_DCI_P3 1

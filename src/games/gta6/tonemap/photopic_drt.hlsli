@@ -1,22 +1,22 @@
-#ifndef PHOTOCURRENT_DRT_HLSLI_
-#define PHOTOCURRENT_DRT_HLSLI_
+#ifndef PHOTOPIC_DRT_HLSLI_
+#define PHOTOPIC_DRT_HLSLI_
 
 /*
  * Copyright (C) 2026 Musa Haji
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH
-#define PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH 1.f
+#ifndef PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH
+#define PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH 1.f
 #endif
 
 // Helmholtz-Kohlrausch luminance compensation when Stage 2 compresses OOG
 // saturation (0 = constant Yf, 1 = full H-K).
-#ifndef PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH
-#define PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH 1.f
+#ifndef PHOTOPIC_DRT_HK_COMPENSATION_STRENGTH
+#define PHOTOPIC_DRT_HK_COMPENSATION_STRENGTH 1.f
 #endif
 
-// PhotocurrentDRT: Standalone display rendering transform in D65-normalized
+// PhotopicDRT: Standalone display rendering transform in D65-normalized
 // CIE CAM16 M16 cones. Zero external includes; diffuse-white-relative I/O.
 //
 // Pipeline:
@@ -28,15 +28,21 @@
 //   3. Zero-trig Hellwig, Stolitzka & Fairchild (2022) CAM16-HK luminance
 //      compensation, headroom-capped to peak.
 //
-// Modeling philosophy (emergent vs. phenomenological vs. engineered):
+// Modeling philosophy (vision-informed engineering, not retinal simulation):
+//   A display transform targets a viewer who already looks at the screen with
+//   a real human visual system. Vision science supplies the compression basis
+//   (M16) and perceptual invariants (V*(lambda) luminance, Abney constant-hue
+//   rays, and inverting H-K brightness loss under gamut compression) rather
+//   than simulating raw cone bleaching, spatial RGC filtering, or temporal
+//   adaptation.
 //   - Emergent: Bezold-Brucke shifts, highlight desaturation toward D65, and
 //     chroma-contrast coupling emerge from per-cone M16 compression; Abney
 //     constant-hue paths emerge from M16^(1/3) opponent rays. These are
 //     validated against measurements rather than fitted to hue-shift tables.
 //   - Phenomenological: Post-receptoral/cortical effects that cannot emerge
-//     from cone compression alone (Stage 3 Helmholtz-Kohlrausch brightness)
-//     use the peer-reviewed Hellwig, Stolitzka & Fairchild (2022) CAM16-HK
-//     model rather than ad-hoc fits.
+//     from cone compression alone (Stage 3 Helmholtz-Kohlrausch brightness
+//     inversion) use the peer-reviewed Hellwig, Stolitzka & Fairchild (2022)
+//     CAM16-HK model rather than ad-hoc fits.
 //   - Engineered / artistic: The C-infinity Unified Log-Normal grading and
 //     shoulder controls (contrast, highlights, shadows, flare, blowout,
 //     saturation) are artistic controls chosen for smoothness, zero
@@ -105,11 +111,15 @@
 //     and SPIR-V.
 //
 // Contract, limitations, and non-goals:
-//   - Inspired by per-cone saturation and horizontal-cell sharpening, not a
-//     literal biophysical photoreceptor ODE (Valeton-van Norren n ~ 0.74).
-//   - Fixed D65 static adaptation (anchor_in -> anchor_out); no spatial or
-//     temporal adaptation, glare, cone noise, or absolute-luminance effects
-//     (Hunt, Stevens, or Purkinje/scotopic shifts).
+//   - Photopic cone-mediated scope: inspired by per-cone saturation and
+//     horizontal-cell sharpening, not a literal biophysical photoreceptor ODE
+//     (Valeton-van Norren n ~ 0.74).
+//   - Fixed D65 static adaptation (anchor_in -> anchor_out); intentionally
+//     omits spatial RGC center-surround filtering (avoids halos and fighting
+//     upstream local exposure), temporal adaptation, glare, cone noise,
+//     scotopic/Purkinje rod shifts, and absolute-luminance Hunt/Stevens
+//     scaling (keeping the authored look scale-invariant across 400-10000
+//     nits peaks).
 //   - Input sanitization: BT.709, DCI-P3, BT.2020, AP1, and the CIE 1931
 //     spectral locus all sit strictly inside M16 >= 0 (0% touched).
 //     Non-positive Yf luminance zeroes cleanly to black; positive-Yf
@@ -121,7 +131,7 @@
 //     exp2(clip_stops) in float32 (no runtime parameter clamps).
 //   - Entry points: ApplyBT709, ApplyBT2020, ApplyAP1 (overloaded for both
 //     Config and PreparedConfig).
-namespace photocurrent_drt {
+namespace photopic_drt {
 
 // ---------------------------------------------------------------------------
 // 1. Color constants, internal matrices, and math helpers
@@ -600,7 +610,7 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   float final_s = 1.f;
   float inv_denom_final = 1.f;
   bool reconstructed = false;
-  if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH > 0.f) {
+  if (PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH > 0.f) {
     float hi_weight = axis / (1.f - axis);
     // Keep all cones non-negative: 1 + s * d >= 0.
     float min_d = Min3(d);
@@ -686,10 +696,10 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
         float roll_denom = 0.5f * t8.y * t8.y + t8.x * t8.y;
         compressed_s = sqrt(sqrt(sqrt(roll_denom / (t8.x * t8.x + roll_denom))));
       }
-      final_s = lerp(1.f, compressed_s, (float)(PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH));
+      final_s = lerp(1.f, compressed_s, (float)(PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH));
 
       // Reconstruct target RGB from the precomputed cubic: M * ps / D = 1 + Q / D.
-      if (PHOTOCURRENT_DRT_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
+      if (PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH == 1.f || final_s <= s_cap) {
         inv_denom_final = 1.f / (final_s * (final_s * (final_s * w3 + w2) + w1) + 1.f);
         float3 q_final = final_s * (final_s * (final_s * a3 + a2) + a1);
         target_rgb = (axis * config.peak) * (q_final * inv_denom_final + 1.f);
@@ -705,14 +715,14 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   }
 
   // 3. Hellwig et al. (2022) CAM16-HK luminance compensation (headroom-capped to peak).
-  if (PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
+  if (PHOTOPIC_DRT_HK_COMPENSATION_STRENGTH > 0.f && final_s < 0.9995f) {
     float max_rgb = Max3(target_rgb);
     [branch]
     if (max_rgb < config.peak * 0.9999f) {
       float hk_ratio = ComputeHKLuminanceRatio(
           max(1.f + d, 0.f), max(1.f + final_s * d, 0.f), inv_denom_final, max(yf_out * config.anchor_out, 1e-4f));
       float desired_boost = max(hk_ratio - 1.f, 0.f)
-                            * (float)(PHOTOCURRENT_DRT_HK_COMPENSATION_STRENGTH);
+                            * (float)(PHOTOPIC_DRT_HK_COMPENSATION_STRENGTH);
       if (desired_boost > 0.f) {
         float headroom = config.peak / max(max_rgb, 1e-12f) - 1.f;
         target_rgb *= 1.f + (desired_boost * headroom) / (desired_boost + headroom);
@@ -751,6 +761,6 @@ float3 ApplyAP1(float3 ap1, Config config) {
   return ApplyAP1(ap1, PrepareConfig(config));
 }
 
-}  // namespace photocurrent_drt
+}  // namespace photopic_drt
 
-#endif  // PHOTOCURRENT_DRT_HLSLI_
+#endif  // PHOTOPIC_DRT_HLSLI_

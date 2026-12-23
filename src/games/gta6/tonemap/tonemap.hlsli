@@ -4,7 +4,7 @@
 #include "../color.hlsli"
 #include "../display.hlsli"
 #include "./aces.hlsli"
-#include "./photocurrent_drt.hlsli"
+#include "./photopic_drt.hlsli"
 #include "./psychov.hlsli"
 #include "./vanilla_plus.hlsli"
 
@@ -52,13 +52,13 @@ static const uint ODT_C9 = 0;                // ACES 1.0 c9 from the parameters
 static const uint ODT_SSTS = 1;              // ACES 1.1 SSTS from the parameters
 static const uint ODT_C9_48_NITS = 2;        // the stock 48-nit c9 of the SDR presets
 static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightness, without the black crush
-static const uint ODT_PHOTOCURRENT_DRT = 4;  // RenoDX: PhotocurrentDRT on the scene, shaped after Vanilla+
+static const uint ODT_PHOTOPIC_DRT = 4;  // RenoDX: PhotopicDRT on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR ACES at 0.18 output
 
-// PhotocurrentDRT defaults matched to SDR's mid grey and slope.
-static const float PHOTOCURRENT_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
-static const float PHOTOCURRENT_DRT_SHADOWS = 1.f / 1.12f;
-static const float PHOTOCURRENT_DRT_RRT_SATURATION = 0.96f;
+// PhotopicDRT defaults matched to SDR's mid grey and slope.
+static const float PHOTOPIC_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
+static const float PHOTOPIC_DRT_SHADOWS = 1.f / 1.12f;
+static const float PHOTOPIC_DRT_RRT_SATURATION = 0.96f;
 
 // PsychoV-37 defaults matched to SDR ACES 1.0 where f(0.26470) = 0.18
 // (pre-tonemap exposure drop, neutral 0.18/0.18 anchors, and log-slope there).
@@ -74,7 +74,7 @@ struct ToneMapConfig {
   float chroma_nits_scale;  // converts the tone scale's nits to the nits the chroma boost works in
   bool use_dim_surround;
   vanilla_plus::Curve vanilla_plus_curve;                    // ODT_VANILLA_PLUS only
-  photocurrent_drt::PreparedConfig photocurrent_drt_config;  // ODT_PHOTOCURRENT_DRT only
+  photopic_drt::PreparedConfig photopic_drt_config;  // ODT_PHOTOPIC_DRT only
   psychov::Config psychov_config;                            // ODT_PSYCHOV only
 };
 
@@ -135,7 +135,7 @@ ToneMapConfig LoadToneMapConfig(SlotBuffer params, uint odt, float chroma_nits_s
 }
 
 // ACES RRT and ODT tone scale with the game's glow, red modifier, luminance
-// mode and chroma boost; PhotocurrentDRT and PsychoV replace the RRT and tone
+// mode and chroma boost; PhotopicDRT and PsychoV replace the RRT and tone
 // scale. AP0 in, AP1 nits out.
 float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   // ACES 1.0 RRT constants.
@@ -147,9 +147,9 @@ float3 ApplyToneMap(float3 aces, ToneMapConfig config, SlotBuffer params) {
   static const float RRT_RED_WIDTH = 135.f;
 
   float3 tonemapped;
-  if (config.odt == ODT_PHOTOCURRENT_DRT) {
-    tonemapped = vanilla_plus::SDR_WHITE * photocurrent_drt::ApplyAP1(
-        mul(renodx::color::AP0_TO_AP1_MAT, aces), config.photocurrent_drt_config);
+  if (config.odt == ODT_PHOTOPIC_DRT) {
+    tonemapped = vanilla_plus::SDR_WHITE * photopic_drt::ApplyAP1(
+        mul(renodx::color::AP0_TO_AP1_MAT, aces), config.photopic_drt_config);
   } else if (config.odt == ODT_PSYCHOV) {
     static const float3x3 AP0_TO_BT709_MAT = mul(renodx::color::AP1_TO_BT709_MAT, renodx::color::AP0_TO_AP1_MAT);
     float3 bt709 = mul(AP0_TO_BT709_MAT, aces);
@@ -244,11 +244,11 @@ float3 ToneMapToLinearCv(float3 aces, ToneMapConfig config, SlotBuffer params) {
 // output pass: linear AP1 nits, times the output scale.
 // The other tone mappers run the SDR tone map and write AP1 nits with white at
 // Game Brightness: SDR's image, clipped to BT.709 as its display encode does,
-// or Vanilla+'s, PhotocurrentDRT's or PsychoV's tone scale.
+// or Vanilla+'s, PhotopicDRT's or PsychoV's tone scale.
 float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
   if (RENODX_TONE_MAP_TYPE != TONE_MAP_TYPE_VANILLA) {
     bool use_sdr = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_SDR;
-    bool use_photocurrent_drt = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PHOTOCURRENT_DRT;
+    bool use_photopic_drt = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PHOTOPIC_DRT;
     bool use_psychov = RENODX_TONE_MAP_TYPE == TONE_MAP_TYPE_PSYCHOV;
     ToneMapConfig config;
     config.odt = use_sdr ? ODT_C9_48_NITS : ODT_VANILLA_PLUS;
@@ -257,22 +257,22 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
     config.reference_nits = 4.8f;
     config.chroma_nits_scale = 100.f / 48.f;  // the 48-nit cinema range read as 100 nits
     config.use_dim_surround = true;
-    if (use_photocurrent_drt) {
-      config.odt = ODT_PHOTOCURRENT_DRT;
+    if (use_photopic_drt) {
+      config.odt = ODT_PHOTOPIC_DRT;
       float surround_gamma = params.Float(PARAM_SURROUND_GAMMA);
-      photocurrent_drt::Config drt = photocurrent_drt::CreateConfig();
+      photopic_drt::Config drt = photopic_drt::CreateConfig();
       drt.anchor_out = pow(vanilla_plus::MID_Y / vanilla_plus::SDR_WHITE, surround_gamma);
       drt.peak = max(RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS, drt.anchor_out + 1e-6f);
       drt.exposure = RENODX_TONE_MAP_EXPOSURE;
-      drt.contrast = PHOTOCURRENT_DRT_CONTRAST * surround_gamma * RENODX_TONE_MAP_CONTRAST;
+      drt.contrast = PHOTOPIC_DRT_CONTRAST * surround_gamma * RENODX_TONE_MAP_CONTRAST;
       drt.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
-      drt.shadows = PHOTOCURRENT_DRT_SHADOWS * RENODX_TONE_MAP_SHADOWS;
+      drt.shadows = PHOTOPIC_DRT_SHADOWS * RENODX_TONE_MAP_SHADOWS;
       drt.flare = RENODX_TONE_MAP_FLARE;
       drt.white_clip = quasilog::Decode(1.f).x;
-      drt.saturation = PHOTOCURRENT_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
+      drt.saturation = PHOTOPIC_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;
       drt.gamut_to_xyz = RENODX_TONE_MAP_GAMUT_TO_XYZ;
-      config.photocurrent_drt_config = photocurrent_drt::PrepareConfig(drt);
+      config.photopic_drt_config = photopic_drt::PrepareConfig(drt);
     } else if (use_psychov) {
       config.odt = ODT_PSYCHOV;
       float surround_gamma = params.Float(PARAM_SURROUND_GAMMA);
@@ -293,8 +293,8 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
         config.vanilla_plus_curve = vanilla_plus::CreateCurve(RENODX_PEAK_WHITE_NITS, RENODX_DIFFUSE_WHITE_NITS, params.Float(PARAM_SURROUND_GAMMA));
       }
     }
-    // PhotocurrentDRT and PsychoV carry the surround and saturation steps themselves.
-    float3 linear_cv = use_photocurrent_drt || use_psychov ? ApplyToneMap(aces, config, params) / config.white
+    // PhotopicDRT and PsychoV carry the surround and saturation steps themselves.
+    float3 linear_cv = use_photopic_drt || use_psychov ? ApplyToneMap(aces, config, params) / config.white
                                                            : ToneMapToLinearCv(aces, config, params);
     if (use_sdr) {
       float3 xyz = mul(renodx::color::D60_TO_D65_MAT, mul(renodx::color::AP1_TO_XYZ_MAT, linear_cv));
