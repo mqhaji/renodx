@@ -27,120 +27,154 @@
 //   2. Yf-preserving 6-face gamut compression into an arbitrary D65 target
 //      gamut [0, peak]^3 along M16^(1/3) opponent rays (Yf = Stockman-Sharpe
 //      2-deg V*(lambda)).
-//   3. Zero-trig Hellwig, Stolitzka & Fairchild (2022) CAM16-HK luminance
-//      compensation, headroom-capped to peak.
+//   3. Optional zero-trig Hellwig, Stolitzka & Fairchild (2022) CAM16-HK
+//      luminance compensation on OOG-compressed pixels, capped to peak.
 //
-// Design philosophy (per-pixel engineering informed by colorimetry):
-//   A display transform targets a viewer who already looks at the screen with
-//   a real human visual system. Colorimetry and neutral-surround psychophysics
-//   supply the sharpened 3x3 working basis (M16), strictly positive luminance
-//   weights (Stockman-Sharpe 2-deg V*(lambda)), and neutral-surround
-//   approximations for gamut-compression hue stability (M16^(1/3) rays) and
-//   H-K brightness loss (CAM16-HK), rather than simulating retinal physiology.
-//   - Per-channel basis behavior: Table-free highlight hue skew, path-to-white
-//     desaturation toward D65, and chroma-contrast coupling come directly from
-//     per-channel M16 compression (without claiming to model retinal cone
-//     saturation or opponent-pathway Bezold-Brucke).
-//   - Neutral-surround psychophysical models: Stage 2's M16^(1/3) rays reduce
-//     uniform-patch Abney blue-to-purple drift vs. linear rays, and Stage 3
-//     uses Hellwig, Stolitzka & Fairchild (2022) CAM16-HK to counter apparent
-//     darkening when Stage 2 compresses out-of-gamut saturation. Both are
-//     isolated-patch, neutral-surround approximations rather than spatially
-//     local appearance models.
-//   - Engineered / artistic: The C-infinity Unified Log-Normal grading and
-//     shoulder controls (contrast, highlights, shadows, flare, blowout,
-//     saturation) are artistic controls chosen for smoothness, zero
-//     cross-anchor bleed, and cross-peak consistency.
+// Design rationale:
+//   - Why not retinal-cone simulation:
+//     Retinal cones emit locally adapted graded membrane potentials and do
+//     not saturate like a global display LUT at monitor luminances; the
+//     optic nerve carries 6 half-rectified spatial center-surround RGC
+//     channels (Lum, RG, BY ON/OFF), and physiological Bezold-Brucke shifts
+//     arise from differential opponent-pathway nonlinearity (Ejima &
+//     Takahashi 1984, https://pubmed.ncbi.nlm.nih.gov/6534013/) rather than
+//     independent cone clipping. Meanwhile, a real-time per-pixel / 3D-LUT
+//     transform cannot run spatial RGC pyramids (and games already run
+//     spatial local exposure and bloom upstream). PhotopicDRT therefore
+//     treats M16 strictly as a well-behaved 3x3 working basis and uses
+//     neutral-surround psychophysical models as engineering approximations,
+//     not biophysical retinal simulation.
+//   - Why highlight hue skew is wanted, and its directions across peaks:
+//     Real-world emissives and sunlight (10,000-100,000+ nits) are far
+//     brighter than displays (100-1,000 nits), so the viewer's eyes do not
+//     receive the real-world intensity. A strictly hue-locked curve clips
+//     bright primaries into flat, chalky highlights, whereas per-channel
+//     M16 compression shifts warm highlights toward high-luminance yellow
+//     and automatically backs off as display peak rises. Measured on 10x
+//     bright BT.709 lights into DCI-P3 (Oklab dH, neutral defaults):
+//       * Red -> Orange/Yellow: +24.5 deg (SDR 1.0), +16.0 deg (400 nits),
+//         +8.1 deg (1000 nits), +2.1 deg (4000 nits).
+//       * Orange -> Yellow: +31.6 deg (SDR) -> +5.7 deg (4000 nits).
+//       * Green -> Yellow: -17.5 deg (SDR) -> -4.1 deg (4000 nits).
+//       * Blue -> gentle Cyan/White: -12.5 deg (SDR), -3.8 deg (1000 nits),
+//         -1.1 deg (4000 nits) -- avoiding violent cyan clipping.
+//       * Cyan (-3.0 deg at 1000 nits) and Magenta (+5.0 deg toward pink/
+//         red) stay away from low-luminance Blue, where the tight B = peak
+//         ceiling of [0, peak]^3 forces heavy desaturation.
+//     Stage 2's cube-root opponent rays preserve Stage 1's highlight hue
+//     flight within ~0.3 deg while rolling smoothly into the target gamut.
 //
 // Design choices and rejected alternatives:
 //   - CAM16 M16 over unsharpened Stockman-Sharpe / HPE LMS:
-//     Unsharpened LMS^-1 has strong +S -> X coupling (~+0.40), which twists
+//     Unsharpened LMS^-1 has strong +S -> X coupling (~+0.40), twisting
 //     bright Blue ~-15 deg toward Cyan under per-channel compression. M16
 //     (Li et al. 2017; open-access CAM16 formulation:
 //     https://arxiv.org/abs/1802.06067) is a mathematically optimized
-//     spectrally sharpened chromatic-adaptation basis (~+0.15 coupling) that
-//     stays strictly positive on the CIE 1931 spectral locus, holds P3 Blue
-//     within ~-0.6 deg, and unifies all three stages. Luminance Yf uses
-//     Stockman-Sharpe 2-deg V*(lambda) (Stockman & Sharpe 2000; Sharpe et al.
-//     2005 / CIE 170-2:
+//     spectrally sharpened chromatic-adaptation basis (~+0.15 coupling)
+//     that stays strictly positive on the CIE 1931 spectral locus, holds
+//     pure P3 Blue within ~-0.6 deg under Michaelis-Menten compression,
+//     and unifies all three stages. Luminance Yf
+//     uses Stockman-Sharpe 2-deg V*(lambda) (Stockman & Sharpe 2000;
+//     Sharpe et al. 2005 / CIE 170-2:
 //     https://github.com/colour-science/colour/blob/v0.4.7/colour/colorimetry/transformations.py#L289-L293),
 //     whose weights are strictly positive on all three M16 channels (unlike
 //     CIE 1931 Y in M16, whose third weight is negative).
-//   - Per-channel M16 compression over scalar luminance + hue/chroma tables:
-//     Avoids fitted hue-shift hacks; smooth highlight hue skew, natural
-//     highlight desaturation toward D65, and chroma-contrast coupling with
-//     grading sliders follow directly from per-channel compression.
-//   - Bounded midtone contrast + linear-headroom log-normal shoulder over a
-//     single unbounded Naka-Rushton or exp2 CInfinityRollOff curve:
-//     An unbounded c > 1 curve inflates diffuse white and upper midtones as
-//     display peak rises (400 -> 10000 nits). Relaxing contrast smoothly toward
-//     highlights (1.0 neutral) above mid gray keeps diffuse white consistent
-//     across peaks while carrying a proportional midtone boost upward. The
-//     linear-headroom log-normal shoulder (u = exp2(stops) - 1, default
-//     highlight_rolloff = 1.35) tracks Michaelis-Menten (n = 1) behavior with
-//     C-infinity anchor continuity and much lower third-derivative jerk and
-//     primary saturation pinch than exp2-based CInfinityRollOff.
-//   - M16^(1/3) opponent rays over linear M16 rays (or Oklab / IPT):
-//     Cuts uniform-patch Abney constant-hue error by ~2.5x vs. linear rays
-//     (cf. Mizokami et al. 2006, https://pmc.ncbi.nlm.nih.gov/articles/PMC2583218/),
-//     stays in M16 without extra color-space round-trips, and has an exact
-//     cubic inverse (v^3) so Newton needs no pow() or matrix multiplies while
-//     preserving Yf analytically. Stage 2 uses 1/3 (2.26 deg avg Abney error
-//     vs. 2.41 deg for 0.42), while Stage 3 uses 0.42 verbatim from Hellwig
-//     2022. Decouples the q = 32 corner-smoothed hull from the asymmetric
-//     p = 16 in-gamut / p = 8 out-of-gamut thresholdless roll-off (leaves
-//     r <= 0.80 >99.5% untouched; pulls pure boundary primaries r = 1 inward
-//     ~6% for seam-free OOG gradation).
-//   - Hellwig 2022 CAM16-HK over Nayatani (1997) or CIELAB Fairchild-Pirrotta
-//     (1991):
-//     Fairchild-Pirrotta goes negative above diffuse white (Y > 1), and
-//     Nayatani uses luminance-invariant u'v' H-K that overpredicts on wide-
-//     gamut displays. Hellwig 2022 (Hellwig, Stolitzka & Fairchild 2022;
+//   - Wide M16 + Stage 2 over pure target-gamut inset, inset/outset +
+//     hard clip (AgX / Prism), scalar + hue tables, or explicit RG/YB:
+//     * Pure target-gamut inset stays non-negative for in-gamut inputs but
+//       sacrifices saturation headroom near the boundary and still needs a
+//       policy when scene light starts wider than the display (e.g.
+//       BT.2020/AP1 -> DCI-P3/BT.709).
+//     * Inset + outset + hard clip restores midtone punch via negative
+//       off-diagonals (the same Euclidean 3x3 boundary crossing as
+//       M16 -> target_rgb), but hard clipping creates visible ridges and
+//       hue kinks on bright game emissives.
+//     * Scalar luminance + hue tables require ad-hoc per-hue fits, while
+//       explicit opponent RG/YB nonlinearities do not align with
+//       [0, peak]^3 (pushing bright cyan/magenta into the blue ceiling)
+//       and risk shifting midtone skin/foliage hues.
+//     * M16 + Stage 2 keeps one display-independent Stage 1 basis (leaving
+//       r <= 0.80 >99.5% untouched) and rolls off all 6 display faces
+//       smoothly into any gamut_to_xyz without creases.
+//   - Bounded midtone contrast + linear-headroom log-normal shoulder over
+//     unbounded Naka-Rushton or exp2 CInfinityRollOff:
+//     An unbounded c > 1 curve inflates diffuse white and upper midtones
+//     as display peak rises (400 -> 10000 nits). Relaxing contrast smoothly
+//     toward highlights (1.0 neutral) above mid gray keeps diffuse white
+//     consistent across peaks while carrying a proportional midtone boost
+//     upward. The linear-headroom log-normal shoulder (u = exp2(stops) - 1,
+//     default highlight_rolloff = 1.35) tracks Michaelis-Menten (n = 1)
+//     behavior with C-infinity anchor continuity and much lower
+//     third-derivative jerk and primary saturation pinch than exp2-based
+//     CInfinityRollOff.
+//   - Post-shoulder M16^(1/3) saturation + opponent rays over linear RGB
+//     lerp, pre-tonemap log-ratio (m16/Yf)^s, or Oklab / IPT:
+//     Linear RGB lerp suffers Abney blue-to-purple drift and slams channels
+//     into 0 early on boosts. Pre-tonemap (m16 / Yf)^s bends midtone Orange
+//     ~-7 deg (L and M sit close while S drops exponentially) and makes
+//     channels hit the per-channel shoulder at mismatched stops, twisting
+//     hot highlights 6-13 deg while leaving them more saturated instead of
+//     rolling to white. Post-shoulder M16^(1/3) scaling stays uniform in
+//     chroma (< 2 deg drift), cuts uniform-patch Abney error ~2.5x vs.
+//     linear rays (cf. Mizokami et al. 2006,
+//     https://pmc.ncbi.nlm.nih.gov/articles/PMC2583218/), needs no extra
+//     color-space round-trips, has an exact cubic inverse (v^3) for
+//     matrix-free Newton that preserves Yf analytically, and lets Stage 2's
+//     narrowing upper hull taper boosted hot highlights back to ~1.00x at
+//     0.0 deg drift. Stage 2 uses 1/3 (2.26 deg avg Abney error vs.
+//     2.41 deg for 0.42) with q = 32 corner-smoothed hull and asymmetric
+//     p = 16 in-gamut / p = 8 OOG thresholdless roll-off (pure boundary
+//     primaries r = 1 pull inward ~6% for seam-free OOG gradation).
+//   - Optional Stage 3 Hellwig 2022 CAM16-HK over Nayatani (1997) or
+//     CIELAB Fairchild-Pirrotta (1991):
+//     Runs only when Stage 2 actually compresses an OOG color
+//     (final_s < 0.9995; bypassed on in-gamut pixels) to counter apparent
+//     darkening under desaturation, and can be disabled
+//     (PHOTOPIC_DRT_HK_COMPENSATION_STRENGTH 0) for pure constant-Yf
+//     compression. Fairchild-Pirrotta goes negative above diffuse white
+//     (Y > 1), and Nayatani's luminance-invariant u'v' H-K overpredicts on
+//     wide-gamut displays. Hellwig 2022 (Hellwig, Stolitzka & Fairchild
+//     2022;
 //     https://github.com/colour-science/colour/blob/v0.4.7/colour/appearance/hellwig2022.py)
-//     runs directly in M16 and decays cleanly at HDR highlights. Configured
-//     for Dim surround at L_A = 20 cd/m^2 (20% of 100 nits, matching ACES
-//     2.0); because F_L nearly cancels in the J_HK ratio, the H-K boost stays
-//     within ~0.5% across 80-1000 nits diffuse white even on heavily
-//     compressed wide-gamut blue.
+//     runs directly in M16 (0.42 exponent verbatim) and decays cleanly at
+//     HDR highlights. Configured for Dim surround at L_A = 20 cd/m^2 (20%
+//     of 100 nits, matching ACES 2.0); because F_L nearly cancels in the
+//     J_HK ratio, the H-K boost stays within ~0.5% across 80-1000 nits
+//     diffuse white even on heavily compressed wide-gamut blue.
 //
 // Validation summary:
-//   - Working basis: Tested pure Michaelis-Menten (n = 1.0) and Valeton-van
+//   - Working basis: Tested Michaelis-Menten (n = 1.0) and Valeton-van
 //     Norren (n = 0.74) per-channel compression across M16, Stockman-Sharpe
-//     (CIE 170-2 / Wuerger 2020), HPE, and Smith-Pokorny. M16 holds P3 Blue
-//     within ~-0.6 deg (vs. ~-15 deg in unsharpened LMS) and halves mid-gray
-//     max hue error.
-//   - Gamut rays: Uniform-patch Abney constant-hue sweeps across M16^(1/3)
-//     (2.26 deg avg) vs. M16^0.42 (2.41 deg) and linear M16 (5.65 deg).
+//     (CIE 170-2 / Wuerger 2020), HPE, and Smith-Pokorny. Under Michaelis-
+//     Menten compression, M16 holds pure P3 Blue within ~-0.6 deg (vs.
+//     ~-15 deg in unsharpened LMS) and halves mid-gray max hue error.
+//   - Gamut rays: Uniform-patch Abney sweeps across M16^(1/3) (2.26 deg
+//     avg) vs. M16^0.42 (2.41 deg) and linear M16 (5.65 deg).
 //   - Shoulder & precision: Cross-peak benchmarks (203-10000 nits; 3.3 nits
-//     diffuse-white drift from 4k -> 10k), third-derivative jerk |d3| (0.041
-//     vs. 0.103-0.152 for CInfinityRollOff), 6-primary saturation smoothness,
-//     and float32 cancellation up to ~1e8 headroom (1 ULP).
+//     diffuse-white drift from 4k -> 10k), third-derivative jerk |d3|
+//     (0.041 vs. 0.103-0.152 for CInfinityRollOff), 6-primary saturation
+//     smoothness, and float32 cancellation up to ~1e8 headroom (1 ULP).
 //   - H-K & portability: ~0.5% worst-case Hellwig 2022 H-K boost variance
 //     across 80-1000 nits diffuse white; verified /WX across FXC SM5, DXC
 //     SM6.0/6.6, and SPIR-V.
 //
 // Contract, limitations, and non-goals:
-//   - Per-pixel Euclidean 3x3 scope: M16 is a sharpened chromatic working
-//     basis, not biological cone fundamentals or a biophysical photoreceptor
-//     ODE. Because M16 -> target_rgb has negative off-diagonals (like any
-//     wide-to-display 3x3 matrix), Stage 2's smooth 6-face roll-off handles
-//     the [0, peak]^3 boundary as a practical, 3D-LUT-compatible per-pixel
-//     tradeoff rather than a spatial or non-Euclidean transport model.
-//   - Fixed D65 static adaptation (anchor_in -> anchor_out); Stage 2 Abney
-//     rays and Stage 3 CAM16-HK are neutral-surround, isolated-patch
-//     approximations. Intentionally omits spatial RGC center-surround
-//     filtering (avoids halos and fighting upstream local exposure), temporal
-//     adaptation, glare, cone noise, scotopic/Purkinje rod shifts, and
-//     absolute-luminance Hunt/Stevens scaling (keeping the authored look
-//     scale-invariant across 400-10000 nits peaks).
+//   - Single-pixel, static D65 neutral-surround scope: Stage 2 Abney rays
+//     and Stage 3 CAM16-HK are isolated-patch, neutral-surround
+//     approximations rather than spatially local appearance models, and
+//     Stage 2 is a practical Euclidean boundary roll-off rather than a
+//     non-Euclidean transport model. Intentionally omits spatial RGC
+//     filtering, temporal adaptation, glare, cone noise, scotopic/Purkinje
+//     rod shifts, and absolute-luminance Hunt/Stevens scaling (keeping the
+//     authored look scale-invariant across 400-10000 nits peaks).
 //   - Input sanitization: BT.709, DCI-P3, BT.2020, AP1, and the CIE 1931
 //     spectral locus all sit strictly inside M16 >= 0 (0% touched).
 //     Non-positive Yf luminance zeroes cleanly to black; positive-Yf
-//     negative-M16 inputs (e.g. imaginary AP0 Blue or aggressive negative-RGB
-//     grading) project onto M16 >= 0 at constant Yf (C0; optional smooth
-//     precompression deferred to future work).
-//   - Inputs and parameters are trusted finite values; callers enforce valid
-//     parameter ranges and avoid extreme white_clip that overflows
+//     negative-M16 inputs (e.g. imaginary AP0 Blue or aggressive
+//     negative-RGB grading) project onto M16 >= 0 at constant Yf (C0;
+//     optional smooth precompression deferred to future work).
+//   - Inputs and parameters are trusted finite values; callers enforce
+//     valid parameter ranges and avoid extreme white_clip that overflows
 //     exp2(clip_stops) in float32 (no runtime parameter clamps).
 //   - Entry points: ApplyBT709, ApplyBT2020, ApplyAP1 (overloaded for both
 //     Config and PreparedConfig).
