@@ -55,10 +55,13 @@ static const uint ODT_VANILLA_PLUS = 3;      // RenoDX: SDR's c9 to Peak Brightn
 static const uint ODT_PHOTOPIC_DRT = 4;      // RenoDX: PhotopicDRT on the scene, shaped after Vanilla+
 static const uint ODT_PSYCHOV = 5;           // RenoDX: original PsychoV test37 on the scene, matched to SDR's mid gray and slope
 
-// PhotopicDRT defaults matched to SDR's mid gray and slope.
+// Defaults matched to SDR's mid gray and slope, with saturation hand-tuned to
+// roughly match Vanilla+.
+static const float ACES_ODT_SATURATION = 0.93f;
 static const float PHOTOPIC_DRT_CONTRAST = vanilla_plus::MID_SLOPE;
 static const float PHOTOPIC_DRT_SHADOWS = 0.92f;
-static const float PHOTOPIC_DRT_RRT_SATURATION = 0.96f;
+static const float PHOTOPIC_DRT_SATURATION = 0.87f;
+static const float PSYCHOV_SATURATION = 0.90f;
 
 // The tone map's values that depend on the display rather than the grade.
 struct ToneMapConfig {
@@ -264,7 +267,7 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       drt.shadows = PHOTOPIC_DRT_SHADOWS * RENODX_TONE_MAP_SHADOWS;
       drt.flare = RENODX_TONE_MAP_FLARE;
       drt.white_clip = quasilog::Decode(1.f).x;
-      drt.saturation = PHOTOPIC_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
+      drt.saturation = PHOTOPIC_DRT_SATURATION * (params.Float(PARAM_ODT_SATURATION) / ACES_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;
       drt.gamut_to_xyz = RENODX_TONE_MAP_GAMUT_TO_XYZ;
       config.photopic_drt_config = photopic_drt::PrepareConfig(drt);
@@ -291,7 +294,7 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       pv.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
       pv.shadows = RENODX_TONE_MAP_SHADOWS;
       pv.contrast = RENODX_TONE_MAP_CONTRAST;
-      pv.saturation = RENODX_TONE_MAP_SATURATION;
+      pv.saturation = PSYCHOV_SATURATION * (params.Float(PARAM_ODT_SATURATION) / ACES_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       pv.cone_response_exponent = target_slope * (1.f - k) / (1.f - u_h);
       config.psychov_config = pv;
     } else {

@@ -698,8 +698,9 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   tone-map LUT's input top, +8.14 stops, and stretching smoothly upward when
   `white_clip` maps below `peak`) for emergent Bezold–Brücke shifts, consistent
   cross-peak midtone/diffuse-white brightness, and cusp-aware highlight
-  desaturation, followed by combined RRT (`0.96`) and ODT (`0.93`) saturation
-  plus user saturation applied in `M16^(1/3)` around Stockman–Sharpe 2° `V*(λ)`
+  desaturation, followed by saturation (`0.87` default, hand-tuned to roughly
+  match Vanilla+ and scaled by user Saturation and relative ODT saturation)
+  applied in `M16^(1/3)` around Stockman–Sharpe 2° `V*(λ)`
   luminance (`Yf`).
   When Blowout > 0, `M16^(1/3)` opponent chroma is attenuated by the analytic
   highlight-shoulder compression
@@ -730,8 +731,9 @@ Its defaults start from SDR's mid gray and slope:
   (`1.35`) use `CreateConfig()`'s defaults (which also defaults to
   `white_clip = 100.0`).
 - Grading ramp constants `GRADE_PIVOT_STOPS = 1.5` and `GRADE_SIGMA = 0.65`.
-- Saturation combines the game's RRT (`0.96`) and ODT (`0.93`) saturation
-  in PhotopicDRT.
+- Saturation defaults to `0.87` (hand-tuned to roughly match Vanilla+ in
+  `M16^(1/3)`), scaled proportionally when `PARAM_ODT_SATURATION` differs
+  from stock `0.93`.
 
 **PsychoV** (`tonemap/psychov.hlsli`) runs the original PsychoV Test37
 (`tonemap/psychov/test37.hlsli` and `tonemap/psychov/radial37.hlsli`, unmodified
@@ -744,8 +746,10 @@ tone scale:
   (`pow(MID_Y / SDR_WHITE, surround_gamma)`) and log-slope
   (`1.5565 * surround_gamma`).
 - Uses Test37's native `highlights`, `shadows`, `contrast`, and `purity_scale`
-  (`Saturation`) sliders (with `Exposure` and `Peak Brightness`);
-  `Blowout`, `Flare`, and `Gamut Target` are PhotopicDRT only.
+  (`Saturation`, `0.90` default hand-tuned to roughly match Vanilla+,
+  scaled proportionally by `PARAM_ODT_SATURATION / 0.93`) sliders (with
+  `Exposure` and `Peak Brightness`); `Blowout`, `Flare`, and `Gamut Target`
+  are PhotopicDRT only.
 - Uses Test37's default folded Log 1-Step (`C0 SafeQuad`) gamut fit to BT.2020
   (`gamut_smoothness = 2`).
 
