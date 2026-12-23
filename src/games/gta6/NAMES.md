@@ -38,6 +38,10 @@ instruction by instruction from the code offset at 0xC0 of the payload
 | 0xA89A1D53 | LuminanceFromHDRBinkCS |
 | 0x7730C892 | PS_BlitHDRBlackLevelCalibration (4 of 5 literals) |
 | 0xB5E13126 | PS_ScriptImageCapture |
+| 0x22273B75 | PS_UIColorLUT |
+| 0xC1514121 | PS_BinkHDR |
+| 0x3819ADE2 | PS_BinkHDRNoAlpha |
+| 0xF4C83C48 | PS_PostFXFootage_Displace_TexSetICtCpA |
 
 The table lists shaders the mod doesn't replace. The mod's shader files
 carry their names, each matched the same way, except 0xB8B71365: no
@@ -125,8 +129,12 @@ passes by number (CPU.md).
 Across all 7,011 entries in both `.sgd` bundles, two additional shader
 families were audited for HDR/tone-curve behavior:
 
-- `postfx_footage`: 28 `PS_PostFXFootage_*_TexSetICtCpA` Photoshop-style
-  blend shaders containing full PQ decode constants.
+- `postfx_footage`: 136 blend shaders matched and replaced under
+  `footage/` (27 Photoshop blend modes across `TexSingleRGBA`,
+  `TexArrayRGBA`, `TexSetYYYA`, `TexSetYUVA`, and `TexSetICtCpA`, plus
+  `EPS_PostFXFootage_Normal_TexSingleRGBA_UseEntityMask`). The displacement
+  pass `PS_PostFXFootage_Displace_TexSetICtCpA` (`0xF4C83C48`) does not
+  blend color and is left unmodified.
 - `TelescopicSight`: 13 pixel shaders with separate HDR/SDR pipelines
   (`0x1429009a0`); RDNA2 ISA has 0 log/exp ops, so the split is purely
   target format (`r11g11b10_float` vs `r10g10b10a2_unorm`).

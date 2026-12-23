@@ -168,8 +168,9 @@ scales are both paper-white nits.
 
 Before the menu applies its settings, the HDR values start at paper white
 300 nits, peak 1000, both sliders 50 and a mid-gray target of 35 nits. The
-visual settings file has matching paper-white entries (below); whether the
-game still reads them was not traced.
+visual settings file has matching paper-white entries (below); the four
+`HDR.*PaperWhiteBrightness` visual settings entries have no references in
+the exe (dead).
 
 ## Paths the game never takes
 
@@ -186,7 +187,7 @@ not traced.
 | `PS_BlitHDRACES` | Encoding other than PQ | Fixed: PQ with D60 → D65 |
 | `PS_BlitHDRACES` | Input scale other than 1 | Fixed: constant 1 |
 | `PS_BlitUISDRToBackbuffer` | Low/high luminance blend | Fixed: both scales are paper-white nits, so the blend has no effect |
-| Composite (`composite/`) | Legacy branch (Hable-style filmic) | Never seen |
+| Composite (`composite/`) | Legacy branch (Hable-style filmic) | Fixed off via timecycle: `MODULE_postfx_tonemapping_Base` sets `postfx_apply_aces_rec709 = 1` at every time of day, which writes `params.Float4(1296).y = 1` (LUT branch) |
 
 ## Visual settings file
 
@@ -197,16 +198,20 @@ the output:
   D 0.2, E 0.01, F 0.3, W 11.2, exposure -5; dark: E 0, exposure -2.5).
   Unused: the composite's legacy filmic branch never runs.
 - **`HDR.*`**: `OverridePaperWhiteBrightness` 0, `MinPaperWhiteBrightness`
-  50, `MaxPaperWhiteBrightness` 1000, `DefaultPaperWhiteBrightness` 300,
-  `sRGBTransformEnabled` 0, `UseCustomWhitePointParams` 1,
-  `PaperWhiteRefBlackPoint` 0.00175.
+  50, `MaxPaperWhiteBrightness` 1000, `DefaultPaperWhiteBrightness` 300
+  (all four unread, 0 refs in exe); `sRGBTransformEnabled` 0
+  (`0x149162c57`) and `UseCustomWhitePointParams` 1 (`0x149162c54`), both
+  read by `FillHdrOutputBuffers`; `PaperWhiteRefBlackPoint` 0.00175
+  (`0x149162ca0`, loaded at startup and never read).
 - **`HDR10ToSDR.tm.*`**: mid level in and out 0.18, contrast 1.3, highlights
-  0.995, HDR max 100, crosstalk 4/2/8, saturation crosstalk 4/1/16. Which
-  shader reads them was not traced; none of the captured passes does.
+  0.995, HDR max 100, crosstalk 4/2/8, saturation crosstalk 4/1/16. Loaded
+  at startup (`0x145785bf0`) into the `postfx_lut` manager (`0x149aae570`)
+  for its custom HDR LUT builders (`BakeColorLUT` / `BakeHDRColorLUT`).
 - **`HDRDisplayMapping.*`**: hue-preserving ratio 0.6, min luminance for
   compression 0.5, min saturation 0.2, saturation boost 1.8, its
-  highlight minimum ratio 0.6, saturation exponent 1.3, `enabled` 0. They
-  are read at startup into a separate block.
+  highlight minimum ratio 0.6, saturation exponent 1.3, `enabled` 0
+  (`0x149162cc4`). Loaded at startup (`0x145785bf0`) into the same
+  `postfx_lut` manager (`0x149aae570`).
 - **Dither**: LDR range 255, HDR 511, dynamic HDR 2048 → 64 (→ 32 at 4K),
   HDR10 range 1023.
 
@@ -217,8 +222,10 @@ grading and exposure, not the tone curve: it holds no min, mid or max nits.
 The variables near the tone map:
 
 - `postfx_apply_aces_rec709` and `postfx_apply_aces_candidate`: 0 in every
-  weather cycle; 54 modifiers set `rec709` to 1. What they switch was not
-  traced.
+  weather cycle. `postfx_apply_aces_rec709` is set to 1 at every time of
+  day by `MODULE_postfx_tonemapping_Base` (and by 56 other modifiers) and
+  selects the composite's LUT path (`params.Float4(1296).y`).
+  `postfx_apply_aces_candidate` has 0 readers in the exe.
 - `postfx_aces_use_gamut_compress`: 0 in every weather cycle, but the
   modifier `MODULE_postfx_tonemapping_Base` sets it to 1 at every time of
   day, which fits the HDR and SDR paths running the gamut-compress LUT
@@ -242,8 +249,10 @@ The variables near the tone map:
   `postfx_vibrancy_amount = 1`, `postfx_vibrancy_saturation_low = 0.02`,
   `postfx_vibrancy_saturation_high = 0.6` and
   `postfx_aces_saturation_compensation = 0.337197`.
-- `postfx_tonemap_filmic_*`, `postfx_tonemap_curve_cp0` to `cp9` and
-  `postfx_tonemap_use_curve`: the unused filmic branch.
+- `postfx_tonemap_filmic_*` and `postfx_tonemap_curve_cp0` to `cp9`: the
+  unused filmic branch.
+- `postfx_tonemap_use_curve`: enables the LUT path's per-channel 1D curves
+  (`params.Float4(1280).x`).
 - `postfx_contrast_amount` and `postfx_contrast_pivot` (0.18): the post
   shader's contrast step.
 - Grading inputs: `postfx_color_grading_*` per tonal range (offset, gamma, gain,

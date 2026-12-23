@@ -114,6 +114,19 @@ settings, 0x149188cd0 + `index * 0x11e50`.
   - `0x37c`–`0x37f` (0x14ab49b30–0x14ab49b3c): chroma-boost shadow range
     (`0xd25b56a6`: `-4`, `0xe6322687`: `-2`) and highlight range
     (`0x8f920f61`: `0.15`, `0x028fded7`: `2`).
+  - `postfx_apply_aces_rec709` (index `0x286`, `0x14ab49758`, default `0`) is
+    read at `0x14162f0cd` and writes `render_settings + 0x22c` (`> 0`),
+    which `0x1406fdbf0` → `0x1406fdc30` copies to composite buffer
+    `+0x514` (`params.Float4(1296).y`, the LUT-vs-legacy branch flag).
+    `MODULE_postfx_tonemapping_Base` sets both `postfx_apply_aces_rec709 = 1`
+    and `postfx_aces_use_gamut_compress = 1` at every time of day.
+  - `postfx_apply_aces_candidate` (index `0x287`, `0x14ab4975c`, default
+    `0`) has 0 readers in `.text` (dead).
+  - `postfx_tonemap_use_curve` (index `0x36b`, `0x14ab49aec`, default `0`)
+    is read at `0x140e822f4` in `0x140e82170` and writes
+    `render_settings + 0xd9` (`> 0`), which `0x1406fdc30` copies to
+    composite buffer `+0x500` (`params.Float4(1280).x`, enabling the LUT
+    path's per-channel 1D curves).
 
 ## Settings menu
 
@@ -135,8 +148,8 @@ and, on a change:
 | 0x149162c48 | UI transition start | 0.6 | initializer only |
 | 0x149162c4c | output buffer +0x28 | 1 | 0x145786240 (visual settings) |
 | 0x149162c50 | output buffer +0x1C | 0.95 | initializer only |
-| 0x149162c54 | flag | 1 | 0x145786230 (visual settings) |
-| 0x149162c57 | flag | | 0x145785c5e (visual settings) |
+| 0x149162c54 | `HDR.UseCustomWhitePointParams` | 1 | 0x145786230 (visual settings) |
+| 0x149162c57 | `HDR.sRGBTransformEnabled` | | 0x145785c5b (visual settings) |
 | 0x149162c5c | paper white, int nits | 300 | `SetPaperWhite`, `SetPeak` |
 | 0x149162c60 | paper-white slider | 50 | 0x142912bc0 |
 | 0x149162c68 | peak, int nits | 1000 | `SetPeak` |
@@ -148,7 +161,7 @@ and, on a change:
 | 0x149162c88 | black-level slider | 50 | 0x142912bd0 |
 | 0x149162c8c | mid-gray target, nits | 35 | `SetPaperWhite`, `SetPeak` |
 | 0x149162c90 | mid-gray target offset input | 50 | initializer only |
-| 0x149162ca0 | | | 0x145785c99 (visual settings) |
+| 0x149162ca0 | `HDR.PaperWhiteRefBlackPoint` (write-only, 0 readers) | | 0x145785c95 (visual settings) |
 | 0x149162ca5 | custom white point (output scale switch) | 0 | initializer only |
 | 0x149162cb8 | 1 / SDR brightness gamma, set every frame | 0.4545 (1 / 2.2) | 0x14011f8e0, from the frame end and 0x1417bfb69 |
 | 0x149162cc0 | output scale divisor | 1 | initializer only |
@@ -167,7 +180,14 @@ and, on a change:
 - Getters: 0x140120130 mid-gray target, 0x1401201a0 output scale divisor,
   0x1401201b0 ratio (computes it if negative).
 - Visual settings at startup: 0x145785bf0 reads entries by name hash with
-  0x14501aca0 `(hash, default)`.
+  0x14501aca0 `(hash, default)`. `HDR.OverridePaperWhiteBrightness`,
+  `HDR.MinPaperWhiteBrightness`, `HDR.MaxPaperWhiteBrightness`, and
+  `HDR.DefaultPaperWhiteBrightness` have 0 hash hits in `.text` (dead).
+  `HDR10ToSDR.tm.*` (14 keys) and `HDRDisplayMapping.*` (7 keys;
+  `enabled` → `0x149162cc4`) are loaded at `0x145785fb3..0x145786189`
+  into the `postfx_lut` manager singleton at `0x149aae570`. `0x149162c56`
+  (read by `FillHdrOutputBuffers` for `hdr[0x14]`) has 0 writers in
+  `.text` (always `0`).
 
 ## SSTS
 
@@ -295,13 +315,21 @@ field and the early composite (passes 12-17) aren't drawn here.
     0x1425f2900 right after `FillHdrOutputBuffers` (0x14011f850). Reads
     `hdr[0x2c..0x3b]` for a piecewise sRGB/gamma curve, with no brightness
     mapping or AP1 matrix.
-  - `PS_UIColorLUT` (`postfx` pass 0x1e): drawn by 0x1425f4ef0 when render
-    settings `+0x88b0` or `+0x88b4 > 0`; samples a 33³ LUT.
+  - `PS_UIColorLUT` (`postfx` pass 0x1e, `0x22273B75`): drawn by
+    0x1425f4ef0 when render settings `+0x88b0` or `+0x88b4 > 0`; samples a
+    33³ LUT on `0x147665ca8` (`r8g8b8a8_unorm`, created at `0x141edc2cc`)
+    before `PS_BlitUISDRToBackbuffer`.
   - 0x140118cb0 (frontend/UI post path) also calls `PS_LateComposite` and
     `PS_Copy`.
-  - `AnimImgFilter` (`PS_AIFComposite*`, drawn by 0x14290d940): calls the
-    same film-grain (0x140c3ab50) and vignette (0x14067e270) parameter fills
-    as the main composite, plus an optional 16³ LUT.
+  - `AnimImgFilter` (`PS_AIFComposite*`, drawn by 0x14290d940 via
+    0x14290d780 / 0x14290d850 ← 0x14290d100): calls the same film-grain
+    (0x140c3ab50) and vignette (0x14067e270) parameter fills as the main
+    composite, plus an optional 16³ LUT. Only two callers invoke
+    0x14290d100: screenshot capture `0x1428c0520` (at `0x1428c0613`, when
+    `0x14290c670(0x1478cf3b0)` is true, replacing
+    `PS_BlitHDRGameScreenshotToSRGB` / `CS_BLIT` and jumping to
+    `0x1428c09b6`) and `0x1425efcf0` (called by `0x141304de0`, which also
+    calls `PS_ToneMap` `0x1425f1140`).
   - `TelescopicSight` (0x1429009a0): RDNA2 ISA has 0 log/exp ops, so its
     HDR/SDR pipeline split is strictly target format (`r11g11b10_float` vs
     `r10g10b10a2_unorm`).
@@ -323,13 +351,34 @@ field and the early composite (passes 12-17) aren't drawn here.
   - 0x450 scotopic shift (0x1425f2a30) and 0x480 overlay (0x141fb4190): the
     same in both modes.
 - Other mode-related calls in 0x1417bd7f0 after the composite:
-  - 0x14172dd60 (`rcx += 0x1270`) draws a draw list from the render settings
-    (+0xbef0 to +0xf060, 0x710 apart, the count 0x700 after each) with a
-    per-view buffer from 0x141f8e280: 0x1C0 bytes, +0x190 is HDR, +0x1a8 the
-    list's scale times the view's +0xb4. Its third argument picks the scale:
-    1 gives 1, 0 gives 0x141d992d0, in either mode; the mode reaches the
-    shaders only through +0x190. The lists at +0xbef0 and +0xf060 take 0;
-    +0xc600, +0xdb30 and +0xe240 take 1. 0x1411a2940 runs the same fill.
+  - `0x14172dd60` (thunk to `0x14172dd70`, `rcx += 0x1270`) dispatches
+    `postfx_footage` (`0x1412b8cf0`, wired at `0x14574d210`) draw lists
+    from the render settings (`+0xbef0` to `+0xf060`, `0x710` apart, count
+    `0x700` after each) with a per-view `0x1C0`-byte buffer filled by
+    `0x141f8e280`: `+0x50` tint, `+0x60` UV scale/bias, `+0x80..+0xB0`
+    YUV matrix, `+0xC0` Ct/Cp scale/bias, `+0xD0` I scale, `+0xE0` plane
+    UV scales, `+0x130.zw` inverse screen size, `+0x140` array slice /
+    opacity / fg scale / fg bias, `+0x150.x` ramp V, `+0x180.yzw` channel
+    mode / invert / Hable flag, `+0x190.xyz` HDR flag and descriptor-heap
+    sampler indices, `+0x1A8` white (`(r8b ? 1.0f : 0x141d992d0) * item[+0xb4]`),
+    `+0x1AC` HDR black-toe flag, `+0x1B0` gamma-2.2 encode flag (for
+    `TexSingleRGBA` when `!IsHdrOutput() && movie_ptr == nullptr`). In
+    `0x1417bd7f0`, `+0xbef0` and `+0xf060` pass `r8b = 0` (main
+    post-composite frame with entity mask, `white = 0x141d992d0 *
+    item[+0xb4]`), `+0xdb30` passes `r8b = 1` (main post-composite frame
+    without entity mask, `white = 1.0 * item[+0xb4]`), and `+0xc600` and
+    `+0xe240` pass `r8b = 1` (auxiliary mask/displacement target
+    `0x14765a540`, `white = 1.0 * item[+0xb4]`). `0x14020ab20` (called from
+    `0x14162ddb0` at `0x1416301b2`) splits queued footage items into 11
+    bitmask buckets (`0x4db0` bytes at `+0xbef0..+0x10ca0`, `0x710` apart).
+    `0x14172dd60` / `0x14172dd70` are also called from frontend
+    `0x140118cb0`, `0x1425d6f30`, and
+    `0x14290d6b0`/`0x14290e330`/`0x14290e4c0`; `0x1411a2940` runs the same
+    `0x141f8e280` fill. `common.rpf` (`97c8167408e5f425.xml`) registers 83
+    `$(common)/movies/FFX/*.bk2` clips feeding these passes (police
+    lights/helicopter, directional combat/taser/near-miss/witness overlays
+    and displacement, borescope/screen noise, meditation aura, arcade
+    overlays, light-leak transitions, and screen wipes).
   - 0x1429009a0 picks one of two pipelines per pass by the mode: targets
     `r11g11b10_float` (0x149588a38) in HDR, `r10g10b10a2_unorm`
     (0x149588a08) in SDR. The values are the same.
@@ -394,9 +443,20 @@ block at 0x50: gamma 1, mode 3 (PQ), D60 → D65 1.
   (its UAV at 0x14765a678), 3D, code 2, size 64. 0x14101c9f0, which runs the
   `postfx_aces` builders, reads the LUT's size from it and then checks
   `IsHdrOutput`, so HDR and SDR share this LUT.
-- The `postfx_lut` manager (0x145c3fff0) creates a 33³ LUT, code 2, at
-  `+0x9ec8`, and when `IsHdrOutput` is set three more: `+0x99e8` (32³, code
-  0), `+0x9b88` (64³, code 1) and `+0x9d28` (32³, code 0).
+- The `postfx_lut` manager singleton (`0x149aae570`, created in
+  `0x145c3fff0`, baked in `0x140122190` from both `0x1417bd7f0` and
+  `0x144fd1b20`):
+  - `+0x9ec8` (33³, code 2 `R16G16B16A16_FLOAT`, both modes): main grading
+    LUT (baked by `0x140123110`).
+  - `+0x99e8` (32³, code 0 `R10G10B10A2_UNORM`, HDR only): `BakeColorLUT`
+    (hash `0x0747677e`, `CS_BakeColorLUT_Custom` `0xB704A582`), baked via
+    `0x1401222d0`.
+  - `+0x9b88` (64³, code 1 `R16G16B16A16_UNORM`, HDR only):
+    `BakeHDRColorLUT` (hash `0x87ac14bf`, `CS_BakeHDRColorLUT_Custom`
+    `0x34B8CBD0`), baked via `0x1401222d0`.
+  - `+0x9d28` (32³, code 0 `R10G10B10A2_UNORM`, HDR only):
+    `BakeHDRUIColorLUT` (hash `0x4725e341`, `CS_BakeHDRUIColorLUT_Custom`
+    `0xC76F92F5`), baked via `0x1401222d0`.
 - Other textures go through 0x14501f4a0 `(desc, dxgi_format, width, height,
   ..., depth, dimension)`, where dimension 3 is a 3D texture.
   0x145bf4f49 creates a 3D `R16G16_FLOAT` texture sized from a record, which
@@ -453,9 +513,11 @@ Every SDR/HDR branch below uses it.
     pass `edx = 4` to 0x140b39840.
   - `PS_ToneMap` (`im` pass 0x1a, called via 0x1425f1140 <- 0x1425efcf0) is
     a single-sample `pow` blit not part of frame presentation.
-- HDR video (`rage_bink`): `PS_BinkHDR` and `PS_BinkHDRNoAlpha` are
-  registered at 0x145e50e7c / 0x145e50e92 and drawn via 0x14442ea70; they
-  decode PQ and YCbCr/ICtCp scaled by 125 (`10000 / 80`).
+- HDR video (`rage_bink`): `PS_BinkHDR` (`0xC1514121`) and
+  `PS_BinkHDRNoAlpha` (`0x3819ADE2`) are registered at `0x145e50e7c` /
+  `0x145e50e92` and drawn via `0x14442ea70`; they decode PQ and ICtCp
+  scaled by 125 (`10000 / 80`) times vertex color, with no paper-white,
+  peak, tone-map, or AP1 conversion.
 - The HDR targets live in globals 0x147455640 (UI), 0x147455650 and
   0x147455648 (game), 0x147455658; the frame end only uses them once
   0x14745563c is 4.
@@ -467,24 +529,21 @@ Every SDR/HDR branch below uses it.
 
 ## Open questions
 
-- What `postfx_apply_aces_rec709` and `postfx_apply_aces_candidate` switch.
-- Whether the `HDR.*` visual settings entries are still read.
-- What the HDR buffer's fields 0x00-0x4F feed: `0x2C-0x3B` is read by
-  `PS_ScriptImageCapture` (0xB5E13126) for its piecewise sRGB/gamma curve,
-  while the output pass, UI blit and screenshot blit in the mod read none
-  of them.
-- Where the composite's branch flag (offset 1296, `.y`) is set: the LUT branch
-  was picked in every capture.
-- What the draw lists that 0x14172dd60 scales by 0x141d992d0 hold, and
-  which shaders read the scale; no capture has drawn them, and no shader in
-  the runtime dump reads the per-view buffer's +0x190 and +0x1a8.
-- Where 0x1439f9170's scale reaches the radar. A gameplay capture draws
-  the radar into 994×624 `b8g8r8a8_unorm` targets before the UI, with
-  pixel shaders 0xC19E8802, 0x861664D2, 0x3677F433 (the map), 0x13DBA18E,
-  0xEAE9E132 and 0xF588D161. None scales its output by a buffer value, so
-  the scale can only reach them through colors in their buffers or vertex
-  colors, and those targets clamp it to 0..1. The map menu adds 0xAF1DEB98
-  (vertex color into a full-size `b8g8r8a8_unorm` mask) and 0xE19989E1 (a
-  180-tap average of that mask), neither scaled. The UI draws that follow
-  (0x657D2E9C first) blend onto the UI target, which the UI blit maps
-  like the rest of the UI.
+- What consumes `hdr[0x00..0x2B]` and `0x3C..0x4F` in the HDR output
+  buffer (`0x2C..0x3B` is read by `PS_ScriptImageCapture` `0xB5E13126` for
+  its piecewise sRGB/gamma curve, while the output pass, UI blit, and
+  screenshot blit in the mod read none of them).
+- Where `0x1439f9170`'s scale reaches radar and non-radar shaders
+  (buffer-ID globals: `0x148615fe0` from `0x1415ddb40` `'radar'`,
+  `0x149164060` from `0x1415e1aa0` `'radar'`, `0x148617b0e` from
+  `0x14577b420`, `0x149160810` from `0x14577d800` [effect `0x235`], and
+  `0x149162cc8` from `0x14577d850` [effect `0x6b`]). A gameplay capture
+  draws the radar into 994×624 `b8g8r8a8_unorm` targets before the UI,
+  with pixel shaders 0xC19E8802, 0x861664D2, 0x3677F433 (the map),
+  0x13DBA18E, 0xEAE9E132 and 0xF588D161. None scales its output by a
+  buffer value, so the scale can only reach them through colors in their
+  buffers or vertex colors, and those targets clamp it to 0..1. The map
+  menu adds 0xAF1DEB98 (vertex color into a full-size `b8g8r8a8_unorm`
+  mask) and 0xE19989E1 (a 180-tap average of that mask), neither scaled.
+  The UI draws that follow (0x657D2E9C first) blend onto the UI target,
+  which the UI blit maps like the rest of the UI.
