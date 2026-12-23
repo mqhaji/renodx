@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+// Stage 2 Yf-preserving gamut compression strength (0 = bypass Stage 2/3,
+// 1 = full compression into config.gamut_to_xyz).
 #ifndef PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH
 #define PHOTOPIC_DRT_GAMUT_COMPRESSION_STRENGTH 1.f
 #endif
@@ -110,7 +112,7 @@
 //     vs. 0.103-0.152 for CInfinityRollOff), 6-primary saturation smoothness,
 //     and float32 cancellation up to ~1e8 headroom (1 ULP).
 //   - H-K & portability: < 0.03% Hellwig 2022 ratio variance across
-//     80-1000 nits paper white; verified /WX across FXC SM5, DXC SM6.0/6.6,
+//     80-1000 nits diffuse white; verified /WX across FXC SM5, DXC SM6.0/6.6,
 //     and SPIR-V.
 //
 // Contract, limitations, and non-goals:
@@ -423,19 +425,19 @@ static const float3x3 BT2020 = internal::BT2020_TO_XYZ_MAT;
 //   flare in [0, 1.5], highlight_rolloff in [0.25, 2.5],
 //   saturation >= 0, blowout in [0, 1].
 struct Config {
-  float peak;
-  float anchor_in;
-  float anchor_out;
-  float exposure;
-  float contrast;
-  float highlights;
-  float shadows;
-  float flare;
-  float highlight_rolloff;
-  float white_clip;
-  float saturation;
-  float blowout;
-  float3x3 gamut_to_xyz;  // D65 target RGB -> CIE XYZ (use gamut::* or gamut::FromPrimaries)
+  float peak;               // Peak-to-diffuse-white ratio (peak_nits / diffuse_white_nits)
+  float anchor_in;          // Scene mid-grey input anchor (default 0.18)
+  float anchor_out;         // Display mid-grey output anchor (default 0.18)
+  float exposure;           // Pre-tonemap linear scale (typical UI [0, 2], neutral 1)
+  float contrast;           // Mid-grey log-slope multiplier (typical UI (0, 2], neutral 1)
+  float highlights;         // Upper-highlight target slope (UI (0, 2], neutral 1; higher = brighter)
+  float shadows;            // Shadow-toe factor (UI [0, 2], neutral 1; higher = brighter)
+  float flare;              // Deep-black flare compensation (UI [0, 1], neutral 0; higher = darker)
+  float highlight_rolloff;  // Shoulder log-normal width (UI [0.25, 2.5], default 1.35; higher = softer)
+  float white_clip;         // Scene value reaching peak (default 100, or LUT input ceiling)
+  float saturation;         // M16^(1/3) opponent chroma scale (typical UI [0, 2], neutral 1)
+  float blowout;            // Analytic highlight desaturation (UI [0, 1], neutral 0)
+  float3x3 gamut_to_xyz;    // D65 target RGB -> CIE XYZ (use gamut::* or gamut::FromPrimaries)
 };
 
 Config CreateConfig(float peak = 1000.f / 203.f) {
@@ -732,6 +734,15 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 
 }  // namespace internal
 
+// Entry points: scene-linear in, display-linear out, diffuse-white-relative
+// (1.0 = diffuse white, config.peak = peak white).
+//   - ApplyBT709 / ApplyBT2020: D65 linear RGB in and out.
+//   - ApplyAP1: D60 ACEScg/AP1 in and out (Bradford-adapted to D65 internally).
+// For per-pixel use, call PrepareConfig(config) once per frame/dispatch (or
+// pass PreparedConfig via cbuffer). The Config overloads prepare inline:
+//   photopic_drt::Config cfg = photopic_drt::CreateConfig(peak_nits / diffuse_white_nits);
+//   cfg.gamut_to_xyz = photopic_drt::gamut::DCI_P3;
+//   float3 out_rgb = photopic_drt::ApplyBT709(in_rgb, cfg);
 float3 ApplyBT709(float3 bt709, PreparedConfig config) {
   float3 m16_in = mul(internal::BT709_TO_M16_D65_MAT, bt709 * config.exposure_over_anchor_in);
   return mul(internal::XYZ_TO_BT709_MAT, internal::ApplyCore(m16_in, config));
