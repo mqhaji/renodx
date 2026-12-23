@@ -530,7 +530,7 @@ The mod runs with the game in HDR.
 | Setting | Use |
 |---|---|
 | Tone Mapper | Vanilla, RenoDX (Vanilla+), RenoDX (PhotocurrentDRT), RenoDX (PsychoV-37), SDR; defaults to RenoDX (PhotocurrentDRT) |
-| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback; `gamut_to_xyz` and `m16_to_target` matrices precomputed on CPU). PhotocurrentDRT only |
+| Gamut Target | Auto (EDID), DCI-P3, BT.2020; defaults to Auto (EDID) from `DXGI_OUTPUT_DESC1` display primaries (clamped to BT.2020, with BT.2020 fallback; `gamut_to_xyz` precomputed on CPU). PhotocurrentDRT only |
 | Peak Brightness | Display peak in nits; defaults to the detected peak, 1000 if none. Not used by Vanilla and SDR |
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
@@ -539,7 +539,7 @@ The mod runs with the game in HDR.
 | Shadows | Brightens or darkens shadows below mid grey (default 50, `0.5x..2.0x` exponential ratio; higher brightens). PhotocurrentDRT and PsychoV |
 | Contrast | Raises or lowers contrast around mid grey (default 50, `0.5x..2.0x` exponential ratio). PhotocurrentDRT and PsychoV |
 | Saturation | Adds or removes color everywhere (default 50). PhotocurrentDRT and PsychoV |
-| Blowout | Highlight blowout (default 0): takes highlight hue and saturation from a lower stops-space shoulder peak (`peak_stops * lerp(1, 0.75, blowout)`) while keeping target-peak luminance. PhotocurrentDRT only |
+| Blowout | Highlight blowout (default 0): attenuates `M16^(1/3)` opponent chroma by the analytic highlight-shoulder compression (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping target-peak `Yf`. PhotocurrentDRT only |
 | Deep Shadow | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotocurrentDRT only |
 | Scene Grading | Strength of the game's pre-tonemap contrast, 1D curves, and grading LUTs (main, depth, and masked LUT blends), blended toward the ungraded color in linear |
 | Scotopic Shift | Strength of the dark-area scotopic blue shift |
@@ -622,7 +622,7 @@ black crush and with its top at Peak Brightness:
 **PhotocurrentDRT** (`tonemap/photocurrent_drt.hlsli`, standalone with no
 includes) exposes `ApplyBT709`, `ApplyBT2020`, and `ApplyAP1` (overloaded for
 both `Config` and `PreparedConfig`, diffuse-white-relative input and output;
-GTA VI precomputes `gamut_to_xyz` and `m16_to_target` on CPU and calls
+GTA VI precomputes `gamut_to_xyz` on CPU and calls
 `PrepareConfig` + `ApplyAP1`) in place of the RRT and tone scale; GTA VI's
 defaults and config setup live in `tonemap/tonemap.hlsli`:
 
@@ -634,9 +634,10 @@ defaults and config setup live in `tonemap/tonemap.hlsli`:
   Bezold–Brücke shifts and cusp-aware highlight desaturation, followed by
   combined RRT (`0.96`) and ODT (`0.93`) saturation plus user saturation
   applied in `M16^(1/3)` around Stockman–Sharpe 2° `V*(λ)` luminance (`Yf`).
-  When Blowout > 0, the `M16^(1/3)` chromaticity re-runs
-  `ApplyHighlightShoulder` at `peak_stops * lerp(1, 0.75, blowout)` while
-  keeping target-peak `Yf`.
+  When Blowout > 0, `M16^(1/3)` opponent chroma is attenuated by the analytic
+  highlight-shoulder compression
+  (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping
+  target-peak `Yf`.
 - Unified 6-face `Yf`-preserving cube-root gamut compression into an arbitrary
   D65 target gamut (`config.gamut_to_xyz`, with `gamut::BT709`,
   `gamut::DCI_P3`, `gamut::BT2020`, and `gamut::FromPrimaries`) decoupling the

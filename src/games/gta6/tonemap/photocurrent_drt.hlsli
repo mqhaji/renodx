@@ -23,7 +23,7 @@
 //   1. Per-cone tone scale & artistic grading in M16 (Li et al. 2017,
 //      https://doi.org/10.1002/col.22131): engineered C-infinity Unified
 //      Log-Normal contrast, highlights, shadows, deep-shadow flare, highlight
-//      shoulder, and stops-native blowout anchored at anchor_in -> anchor_out
+//      shoulder, and analytic shoulder blowout anchored at anchor_in -> anchor_out
 //      (https://www.desmos.com/calculator/ovt6nff5au), with zero cross-anchor
 //      bleed and emergent Bezold-Brucke hue shifts.
 //   2. Gamut compression: Stockman-Sharpe 2-deg V*(lambda) Yf-preserving
@@ -200,26 +200,39 @@ static const float GRADE_INV_MEAN_STOPS = 1.f / GRADE_MEAN_STOPS;
 static const float GRADE_LOG2_SCALE = LN2_INV_SQRT2 / GRADE_SIGMA;
 static const float GRADE_HALF_SIGMA = HALF_INV_SQRT2 * GRADE_SIGMA;
 
-float3 LogNormalRampFromMean(float3 t, float inv_mean, float mean, float log2_scale, float half_sigma) {
+float3 LogNormalRampFromMean(float3 t, float inv_mean, float mean, float log2_scale, float half_sigma, out float3 cdf_hi) {
   const bool3 pos = t > 0.f;
   float3 safe_t = Select3(pos, t, 1.f.xxx);
   float3 mid = log2(safe_t * inv_mean) * log2_scale;
-  float3 value = safe_t * NormalCdfFromScaled(mid + half_sigma)
+  float3 raw_cdf_hi = NormalCdfFromScaled(mid + half_sigma);
+  cdf_hi = Select3(pos, raw_cdf_hi, 0.f.xxx);
+  float3 value = safe_t * raw_cdf_hi
                  - mean * NormalCdfFromScaled(mid - half_sigma);
   return Select3(pos, value, 0.f.xxx);
 }
 
+float3 LogNormalRampFromMean(float3 t, float inv_mean, float mean, float log2_scale, float half_sigma) {
+  float3 cdf_hi;
+  return LogNormalRampFromMean(t, inv_mean, mean, log2_scale, half_sigma, cdf_hi);
+}
+
 // Engineered log-normal survival shoulder mapping [0, clip_stops] -> [0, peak_stops]
 // (compresses when clip_stops > peak_stops, stretches when below), flat above.
+// Evaluates the ramp on clamped pos_stops so highlight_compression saturates
+// continuously at clip_stops while exact peak reach stays intact.
 float3 ApplyHighlightShoulder(float3 stops, float peak_stops, float clip_stops,
-                              float mean, float inv_mean, float log2_scale, float half_sigma, float k) {
+                              float mean, float inv_mean, float log2_scale, float half_sigma, float k,
+                              out float3 highlight_compression) {
   float3 result = stops;
+  highlight_compression = 0.f;
   [branch]
   if (any(stops > 0.f)) {
-    float3 pos_stops = max(stops, 0.f);
-    float3 rolled = pos_stops - k * LogNormalRampFromMean(pos_stops, inv_mean, mean, log2_scale, half_sigma);
+    float3 pos_stops = min(max(stops, 0.f), clip_stops);
+    float3 cdf_hi;
+    float3 rolled = pos_stops - k * LogNormalRampFromMean(pos_stops, inv_mean, mean, log2_scale, half_sigma, cdf_hi);
     float3 shoulder = Select3(stops >= clip_stops, peak_stops.xxx, rolled);
     result = Select3(stops > 0.f, shoulder, stops);
+    highlight_compression = Select3(stops > 0.f, saturate(k * cdf_hi), 0.f.xxx);
   }
   return result;
 }
@@ -371,16 +384,12 @@ struct PreparedConfig {
   float shoulder_half_sigma;
   float shoulder_k;
   float blowout;
-  float blowout_peak_stops;
-  float blowout_mean;
-  float blowout_inv_mean;
-  float blowout_k;
   float saturation;
   float3x3 gamut_to_xyz;
   float3x3 m16_d65_to_target;
 };
 
-PreparedConfig PrepareConfig(Config config, float3x3 m16_d65_to_target) {
+PreparedConfig PrepareConfig(Config config) {
   PreparedConfig prepared;
   prepared.peak = config.peak;
   prepared.anchor_out = config.anchor_out;
@@ -421,30 +430,10 @@ PreparedConfig PrepareConfig(Config config, float3x3 m16_d65_to_target) {
                                   .x);
 
   prepared.blowout = config.blowout;
-  if (config.blowout > 0.f) {
-    prepared.blowout_peak_stops = prepared.peak_stops * lerp(1.f, 0.75f, config.blowout);
-    prepared.blowout_mean = min(clip_stops, prepared.blowout_peak_stops);
-    prepared.blowout_inv_mean = rcp(prepared.blowout_mean);
-    prepared.blowout_k = (clip_stops - prepared.blowout_peak_stops)
-                         * rcp(internal::LogNormalRampFromMean(
-                                   clip_stops.xxx, prepared.blowout_inv_mean, prepared.blowout_mean,
-                                   prepared.shoulder_log2_scale, prepared.shoulder_half_sigma)
-                                   .x);
-  } else {
-    prepared.blowout_peak_stops = prepared.peak_stops;
-    prepared.blowout_mean = prepared.shoulder_mean;
-    prepared.blowout_inv_mean = prepared.shoulder_inv_mean;
-    prepared.blowout_k = prepared.shoulder_k;
-  }
-
   prepared.saturation = config.saturation;
   prepared.gamut_to_xyz = config.gamut_to_xyz;
-  prepared.m16_d65_to_target = m16_d65_to_target;
+  prepared.m16_d65_to_target = mul(internal::Invert3x3(config.gamut_to_xyz), internal::M16_D65_TO_XYZ_MAT);
   return prepared;
-}
-
-PreparedConfig PrepareConfig(Config config) {
-  return PrepareConfig(config, mul(internal::Invert3x3(config.gamut_to_xyz), internal::M16_D65_TO_XYZ_MAT));
 }
 
 // ---------------------------------------------------------------------------
@@ -475,10 +464,12 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
         -stops, config.flare_inv_mean, config.flare_mean, GRADE_LOG2_SCALE, GRADE_HALF_SIGMA);
   }
 
+  float3 highlight_compression;
   float3 out_stops = ApplyHighlightShoulder(
       graded_stops, config.peak_stops, config.clip_stops,
       config.shoulder_mean, config.shoulder_inv_mean,
-      config.shoulder_log2_scale, config.shoulder_half_sigma, config.shoulder_k);
+      config.shoulder_log2_scale, config.shoulder_half_sigma, config.shoulder_k,
+      highlight_compression);
   float3 m16_out = Select3(pos, exp2(out_stops), 0.f.xxx);
 
   float yf_out = dot(YF_AXIS_WEIGHTS, m16_out);
@@ -486,22 +477,11 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
   float axis = yf_out * config.anchor_over_peak;
   if (axis >= 1.f) return config.peak * D65_XYZ;
 
-  float3 m16_chroma = m16_out;
-  float yf_chroma = yf_out;
-  [branch]
-  if (config.blowout > 0.f && any(graded_stops > 0.f)) {
-    float3 chroma_stops = ApplyHighlightShoulder(
-        graded_stops, config.blowout_peak_stops, config.clip_stops,
-        config.blowout_mean, config.blowout_inv_mean,
-        config.shoulder_log2_scale, config.shoulder_half_sigma, config.blowout_k);
-    m16_chroma = Select3(pos, exp2(chroma_stops), 0.f.xxx);
-    yf_chroma = dot(YF_AXIS_WEIGHTS, m16_chroma);
-  }
-
-  // Cube-root opponent offset around Yf in M16: d = sat * ((M16 / Yf)^(1/3) - 1).
-  float inv_yf_chroma = rcp(max(yf_chroma, FLOAT_MIN_NORMAL));
-  float3 cbrt_m16 = Select3(m16_chroma > 0.f, pow(max(m16_chroma * inv_yf_chroma, 0.f), 1.f / 3.f), 0.f.xxx);
-  float3 d = config.saturation * (cbrt_m16 - 1.f);
+  // Cube-root opponent offset around Yf in M16 with zero-cost analytic shoulder blowout.
+  float inv_yf_out = rcp(max(yf_out, FLOAT_MIN_NORMAL));
+  float3 cbrt_m16 = Select3(m16_out > 0.f, pow(max(m16_out * inv_yf_out, 0.f), 1.f / 3.f), 0.f.xxx);
+  float chroma_gain = config.saturation * (1.f - config.blowout * dot(YF_AXIS_WEIGHTS, highlight_compression));
+  float3 d = chroma_gain * (cbrt_m16 - 1.f);
   if (Max3(abs(d)) <= 1e-7f) {
     return (axis * config.peak) * D65_XYZ;
   }

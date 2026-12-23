@@ -25,7 +25,7 @@ namespace {
 ShaderInjectData shader_injection;
 
 constexpr float FALLBACK_PEAK_NITS = 1000.f;
-gamut::MatrixPair edid_gamut = gamut::BT2020;
+gamut::Matrix edid_gamut = gamut::BT2020;
 float peak_nits_default = FALLBACK_PEAK_NITS;
 bool is_peak_nits_default_initialized = false;
 renodx::utils::settings::Setting* tone_map_peak_nits_setting = nullptr;
@@ -419,7 +419,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
 
   const auto edid = (is_hdr_display ? gamut::DetectFromOutputDesc(*output_desc) : gamut::DetectedEdid{});
   if (edid.valid) {
-    edid_gamut = edid.matrices;
+    edid_gamut = edid.gamut_to_xyz;
     gamut::WriteToShaderInjection(
         static_cast<int>(std::lround(shader_injection.tone_map_gamut_target)),
         edid_gamut, &shader_injection);

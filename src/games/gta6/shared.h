@@ -40,18 +40,8 @@ struct ShaderInjectData {
 
   float gamut_to_xyz_21;
   float gamut_to_xyz_22;
-  float m16_to_target_00;
-  float m16_to_target_01;
-
-  float m16_to_target_02;
-  float m16_to_target_10;
-  float m16_to_target_11;
-  float m16_to_target_12;
-
-  float m16_to_target_20;
-  float m16_to_target_21;
-  float m16_to_target_22;
   float padding_0;
+  float padding_1;
 };
 
 #ifndef __cplusplus
@@ -83,10 +73,6 @@ cbuffer shader_injection : register(b0, space50) {
     shader_injection.gamut_to_xyz_00, shader_injection.gamut_to_xyz_01, shader_injection.gamut_to_xyz_02, \
     shader_injection.gamut_to_xyz_10, shader_injection.gamut_to_xyz_11, shader_injection.gamut_to_xyz_12, \
     shader_injection.gamut_to_xyz_20, shader_injection.gamut_to_xyz_21, shader_injection.gamut_to_xyz_22)
-#define RENODX_TONE_MAP_M16_TO_TARGET float3x3(                                                              \
-    shader_injection.m16_to_target_00, shader_injection.m16_to_target_01, shader_injection.m16_to_target_02, \
-    shader_injection.m16_to_target_10, shader_injection.m16_to_target_11, shader_injection.m16_to_target_12, \
-    shader_injection.m16_to_target_20, shader_injection.m16_to_target_21, shader_injection.m16_to_target_22)
 
 // The UI blit undoes the output pass's brightness mapping so the UI lands at
 // UI brightness; 0 draws it onto the tone-mapped frame as is.

@@ -275,7 +275,7 @@ float3 ToneMapForOutput(float3 aces, SlotBuffer params) {
       drt.saturation = PHOTOCURRENT_DRT_RRT_SATURATION * params.Float(PARAM_ODT_SATURATION) * RENODX_TONE_MAP_SATURATION;
       drt.blowout = RENODX_TONE_MAP_BLOWOUT;
       drt.gamut_to_xyz = RENODX_TONE_MAP_GAMUT_TO_XYZ;
-      config.photocurrent_drt_config = photocurrent_drt::PrepareConfig(drt, RENODX_TONE_MAP_M16_TO_TARGET);
+      config.photocurrent_drt_config = photocurrent_drt::PrepareConfig(drt);
     } else if (use_psychov) {
       config.odt = ODT_PSYCHOV;
       float surround_gamma = params.Float(PARAM_SURROUND_GAMMA);
