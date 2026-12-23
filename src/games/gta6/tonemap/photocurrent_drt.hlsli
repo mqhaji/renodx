@@ -110,10 +110,12 @@
 //   - Fixed D65 static adaptation (anchor_in -> anchor_out); no spatial or
 //     temporal adaptation, glare, cone noise, or absolute-luminance effects
 //     (Hunt, Stevens, or Purkinje/scotopic shifts).
-//   - Known v1 limitation: Physical spectra are strictly positive in M16, but
-//     synthetic imaginary / negative wide-gamut RGB inputs currently hard-clip
-//     at m16 = 0 (C0 kink). A smooth negative-cone input precompressor is
-//     deferred to future work for general engines.
+//   - Input sanitization: BT.709, DCI-P3, BT.2020, AP1, and the CIE 1931
+//     spectral locus all sit strictly inside M16 >= 0 (0% touched).
+//     Non-positive Yf luminance zeroes cleanly to black; positive-Yf
+//     negative-cone inputs (e.g. imaginary AP0 Blue or aggressive negative-RGB
+//     grading) project onto M16 >= 0 at constant Yf (C0; optional smooth
+//     precompression deferred to future work).
 //   - Inputs and parameters are trusted finite values; callers enforce valid
 //     parameter ranges and avoid extreme white_clip that overflows
 //     exp2(clip_stops) in float32 (no runtime parameter clamps).
@@ -530,9 +532,15 @@ PreparedConfig PrepareConfig(Config config) {
 
 namespace internal {
 
-// Core transform operating on non-negative D65-normalized M16 cones; returns D65 CIE XYZ.
+// Core transform operating on D65-normalized M16 cones; returns D65 CIE XYZ.
 float3 ApplyCore(float3 m16_in, PreparedConfig config) {
-  // 1. Per-cone M16 artistic grading and highlight shoulder (emergent Bezold-Brucke).
+  // 1. Input sanitization & per-cone M16 grading / shoulder (emergent Bezold-Brucke).
+  float min_in = Min3(m16_in);
+  [branch]
+  if (min_in < 0.f) {
+    float yf_in = dot(YF_AXIS_WEIGHTS, m16_in);
+    m16_in = (yf_in > 0.f) ? ((m16_in - min_in) * (yf_in / (yf_in - min_in))) : 0.f;
+  }
   if (all(m16_in == 0.f)) return 0.f;
 
   const bool3 pos = m16_in > 0.f;
@@ -707,17 +715,17 @@ float3 ApplyCore(float3 m16_in, PreparedConfig config) {
 }  // namespace internal
 
 float3 ApplyBT709(float3 bt709, PreparedConfig config) {
-  float3 m16_in = max(mul(internal::BT709_TO_M16_D65_MAT, bt709 * config.exposure_over_anchor_in), 0.f);
+  float3 m16_in = mul(internal::BT709_TO_M16_D65_MAT, bt709 * config.exposure_over_anchor_in);
   return mul(internal::XYZ_TO_BT709_MAT, internal::ApplyCore(m16_in, config));
 }
 
 float3 ApplyBT2020(float3 bt2020, PreparedConfig config) {
-  float3 m16_in = max(mul(internal::BT2020_TO_M16_D65_MAT, bt2020 * config.exposure_over_anchor_in), 0.f);
+  float3 m16_in = mul(internal::BT2020_TO_M16_D65_MAT, bt2020 * config.exposure_over_anchor_in);
   return mul(internal::XYZ_TO_BT2020_MAT, internal::ApplyCore(m16_in, config));
 }
 
 float3 ApplyAP1(float3 ap1, PreparedConfig config) {
-  float3 m16_in = max(mul(internal::AP1_TO_M16_D65_MAT, ap1 * config.exposure_over_anchor_in), 0.f);
+  float3 m16_in = mul(internal::AP1_TO_M16_D65_MAT, ap1 * config.exposure_over_anchor_in);
   return mul(internal::XYZ_D65_TO_AP1_MAT, internal::ApplyCore(m16_in, config));
 }
 
