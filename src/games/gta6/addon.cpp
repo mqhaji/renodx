@@ -182,7 +182,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Brightens or darkens the highlights above mid grey.",
         .max = 100.f,
         .is_enabled = is_graded_tone_map,
-        .parse = [](float value) { return std::exp2((value - 50.f) * 0.02f); },
+        .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeShadows",
@@ -193,7 +193,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Brightens or darkens the shadows below mid grey.",
         .max = 100.f,
         .is_enabled = is_graded_tone_map,
-        .parse = [](float value) { return std::exp2((value - 50.f) * 0.02f); },
+        .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeContrast",
@@ -204,7 +204,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "Raises or lowers contrast around mid grey, which stays in place.",
         .max = 100.f,
         .is_enabled = is_graded_tone_map,
-        .parse = [](float value) { return std::exp2((value - 50.f) * 0.02f); },
+        .parse = [](float value) { return value * 0.02f; },
     },
     new renodx::utils::settings::Setting{
         .key = "ColorGradeSaturation",

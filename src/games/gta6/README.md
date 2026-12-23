@@ -535,9 +535,9 @@ The mod runs with the game in HDR.
 | Game Brightness | Paper white in nits; in SDR, the display's white. Not used by Vanilla |
 | UI Brightness | UI white in nits. Not used by Vanilla |
 | Exposure | Scales the scene's brightness before tone mapping in all tone mappers |
-| Highlights | Brightens or darkens highlights above mid grey (default 50, `0.5x..2.0x` exponential ratio). PhotocurrentDRT and PsychoV |
-| Shadows | Brightens or darkens shadows below mid grey (default 50, `0.5x..2.0x` exponential ratio; higher brightens). PhotocurrentDRT and PsychoV |
-| Contrast | Raises or lowers contrast around mid grey (default 50, `0.5x..2.0x` exponential ratio). PhotocurrentDRT and PsychoV |
+| Highlights | Brightens or darkens highlights above mid grey (default 50). PhotocurrentDRT and PsychoV |
+| Shadows | Brightens or darkens shadows below mid grey (default 50; higher brightens). PhotocurrentDRT and PsychoV |
+| Contrast | Raises or lowers contrast around mid grey (default 50). PhotocurrentDRT and PsychoV |
 | Saturation | Adds or removes color everywhere (default 50). PhotocurrentDRT and PsychoV |
 | Blowout | Highlight blowout (default 0): attenuates `M16^(1/3)` opponent chroma by the analytic highlight-shoulder compression (`1 - blowout * dot(YF_AXIS_WEIGHTS, highlight_compression)`) while keeping target-peak `Yf`. PhotocurrentDRT only |
 | Deep Shadow | Deep-black veiling-glare flare (default 0, `0..1`): glides a `+1` stop/stop toe up from deep black (`pivot = 3 - 2*log2(flare)`) with zero bleed at mid grey and above. PhotocurrentDRT only |
@@ -660,7 +660,7 @@ Its defaults start from SDR's mid grey and slope:
   dark → dim surround power.
 - `shadows = 1 / 1.12` (scaled by `Shadows`) and
   `white_clip = quasilog::Decode(1.0).x` (`50.80` linear); `highlights`
-  (`1.0`, scaled by the `Highlights` ratio slider) and `highlight_rolloff`
+  (`1.0`, scaled by `Highlights`) and `highlight_rolloff`
   (`1.35`) use `CreateConfig()`'s defaults (which also defaults to
   `white_clip = 100.0`).
 - Grading ramp constants `HIGHLIGHT_PIVOT_STOPS = 1.5`,
