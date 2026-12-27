@@ -2,7 +2,7 @@
 #ifndef MGSV_TERRAIN_SHADOWS_HLSLI_
 #define MGSV_TERRAIN_SHADOWS_HLSLI_
 
-// The terrain's sun shadow beyond the cascades (terrain_shadows.hpp). Two
+// The terrain's sun shadow at a distance (terrain_shadows.hpp). Two
 // levels of lines run along the light's horizontal direction: one over the
 // whole map and a finer one around the camera. A texel holds the shadow's top,
 // the height a point there must reach to see the light over the ground toward
@@ -78,6 +78,15 @@ float TerrainSunVisibility(float3 world_position, SamplerState linear_clamp) {
     visibility = lerp(visibility, TerrainShadowVisibility(top, world_position.y, near_level.z, light.z), near_weight);
   }
   return visibility;
+}
+
+// How much the terrain's shadow counts inside the cascades too. They can miss
+// hills far toward the light, which at the game's reach shades little but with
+// a longer one (Shadow Distance) would light far slopes in a hill's shadow.
+// Nearer the cascades alone decide: the levels know the ground only at their
+// texels.
+float TerrainShadowShare(float3 view_position) {
+  return saturate((length(view_position) - 90.0) / 20.0);
 }
 
 // Terrain Shadow Debug View: the sun's direct light shows the terrain's

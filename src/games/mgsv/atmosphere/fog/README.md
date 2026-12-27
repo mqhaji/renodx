@@ -104,7 +104,7 @@ Under **Atmosphere (Advanced)**, shown while Fog is Enhanced:
 
 ### Limits
 
-- The shadow maps' shadows end where the cascades end, as they do on the ground: under 100 units. Farther away only the terrain shades the fog: buildings, rocks and trees placed on the ground do not, and neither do clouds or the mountains drawn beyond the map's edge.
+- The shadow maps' shadows end where the cascades end, as they do on the ground: under 100 units, farther with a longer Shadow Distance. Farther away only the terrain shades the fog: buildings, rocks and trees placed on the ground do not, and neither do clouds or the mountains drawn beyond the map's edge.
 - The terrain shadow knows the ground at 256 points a side (32 units apart on the game's 8 km maps), so it suits haze seen over hundreds of units, not a shadow's exact edge on the ground. With Vanilla shadows surfaces keep the game's light direction, which at a low sun is held higher than the sun, so the haze over a valley can be in a hill's shadow while the valley floor is lit; Enhanced shadows light surfaces from the true sun ([shadow guide](../../lighting/shadows/README.md#sun-movement)), and the two agree.
 - A shaft is as sharp as a cell allows: 1/240 of the view's width.
 - The game places some lights away from their fixtures, and the fog glows around the light, not the fixture. A Mother Base floodlight's light, and the center of its shadow map's projection, sit about 0.35 units above its glass, so its glow appears above the lamp.

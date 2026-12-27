@@ -33,8 +33,11 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `engine/local_lights.hpp` | The hook where the engine's local-light plugin begins, the CPU light constants the shadow batch reads, and the light draw hooks that give each light's clipping box |
 | `engine/fxaa.hpp` | The hook that skips the game's FXAA pass while temporal reconstruction is on |
 | `engine/sun_steps.hpp` | The hook on the sun and moon direction update that moves them continuously instead of in steps |
+| `engine/shadow_range.hpp` | The hooks where the weather sets the reach of the sun's and moon's cascades and its limit for zoomed views, which multiply both by Shadow Distance |
+| `engine/level_of_detail.hpp` | The hooks on the main view's level of detail, which give it a native view's detail at output size and multiply its distances by Object Distance, and which replace the engine's distances for models, plants and lights |
+| `draw_distance/settings.hpp` | The Shadow Distance and Object Distance controls |
 | `engine/river_scroll.hpp` | The hook on the river texture scroll update. It keeps the latest steps, from which the river draws find how far their textures moved this frame, and the rain's strength and clock for the rings on the water |
-| `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, the terrain's sun shadow past the cascades, and controls |
+| `lighting/shadows/` | PCSS, Bend kernels, per-draw state, the frame batch atlas, the terrain's sun shadow at a distance, and controls |
 | `lighting/logging.hpp`, `lighting/indirect_lighting_mode.hpp` | The lighting features' log lines, and the one check that decides whether a view gets Enhanced indirect lighting |
 | `lighting/indirect/runtime.hpp`, `chain.hpp` | At the first skin scatter, the input checks and the scheduling of one lighting chain; and the chain: its D3D11 passes, its D3D12 submission and the result's application |
 | `lighting/indirect/passes.hpp`, `settings.hpp` | The chain's D3D11 compute passes, their layout and images; and the Global Illumination controls |

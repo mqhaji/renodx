@@ -52,16 +52,19 @@
 #include "atmosphere/sky/game_light.hpp"
 #include "atmosphere/sky/runtime.hpp"
 #include "atmosphere/sky/state.hpp"
+#include "draw_distance/settings.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
 #include "engine/fxaa.hpp"
 #include "engine/game_frame.hpp"
 #include "engine/image.hpp"
+#include "engine/level_of_detail.hpp"
 #include "engine/local_lights.hpp"
 #include "engine/motion_vectors.hpp"
 #include "engine/post_filter.hpp"
 #include "engine/render_targets.hpp"
 #include "engine/river_scroll.hpp"
+#include "engine/shadow_range.hpp"
 #include "engine/sky_state.hpp"
 #include "engine/sun_steps.hpp"
 #include "engine/views.hpp"
@@ -128,6 +131,7 @@ mgsv::presentation::output::State output_state;
 mgsv::reconstruction::settings::State reconstruction_settings;
 mgsv::presentation::Settings presentation_settings;
 mgsv::lighting::shadows::State shadow_settings;
+mgsv::draw_distance::State draw_distance_settings;
 renodx::utils::settings::Settings settings;
 renodx::mods::shader::CustomShaders custom_shaders = mgsv::game::CreateShaders(&shader_injection);
 
@@ -208,6 +212,8 @@ void OnPresent(
   bool water_enhanced = false;
   bool sun_continuous = false;
   bool shadows_enhanced = false;
+  float shadow_distance = 1.f;
+  float object_distance = 0.f;
   bool reconstruction_enabled = false;
   bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
@@ -229,6 +235,11 @@ void OnPresent(
     water_enhanced = shader_injection.water_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     shadows_enhanced = shader_injection.shadows_mode >= 0.5f;
+    shadow_distance = draw_distance_settings.shadow_distance;
+    // At 1 it still replaces what the options set; Off leaves that alone.
+    if (!renodx::utils::settings::IsPresetOff()) {
+      object_distance = draw_distance_settings.object_distance;
+    }
     d3d12_shaders = shader_injection.d3d12_shaders_available >= 0.5f;
     fog_controls = {
         .shadow_strength = shader_injection.fog_shadow_strength,
@@ -307,6 +318,10 @@ void OnPresent(
       if (!mgsv::engine::sun_steps::true_elevation.exchange(shadows_enhanced, std::memory_order_relaxed) && shadows_enhanced) {
         mgsv::engine::sun_steps::Install();
       }
+      if (mgsv::engine::shadow_range::distance_scale.exchange(shadow_distance, std::memory_order_relaxed) == 1.f && shadow_distance != 1.f) {
+        mgsv::engine::shadow_range::Install();
+      }
+      mgsv::engine::level_of_detail::distance_scale.store(object_distance, std::memory_order_relaxed);
       // The physical sky reads the engine's sun, moon, weather and level scale
       // every frame, and the fog its exposure; the hooks go in the first time
       // Sky or Fog is Enhanced.
@@ -411,6 +426,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::lighting::indirect::AppendSettings(&settings, &shader_injection);
       mgsv::atmosphere::AppendSettings(&settings, &shader_injection);
       mgsv::water::AppendSettings(&settings, &shader_injection);
+      mgsv::draw_distance::AppendSettings(&settings, &draw_distance_settings);
 
       // Before the menu is first drawn, list the features whose engine entries
       // or structure fields did not verify in the running executable.
@@ -428,6 +444,8 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::local_lights::REQUIREMENT,
                  mgsv::engine::local_lights::BOX_REQUIREMENT,
                  mgsv::engine::sun_steps::REQUIREMENT,
+                 mgsv::engine::shadow_range::REQUIREMENT,
+                 mgsv::engine::level_of_detail::REQUIREMENT,
                  mgsv::engine::sky_state::REQUIREMENT,
                  mgsv::engine::river_scroll::REQUIREMENT,
              }) {
@@ -484,6 +502,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             "Indirect Lighting",
             "Atmosphere",
             "Water",
+            "Draw Distance",
             "Options",
             "Links",
             "About",
@@ -506,6 +525,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     case DLL_PROCESS_DETACH:
       mgsv::engine::river_scroll::Detach();
       mgsv::engine::sky_state::Detach();
+      mgsv::engine::shadow_range::Detach();
       mgsv::engine::sun_steps::Detach();
       mgsv::engine::fxaa::Detach();
       mgsv::engine::post_filter::Detach();

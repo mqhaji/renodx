@@ -340,9 +340,11 @@ void main(
   if (CUSTOM_MGSV_ENHANCED_WATER) {
     shadow = CascadeShadow(shadow_position, base_position.z);
     const float past_cascades = PastCascades(base_position.z);
+    const float terrain_share = TerrainShadowShare(base_position.xyz);
     [branch]
-    if (past_cascades > 0.0) {
-      shadow *= lerp(1.0, TerrainSunVisibility(world_position, g_samplerLinear_Clamp), past_cascades);
+    if (past_cascades > 0.0 || terrain_share > 0.0) {
+      const float terrain_visibility = TerrainSunVisibility(world_position, g_samplerLinear_Clamp);
+      shadow = min(shadow * lerp(1.0, terrain_visibility, past_cascades), lerp(1.0, terrain_visibility, terrain_share));
     }
   }
 

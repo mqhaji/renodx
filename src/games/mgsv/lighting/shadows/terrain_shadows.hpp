@@ -20,7 +20,7 @@
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/terrain.hpp"
 
-// The terrain's sun and moon shadow beyond the cascades, from the engine's
+// The terrain's sun and moon shadow at a distance, from the engine's
 // height pages (rendering/terrain.hpp). At the first sun draw of each main
 // view sun pass in a command list, terrain_sweep runs twice in that list: once
 // over the whole map, then around the camera, each a grid of lines along the

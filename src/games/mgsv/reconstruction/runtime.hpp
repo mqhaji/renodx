@@ -24,6 +24,7 @@
 #include "../../../utils/mutex.hpp"
 #include "../../../utils/settings.hpp"
 #include "../../../utils/swapchain.hpp"
+#include "../engine/level_of_detail.hpp"
 #include "../engine/views.hpp"
 #include "../rendering/camera_state.hpp"
 #include "../rendering/d3d12_bridge.hpp"
@@ -354,6 +355,7 @@ inline void OnDestroyDevice(reshade::api::device* device) noexcept {
       resolution::sizing_state.last_written = {};
       ++resolution::sizing_state.generation;
     }
+    engine::level_of_detail::width_scale.store(1.f, std::memory_order_relaxed);
     const rendering::submission::ExecutionGuard execution_guard;
     dispatch::Destroy(device);
   } catch (const std::exception& error) {

@@ -75,7 +75,30 @@ enum class Entry : uint8_t {
   // The sun's and moon's direction (engine/sun_steps.hpp).
   DIRECTIONAL_LIGHT_UPDATE_DIRECTION,
 
-  // Render size, and depth of field and level of detail at output size
+  // The reach of the sun's and moon's cascades (engine/shadow_range.hpp).
+  DIRECTIONAL_LIGHT_SET_SHADOW_RANGE,
+  WEATHER_CLIMATE_UPDATE,
+  SHADOW_SET_RANGE_LIMIT,
+
+  // Level of detail and the distances objects show at
+  // (engine/level_of_detail.hpp).
+  VIEWPORT_CALC_LOD_PARAMETER,
+  VIEWPORT_GET_DRAW_LOD_PARAMETER,
+  VIEWPORT_GET_MODEL_LOD_PARAMETER,
+  VIEWPORT_GET_SHADOW_LOD_PARAMETER,
+  VIEWPORT_GET_REJECT_WIDTH,
+  LOD_REJECTION_WIDTH,
+  MODEL_MAIN_EXEC,
+  MODEL_REJECTION_BIAS,
+  CLONE_MAIN_EXEC,
+  CLONE_REJECTION_BIAS,
+  TREE_GET_MAX_LOD_LENGTH,
+  TREE_LOD_LENGTH_SCALE,
+  REQUEST_SELECT_LOCAL_LIGHT_ON_JOB,
+  LOCAL_LIGHT_GET_REJECTION_BIAS,
+  LOCAL_LIGHT_REJECTION_BIAS,
+
+  // Render size, and depth of field at output size
   // (reconstruction/resolution.hpp).
   DG_START,
   DEPTH_OF_FIELD_DRAW,
@@ -84,12 +107,6 @@ enum class Entry : uint8_t {
   DEPTH_OF_FIELD_NEAR_RADIUS_CAP,
   DEPTH_OF_FIELD_SCATTER_SCALE,
   DEPTH_OF_FIELD_REFERENCE_WIDTH,
-  VIEWPORT_CALC_LOD_PARAMETER,
-  VIEWPORT_GET_DRAW_LOD_PARAMETER,
-  VIEWPORT_GET_MODEL_LOD_PARAMETER,
-  VIEWPORT_GET_SHADOW_LOD_PARAMETER,
-  VIEWPORT_GET_REJECT_WIDTH,
-  LOD_REJECTION_WIDTH,
 
   // Projection jitter (reconstruction/projection_jitter.hpp).
   FORWARD_RENDERING_PRE_EXEC,
@@ -242,7 +259,30 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     // The sun's and moon's direction (engine/sun_steps.hpp).
     {.entry = Entry::DIRECTIONAL_LIGHT_UPDATE_DIRECTION, .name = "tpp::ef::atmosphere::impl::DirectionalLightController::UpdateLightDirection", .rva = 0x79D330u, .bytes = "4C 8B DC 49 89 73 20 57 48 81 EC B0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4"},
 
-    // Render size, and depth of field and level of detail at output size
+    // The reach of the sun's and moon's cascades (engine/shadow_range.hpp).
+    {.entry = Entry::DIRECTIONAL_LIGHT_SET_SHADOW_RANGE, .name = "fox::gr::DirectionalLightSource::SetShadowRange", .rva = 0x4454BF0u, .bytes = "48 83 EC 38 F3 0F 10 91 84 00 00 00 F3 0F 10 81 88 00 00 00 F3 0F 10 99 80 00 00 00 F3 0F 11 44 24 28 F3 0F 11 54 24 20 F3 0F 10 51 7C F3 0F 11 49 74"},
+    {.entry = Entry::WEATHER_CLIMATE_UPDATE, .name = "tpp::ef::WeatherClimateUpdator::Update", .rva = 0x6B96E0u, .bytes = "48 8B C4 55 41 54 41 55 41 56 41 57 48 8D A8 F8 FE FF FF 48 81 EC E0 01 00 00"},
+    {.entry = Entry::SHADOW_SET_RANGE_LIMIT, .name = "fox::gr::PluginShadow::SetForcalLengthShadowRangeLimit", .rva = 0x1F06B0u, .bytes = "F3 0F 11 0D ?? ?? ?? ?? C3"},
+
+    // Level of detail and the distances objects show at
+    // (engine/level_of_detail.hpp).
+    {.entry = Entry::VIEWPORT_CALC_LOD_PARAMETER, .name = "fox::gr::Viewport::CalcLodParameter", .rva = 0x1B87B0u, .bytes = "F3 0F 10 05 ?? ?? ?? ?? 48 8B 91 70 05 00 00 8B 05 ?? ?? ?? ??"},
+    {.entry = Entry::VIEWPORT_GET_DRAW_LOD_PARAMETER, .name = "fox::gr::Viewport::GetDrawLodCalculationParameter", .rva = 0x1BA370u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 08 06 00 00"},
+    {.entry = Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER, .name = "fox::gr::Viewport::GetDrawModelLodCalculationParameter", .rva = 0x1BA3E0u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 0C 06 00 00"},
+    {.entry = Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER, .name = "fox::gr::Viewport::GetShadowLodCalculationParameter", .rva = 0x1BA740u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 10 06 00 00"},
+    {.entry = Entry::VIEWPORT_GET_REJECT_WIDTH, .name = "fox::gr::Viewport::GetRejectCalculationScreenWidth", .rva = 0x1BA710u, .bytes = "8B 15 ?? ?? ?? ?? 48 8B 81 70 05 00 00 85 D2 75 06 8B 91 D8 05 00 00"},
+    {.entry = Entry::LOD_REJECTION_WIDTH, .name = "fox::gr::g_LodRejectionVirtualWidthSize", .rva = 0x2B73434u},
+    {.entry = Entry::MODEL_MAIN_EXEC, .name = "fox::gr::PluginModel::MainExec", .rva = 0x1CCD80u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D A8 D8 FE FF FF 48 81 EC F0 01 00 00 48 C7 44 24 78 FE FF FF FF"},
+    {.entry = Entry::MODEL_REJECTION_BIAS, .name = "fox::gr::PluginModel: rejection length bias", .rva = 0x2B74394u},
+    {.entry = Entry::CLONE_MAIN_EXEC, .name = "fox::gr::PluginClone::MainExec", .rva = 0x206630u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D A8 D8 FE FF FF 48 81 EC F0 01 00 00 48 C7 45 80 FE FF FF FF"},
+    {.entry = Entry::CLONE_REJECTION_BIAS, .name = "fox::gr::PluginClone: rejection length bias", .rva = 0x2B78014u},
+    {.entry = Entry::TREE_GET_MAX_LOD_LENGTH, .name = "tpp::gk::ObjectBrushPluginSkeletonModel::GetMaxLodLength", .rva = 0x652F10u, .bytes = "40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 83 F8 0F 74 2D 48 8B CB E8"},
+    {.entry = Entry::TREE_LOD_LENGTH_SCALE, .name = "tpp::gk::ObjectBrushPluginSkeletonModel::s_extraLodBias", .rva = 0x2A16B30u},
+    {.entry = Entry::REQUEST_SELECT_LOCAL_LIGHT_ON_JOB, .name = "fox::gr::dg::plugins::LightRendering::RequestSelectDrawableLocalLightOnJob", .rva = 0x2A4C00u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D A8 F8 FE FF FF 48 81 EC D0 01 00 00 48 C7 44 24 70 FE FF FF FF"},
+    {.entry = Entry::LOCAL_LIGHT_GET_REJECTION_BIAS, .name = "fox::gr::PluginLocalLight::GetRejectionLengthBias", .rva = 0x20A6A0u, .bytes = "F3 0F 10 05 ?? ?? ?? ?? C3"},
+    {.entry = Entry::LOCAL_LIGHT_REJECTION_BIAS, .name = "fox::gr::PluginLocalLight: rejection length bias", .rva = 0x2B785E4u},
+
+    // Render size, and depth of field at output size
     // (reconstruction/resolution.hpp).
     {.entry = Entry::DG_START, .name = "fox::gr::dg::DgDx11::Start", .rva = 0x24C220u, .bytes = "40 53 48 83 EC 20 48 8B D9 8B 89 98 01 00 00"},
     {.entry = Entry::DEPTH_OF_FIELD_DRAW, .name = "fox::gr::dg::plugins::DepthOfFieldDx11::Draw", .rva = 0x2F1780u, .bytes = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48"},
@@ -251,12 +291,6 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::DEPTH_OF_FIELD_NEAR_RADIUS_CAP, .name = "depth of field scatter: near radius cap of 6", .rva = 0x20AAE50u, .bytes = "00 00 C0 40"},
     {.entry = Entry::DEPTH_OF_FIELD_SCATTER_SCALE, .name = "depth of field scatter: blur scale of 0.85", .rva = 0x211E04Cu, .bytes = "9A 99 59 3F"},
     {.entry = Entry::DEPTH_OF_FIELD_REFERENCE_WIDTH, .name = "depth of field scatter: reciprocal of its 1920-pixel reference width", .rva = 0x211E048u, .bytes = "89 88 08 3A"},
-    {.entry = Entry::VIEWPORT_CALC_LOD_PARAMETER, .name = "fox::gr::Viewport::CalcLodParameter", .rva = 0x1B87B0u, .bytes = "F3 0F 10 05 ?? ?? ?? ?? 48 8B 91 70 05 00 00 8B 05 ?? ?? ?? ??"},
-    {.entry = Entry::VIEWPORT_GET_DRAW_LOD_PARAMETER, .name = "fox::gr::Viewport::GetDrawLodCalculationParameter", .rva = 0x1BA370u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 08 06 00 00"},
-    {.entry = Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER, .name = "fox::gr::Viewport::GetDrawModelLodCalculationParameter", .rva = 0x1BA3E0u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 0C 06 00 00"},
-    {.entry = Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER, .name = "fox::gr::Viewport::GetShadowLodCalculationParameter", .rva = 0x1BA740u, .bytes = "8B 05 ?? ?? ?? ?? 4C 8B 81 70 05 00 00 85 C0 75 06 8B 81 D8 05 00 00 F3 0F 10 05 ?? ?? ?? ?? F3 0F 10 99 10 06 00 00"},
-    {.entry = Entry::VIEWPORT_GET_REJECT_WIDTH, .name = "fox::gr::Viewport::GetRejectCalculationScreenWidth", .rva = 0x1BA710u, .bytes = "8B 15 ?? ?? ?? ?? 48 8B 81 70 05 00 00 85 D2 75 06 8B 91 D8 05 00 00"},
-    {.entry = Entry::LOD_REJECTION_WIDTH, .name = "fox::gr::g_LodRejectionVirtualWidthSize", .rva = 0x2B73434u},
 
     // Projection jitter (reconstruction/projection_jitter.hpp).
     {.entry = Entry::FORWARD_RENDERING_PRE_EXEC, .name = "fox::gr::PluginForwardRendering::PreExec", .rva = 0x1CD460u, .bytes = "40 53 48 83 EC 20 8B 0D 4C 7D 81 02 49 8B D8 E8"},
@@ -346,6 +380,11 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::VIEWPORT_GET_MODEL_LOD_PARAMETER, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
     Reference{.source = Entry::VIEWPORT_GET_SHADOW_LOD_PARAMETER, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
     Reference{.source = Entry::VIEWPORT_GET_REJECT_WIDTH, .instruction = 0, .displacement = 2u, .length = 6u, .target = Entry::LOD_REJECTION_WIDTH},
+    Reference{.source = Entry::MODEL_MAIN_EXEC, .instruction = 0x530, .displacement = 4u, .length = 8u, .target = Entry::MODEL_REJECTION_BIAS},
+    Reference{.source = Entry::CLONE_MAIN_EXEC, .instruction = 0x434, .displacement = 4u, .length = 8u, .target = Entry::CLONE_REJECTION_BIAS},
+    Reference{.source = Entry::TREE_GET_MAX_LOD_LENGTH, .instruction = 0x27, .displacement = 4u, .length = 8u, .target = Entry::TREE_LOD_LENGTH_SCALE},
+    Reference{.source = Entry::REQUEST_SELECT_LOCAL_LIGHT_ON_JOB, .instruction = 0x66B, .displacement = 1u, .length = 5u, .target = Entry::LOCAL_LIGHT_GET_REJECTION_BIAS},
+    Reference{.source = Entry::LOCAL_LIGHT_GET_REJECTION_BIAS, .instruction = 0, .displacement = 4u, .length = 8u, .target = Entry::LOCAL_LIGHT_REJECTION_BIAS},
     Reference{.source = Entry::PROJECTION_COMMIT, .instruction = 21, .displacement = 1u, .length = 5u, .target = Entry::SHADER_MANAGER_SET_VIEW_MATRIX},
     Reference{.source = Entry::PROJECTION_COMMIT, .instruction = -63, .displacement = 3u, .length = 7u, .target = Entry::SHADER_MANAGER},
     Reference{.source = Entry::RENDER_SET_VIEW_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::SHADER_MANAGER_SET_VIEW_MATRIX},
@@ -368,6 +407,7 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::TERRAIN_DECAL_SET_INPUT},
     Reference{.source = Entry::POINT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
     Reference{.source = Entry::SPOT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
+    Reference{.source = Entry::WEATHER_CLIMATE_UPDATE, .instruction = 0x900, .displacement = 1u, .length = 5u, .target = Entry::SHADOW_SET_RANGE_LIMIT},
     Reference{.source = Entry::FADE_IO_GET_INSTANCE, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::FADE_IO_SINGLETON},
 };
 

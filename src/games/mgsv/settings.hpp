@@ -379,6 +379,8 @@ inline void ApplyPresetOff(renodx::utils::settings::Settings* registry, ShaderIn
       {"AtmosphereFogMode", 0.f},
       {"AtmosphereSkyMode", 0.f},
       {"WaterMode", 0.f},
+      {"DrawDistanceShadows", 1.f},
+      {"DrawDistanceObjects", 1.f},
   });
   reconstruction::output_size::ui_visible.store(true, std::memory_order_relaxed);
   {

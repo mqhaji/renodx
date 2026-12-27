@@ -28,7 +28,7 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 
 The ports replace the game's shaders in the presented main view only. On Enhanced the first tracing draw of a command list makes what the others read: the depth pyramid, the panorama's update, the river frame (the engine's latest scroll steps, the rain and the place of the rain cover map) and, while a temporal method runs, the surface record, in which the draws leave the water's depth and flow. A list the game executes again makes them again. The maps of a cube or normal map are made at the next Present and stay with the texture.
 
-Rays that miss the screen take the panorama, then the sky environment map where the game's cube shows sky with Sky on Enhanced, and else the cube. With Shadows on Enhanced the terrain shades rivers past the game's shadow maps, and with Global Illumination on Enhanced the ambient light on water follows the physical sky as it does on surfaces.
+Rays that miss the screen take the panorama, then the sky environment map where the game's cube shows sky with Sky on Enhanced, and else the cube. With Shadows on Enhanced the terrain shades rivers past the game's shadow maps, and inside them too from about 100 units on, and with Global Illumination on Enhanced the ambient light on water follows the physical sky as it does on surfaces.
 
 The model and two-layer ports force the depth test before the shader (`[earlydepthstencil]`), because on Enhanced they write the surface record through an unordered-access view. They write no depth and discard nothing, so the image on Vanilla is the same.
 

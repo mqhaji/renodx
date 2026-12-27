@@ -34,7 +34,9 @@ Texture2D g_WorldShadowMask : register(t13);
 #endif
 
 // The smallest cascade that holds the position, index in w. Cascade blending
-// dithers the borders per pixel.
+// dithers the borders per pixel. The game's pattern never changes, so its
+// speckles would survive reconstruction; Enhanced takes noise that changes each
+// frame, half a tile away from the noise PCSS reads for the same pixel.
 float4 CalcCascadeShadowUVWithCascadeBlend(float4x4 shadowParams, float4 projection_pos, float2 screenTexCoord) {
   const float SHADOW_TEXTURE_UV_AREA = 1.0f - ((1.0 / g_psScene.m_shadowMapResolutions.x) * 8);
   const float SHADOW_TEXTURE_UV_AREA_RANDOM_LV0 = SHADOW_TEXTURE_UV_AREA * SHADOW_TEXTURE_UV_AREA;
@@ -42,7 +44,9 @@ float4 CalcCascadeShadowUVWithCascadeBlend(float4x4 shadowParams, float4 project
   float SHADOW_TEXTURE_UV_AREA_RANDOM_OTH = SHADOW_TEXTURE_UV_AREA_RANDOM_LV0;
   float randomValue = 0;
   if (useCascadeBlend) {
-    const float2 texCoordCenterOffset = g_RandomTexture.Sample(g_samplerLinear_Wrap, screenTexCoord * (1.0 / 32.0)).xy;
+    const float2 texCoordCenterOffset = CUSTOM_MGSV_ENHANCED_SHADOWS
+                                            ? PcssNoise(screenTexCoord + 64.0)
+                                            : g_RandomTexture.Sample(g_samplerLinear_Wrap, screenTexCoord * (1.0 / 32.0)).xy;
     const float INV_SHADOW_SUN_SIZE = (1.0 / g_psScene.m_shadowMapResolutions.x);
     randomValue = max(texCoordCenterOffset.x, texCoordCenterOffset.y) * 0.0025f;
     SHADOW_TEXTURE_UV_AREA_RANDOM_OTH = pow((SHADOW_TEXTURE_UV_AREA - ((max(texCoordCenterOffset.x, texCoordCenterOffset.y) * g_psScene.m_shadowMapResolutions.x / 4.0) * INV_SHADOW_SUN_SIZE)), 2);
@@ -79,8 +83,8 @@ float4 CalcCascadeShadowUVWithCascadeBlend(float4x4 shadowParams, float4 project
   return result;
 }
 
-// Cascade and contact shadow, giving way to the far shadow past the cascades,
-// times the game's cloud shadow. The map is skipped where the contact shadow
+// Cascade, terrain and contact shadow, giving way to the far shadow past the
+// cascades, times the game's cloud shadow. The map is skipped where the contact shadow
 // hides the light, unless a debug view draws. inDetail is SunShadowDetail.
 float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShadow, bool inMapDebug, float inDetail, out PcssResult outPcss,
                  out float outTerrainVisibility) {
@@ -134,14 +138,16 @@ float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShado
   float2 world_uv = mul(float4(inViewPosition, 1.0), g_psScene.m_view).xz * g_psLight.m_lightParams[3].zw + float2(0.5, 0.5);
   float farShadow = g_WorldShadowMask.Sample(g_samplerLinear_Wrap, world_uv).x;
 #else
+  const float terrain_share = TerrainShadowShare(inViewPosition);
   [branch]
-  if (inViewRange2 > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
+  if (inViewRange2 > 0.0 || terrain_share > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
     outTerrainVisibility = TerrainSunVisibility(mul(float4(inViewPosition, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp);
   }
   float farShadow = outTerrainVisibility;
+  shadow = min(shadow, lerp(1.0, outTerrainVisibility, terrain_share));
 #endif
-  // The darker of the map and contact shadows; past the cascades the contact
-  // shadow darkens the far shadow.
+  // The darkest of the map, terrain and contact shadows; past the cascades the
+  // contact shadow darkens the far shadow.
   shadow = lerp(min(shadow, inContactShadow.visibility), farShadow * inContactShadow.visibility, inViewRange2);
   shadow = saturate(shadow - g_psLight.m_lightParams[6].w);
 
