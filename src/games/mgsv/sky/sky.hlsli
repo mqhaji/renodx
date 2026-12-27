@@ -8,8 +8,7 @@
 // moon at the game's sky levels, which its exposure and far fog are
 // authored for, and the sun and moon as discs of the game's sprites' size. The
 // weather's flat floor of sky light is kept as a level, in the physical sky's
-// shape. The game's horizon lift, sky color, far fog, dither, tone map and
-// encoding stay.
+// shape. The game's horizon lift, sky color, far fog, dither and tone map stay.
 #include "../tonemap/tonemap.hlsli"
 #include "../atmosphere/fog/fog_read.hlsli"
 #include "atmosphere.hlsli"
@@ -191,7 +190,7 @@ float4 PhysicalSky(float4 position, float4 view_ray, float4 sprite) {
 
   color = ApplyTppTonemap(color, materials[1].xyz);
   // Alpha is 0 from the game's sky; here it is minus the beams' share.
-  return float4(color <= 0.00313080009 ? 12.9200001 * color : 1.05499995 * exp2(0.416666657 * log2(max(9.99999975e-06, color))) - 0.0549999997, -min(beams_share, 65504.0));
+  return float4(renodx::color::srgb::Encode(color), -min(beams_share, 65504.0));
 }
 
 #endif  // SRC_GAMES_MGSV_SKY_SKY_HLSLI_

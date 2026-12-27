@@ -7,6 +7,7 @@
 // game's step for step, and what the mod adds to both on Enhanced.
 
 #include "../atmosphere/fog/fog_read.hlsli"
+#include "../shared.h"
 #include "./water_constants.hlsli"
 
 SamplerState g_samplerPoint_Clamp : register(s9);
@@ -160,8 +161,9 @@ float4 FogAt(float2 pixel, float view_z, bool cubic) {
   return fog;
 }
 
-// GammaCorrection: the game's sRGB encode.
+// On Vanilla, the game's sRGB encode (GammaCorrection).
 float3 EncodeSrgb(float3 linear_color) {
+  if (CUSTOM_MGSV_ENHANCED_WATER) return renodx::color::srgb::Encode(linear_color);
   const float3 below_knee = step(linear_color, 0.0031308);
   return below_knee * (linear_color * 12.92) + (1 - below_knee) * (1.055 * pow(max(linear_color, 0.00001), (1.0 / 2.4)) - 0.055);
 }
