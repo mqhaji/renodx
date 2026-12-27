@@ -74,6 +74,8 @@ inline constexpr uint32_t PIXEL_INPUT_COUNT = 16u;
 inline constexpr uint32_t PIXEL_INPUT_MASK = (1u << PIXEL_INPUT_COUNT) - 1u;
 // Native DoF sprites also read their baked color and mask through VS t0/t1.
 inline constexpr uint32_t VERTEX_INPUT_COUNT = 2u;
+// The sprite port reads the size patch here; the game's shader leaves b1 unused.
+inline constexpr UINT DOF_SPRITE_SIZE_SLOT = 1u;
 // One metadata word records the shader's actual reads: bits 0..2 identify the
 // constant bindings above, bit 3 marks the lens flare shader (it draws
 // depth-tested flare sprites into a separate layer), and bit 4 says the
@@ -123,10 +125,10 @@ struct DrawBindings {
   // D3D11.1 expresses these ranges in four-float constants, not bytes.
   std::array<UINT, CONSTANT_BINDINGS.size()> first_constants = {};
   std::array<UINT, CONSTANT_BINDINGS.size()> constant_counts = {};
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> vertex_shader;  // Set when the DoF sprite port replaced it.
   Microsoft::WRL::ComPtr<ID3D11Buffer> vertex_constants;
   UINT vertex_first_constant = 0u;
   UINT vertex_constant_count = 0u;
-  bool vertex_constants_changed = false;
   uint32_t changed_constants = 0u;
 };
 
@@ -146,8 +148,6 @@ struct __declspec(uuid("9b2bb264-b9a8-4c77-b7e3-d72a281b1460")) DrawState {
   // Copies preserve unrelated native fields while selected size fields change.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, CONSTANT_BINDINGS.size()> output_constants;
   std::array<UINT, CONSTANT_BINDINGS.size()> output_constant_bytes = {};
-  Microsoft::WRL::ComPtr<ID3D11Buffer> vertex_output_constants;
-  UINT vertex_output_constant_bytes = 0u;
   // The compute shaders preserve the native prefix and adjust its size fields.
   // One contiguous copy installs that prefix in the draw's constant buffer.
   Microsoft::WRL::ComPtr<ID3D11Buffer> system_scratch;
@@ -1050,38 +1050,10 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
     if (saved->vertex_inputs_changed && native_output_view) {
       // DoF sprite UVs use VS b0's view/buffer ratio too. The native rectangle
       // helper already supplied the output view; only its buffer grid changes.
-      context1->VSGetConstantBuffers1(0u, 1u, &saved->vertex_constants, &saved->vertex_first_constant, &saved->vertex_constant_count);
-      if (saved->vertex_constants == nullptr) {
-        resolution::Fail("required DoF vertex constants are not bound");
-        *saved = {};
-        return false;
-      }
-      D3D11_BUFFER_DESC description;
-      saved->vertex_constants->GetDesc(&description);
-      const uint64_t offset_bytes = static_cast<uint64_t>(saved->vertex_first_constant) * 16u;
-      if (offset_bytes > description.ByteWidth || description.ByteWidth - offset_bytes < 64u
-          || static_cast<uint64_t>(saved->vertex_constant_count) * 16u < 64u) {
-        resolution::Fail("required DoF vertex constant range is unavailable");
-        *saved = {};
-        return false;
-      }
-      const auto offset = static_cast<UINT>(offset_bytes);
-      if (draw->vertex_output_constants == nullptr || draw->vertex_output_constant_bytes != description.ByteWidth) {
-        description.Usage = D3D11_USAGE_DEFAULT;
-        description.CPUAccessFlags = 0u;
-        description.MiscFlags = 0u;
-        description.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        auto* native_device = reinterpret_cast<ID3D11Device*>(command_list->get_device()->get_native());  // NOLINT(performance-no-int-to-ptr)
-        if (FAILED(native_device->CreateBuffer(&description, nullptr, draw->vertex_output_constants.ReleaseAndGetAddressOf()))) {
-          resolution::Fail("DoF vertex constants allocation failed");
-          *saved = {};
-          return false;
-        }
-        draw->vertex_output_constant_bytes = description.ByteWidth;
-      }
-      context->CopyResource(draw->vertex_output_constants.Get(), saved->vertex_constants.Get());
-      copy_bytes(draw->vertex_output_constants.Get(), offset + SYSTEM_BUFFER_SIZE_OFFSET, patch.Get(), offsetof(SizePatch, buffer_size), 16u);
-      saved->vertex_constants_changed = true;
+      context->VSGetShader(&saved->vertex_shader, nullptr, nullptr);
+      context1->VSGetConstantBuffers1(DOF_SPRITE_SIZE_SLOT, 1u, &saved->vertex_constants, &saved->vertex_first_constant, &saved->vertex_constant_count);
+      context->VSSetShader(saved->output->pipelines->dof_sprite_vertex.Get(), nullptr, 0u);
+      context->VSSetConstantBuffers(DOF_SPRITE_SIZE_SLOT, 1u, patch.GetAddressOf());
     }
     saved->rectangles_changed = true;
     if (fixed_bloom_reduction && (saved->output->observed_passes.fetch_or(8192u, std::memory_order_relaxed) & 8192u) == 0u) {
@@ -1110,9 +1082,6 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
     for (size_t i = 0u; i < saved->constants.size(); ++i) {
       if ((saved->changed_constants & (1u << i)) == 0u) continue;
       context1->PSSetConstantBuffers1(CONSTANT_BINDINGS[i].slot, 1u, draw->output_constants[i].GetAddressOf(), &saved->first_constants[i], &saved->constant_counts[i]);
-    }
-    if (saved->vertex_constants_changed) {
-      context1->VSSetConstantBuffers1(0u, 1u, draw->vertex_output_constants.GetAddressOf(), &saved->vertex_first_constant, &saved->vertex_constant_count);
     }
   }
   // Keep native UAVs and pair redirected color with its qualified depth/stencil.
@@ -1171,15 +1140,16 @@ inline void End(reshade::api::command_list* command_list) {
     context->RSSetViewports(saved->viewport_count, saved->viewports.data());
     context->RSSetScissorRects(saved->scissor_count, saved->scissors.data());
   }
-  if (saved->changed_constants != 0u || saved->vertex_constants_changed) {
+  if (saved->changed_constants != 0u || saved->vertex_shader != nullptr) {
     Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context1;
     if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context1)))) {
       for (size_t i = 0u; i < saved->constants.size(); ++i) {
         if ((saved->changed_constants & (1u << i)) == 0u) continue;
         context1->PSSetConstantBuffers1(CONSTANT_BINDINGS[i].slot, 1u, saved->constants[i].GetAddressOf(), &saved->first_constants[i], &saved->constant_counts[i]);
       }
-      if (saved->vertex_constants_changed) {
-        context1->VSSetConstantBuffers1(0u, 1u, saved->vertex_constants.GetAddressOf(), &saved->vertex_first_constant, &saved->vertex_constant_count);
+      if (saved->vertex_shader != nullptr) {
+        context->VSSetShader(saved->vertex_shader.Get(), nullptr, 0u);
+        context1->VSSetConstantBuffers1(DOF_SPRITE_SIZE_SLOT, 1u, saved->vertex_constants.GetAddressOf(), &saved->vertex_first_constant, &saved->vertex_constant_count);
       }
     }
   }

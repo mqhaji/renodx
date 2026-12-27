@@ -35,6 +35,7 @@
 #include <embed/post_depth_align.h>
 #include <embed/post_fullscreen.h>
 #include <embed/post_scale.h>
+#include <embed/post_sprite.h>
 #include <embed/post_stencil.h>
 #include <embed/post_system.h>
 #include <include/reshade.hpp>
@@ -197,6 +198,8 @@ struct Pipelines {
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> system_shader;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> bloom_shader;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> align_depth_shader;
+  // Reads the size patch in place of the texture size in the game's constants.
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> dof_sprite_vertex;
   // A fullscreen triangle writes enlarged UI depth and stencil without color.
   Microsoft::WRL::ComPtr<ID3D11VertexShader> copy_vertex;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> copy_depth_pixel;
@@ -213,6 +216,7 @@ struct Pipelines {
         || FAILED(native_device->CreateComputeShader(__post_system.data(), __post_system.size(), nullptr, &system_shader))
         || FAILED(native_device->CreateComputeShader(__post_bloom.data(), __post_bloom.size(), nullptr, &bloom_shader))
         || FAILED(native_device->CreateComputeShader(__post_depth_align.data(), __post_depth_align.size(), nullptr, &align_depth_shader))
+        || FAILED(native_device->CreateVertexShader(__post_sprite.data(), __post_sprite.size(), nullptr, &dof_sprite_vertex))
         || FAILED(native_device->CreateVertexShader(__post_fullscreen.data(), __post_fullscreen.size(), nullptr, &copy_vertex))
         || FAILED(native_device->CreatePixelShader(__post_depth.data(), __post_depth.size(), nullptr, &copy_depth_pixel))
         || FAILED(native_device->CreatePixelShader(__post_stencil.data(), __post_stencil.size(), nullptr, &copy_stencil_pixel))) {

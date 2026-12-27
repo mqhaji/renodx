@@ -72,7 +72,8 @@ void main(
   // Stays sRGB-encoded and untonemapped: GammaControl tone maps the finished image.
   r0.rgb = Sample2DLUTWithScaling(scene, inColorLUT, g_samplerLinear_Clamp_s);
 
-  o0.w = dot(r0.xyz, float3(0.298999995, 0.587000012, 0.114));
+  // FXAA reads this brightness and leaves zero; with reconstruction it does not run (engine/fxaa.hpp).
+  o0.w = (CUSTOM_RECONSTRUCTION_MODE == 0.f) ? dot(r0.xyz, float3(0.298999995, 0.587000012, 0.114)) : 0.f;
   o0.xyz = r0.xyz;
   return;
 }

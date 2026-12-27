@@ -54,6 +54,7 @@
 #include "atmosphere/sky/state.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
+#include "engine/fxaa.hpp"
 #include "engine/game_frame.hpp"
 #include "engine/image.hpp"
 #include "engine/local_lights.hpp"
@@ -140,6 +141,7 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
   if (mgsv::engine::views::Install()) {
     mgsv::engine::views::SetPresentation(reinterpret_cast<IDXGISwapChain*>(swapchain->get_native()));  // NOLINT(performance-no-int-to-ptr)
     mgsv::engine::post_filter::Install(mgsv::reconstruction::OnPostFilterStart);
+    mgsv::engine::fxaa::Install();
     mgsv::engine::motion_vectors::Install(mgsv::reconstruction::scene_records::OnCameraVelocityRecorded);
     mgsv::engine::draw_2d::Install();
     mgsv::presentation::reflex::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
@@ -206,6 +208,7 @@ void OnPresent(
   bool water_enhanced = false;
   bool sun_continuous = false;
   bool shadows_enhanced = false;
+  bool reconstruction_enabled = false;
   bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
@@ -219,6 +222,7 @@ void OnPresent(
     lighting_enabled = shader_injection.indirect_lighting_mode >= 0.5f && shader_injection.tone_map_type != 0.f
                        && shader_injection.nrd_available >= 0.5f && shader_injection.d3d12_shaders_available >= 0.5f
                        && shader_injection.reconstruction_mode != 0.f;
+    reconstruction_enabled = shader_injection.reconstruction_mode != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
     // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
@@ -297,6 +301,7 @@ void OnPresent(
           reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native())->ClearUnorderedAccessViewFloat(mgsv::rendering::surface_record::state.output.Get(), no_water.data());  // NOLINT(performance-no-int-to-ptr)
         }
       }
+      mgsv::engine::fxaa::skipped.store(reconstruction_enabled, std::memory_order_relaxed);
       // Continuous needs Enhanced shadows, so installing with them covers both.
       mgsv::engine::sun_steps::continuous.store(sun_continuous, std::memory_order_relaxed);
       if (!mgsv::engine::sun_steps::true_elevation.exchange(shadows_enhanced, std::memory_order_relaxed) && shadows_enhanced) {
@@ -417,6 +422,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::motion_vectors::REQUIREMENT,
                  mgsv::engine::draw_2d::REQUIREMENT,
                  mgsv::engine::post_filter::REQUIREMENT,
+                 mgsv::engine::fxaa::REQUIREMENT,
                  mgsv::reconstruction::projection_jitter::REQUIREMENT,
                  mgsv::reconstruction::resolution::REQUIREMENT,
                  mgsv::engine::local_lights::REQUIREMENT,
@@ -501,6 +507,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::engine::river_scroll::Detach();
       mgsv::engine::sky_state::Detach();
       mgsv::engine::sun_steps::Detach();
+      mgsv::engine::fxaa::Detach();
       mgsv::engine::post_filter::Detach();
       mgsv::engine::motion_vectors::Detach();
       mgsv::engine::draw_2d::Detach();

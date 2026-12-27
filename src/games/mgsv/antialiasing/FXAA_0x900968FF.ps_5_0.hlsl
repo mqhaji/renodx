@@ -1,5 +1,5 @@
-// Port of the native FXAA pass. With reconstruction enabled, the mod skips FXAA
-// and the pass copies its input.
+// Port of the native FXAA pass. With reconstruction enabled the engine skips the
+// pass (engine/fxaa.hpp); where that hook is unavailable, it copies its input.
 #include "../common.hlsli"
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:29 2026
 

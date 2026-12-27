@@ -459,7 +459,7 @@ Kept as they were by the stage 1 move: `materials/`, `lighting/`, `reconstructio
 | Folder | Holds | Change |
 |---|---|---|
 | (root) | `addon.cpp`, `licenses.hpp`, `settings.hpp`, `shaders.hpp`, `shared.h`, `common.hlsli`, `README.md`, `ROADMAP.md`, `AGENTS.md` | Done |
-| `engine/` | `build.hpp` and `image.hpp` (the table and its check); `views.hpp` (renderer, view and command-list tracking); `render_targets.hpp`; `motion_vectors.hpp`; `local_lights.hpp`; `post_filter.hpp`; `sun_steps.hpp`; `sky_state.hpp`; `river_scroll.hpp`; `draw_2d.hpp`; `game_frame.hpp`; `shader_names.hpp` | Stage 1 done; stage 7 adds the entries that reach geometry, skinning and materials |
+| `engine/` | `build.hpp` and `image.hpp` (the table and its check); `views.hpp` (renderer, view and command-list tracking); `render_targets.hpp`; `motion_vectors.hpp`; `local_lights.hpp`; `post_filter.hpp`; `fxaa.hpp`; `sun_steps.hpp`; `sky_state.hpp`; `river_scroll.hpp`; `draw_2d.hpp`; `game_frame.hpp`; `shader_names.hpp` | Stage 1 done; stage 7 adds the entries that reach geometry, skinning and materials |
 | `rendering/` | `d3d11_state.hpp`, `d3d12_bridge.hpp`, `d3d12_compute.hpp`, `d3d12_timing.hpp`, `shared_texture.hpp`, `nrd.hpp`, `inputs.hpp`, `producer_records.hpp`, `camera_state.hpp`, `surface_record.hpp`, `terrain.hpp`, `submission.hpp`, the probe interface, and the shared shader includes | Done; the surface record takes the reflection's weight, normal and roughness in stage 8 |
 | `reconstruction/` | The methods (`dlss/`, `fsr/`, `analytical/`), camera jitter, render size and mip bias, frame inputs, settings and state; `output_size/` | Stage 1 done |
 | `postprocess/` | `bloom/`, `depth_of_field/` and `motion_blur/` ports | Stage 1 done |

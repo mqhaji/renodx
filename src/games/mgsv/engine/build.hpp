@@ -59,6 +59,9 @@ enum class Entry : uint8_t {
   // Start of post-processing (engine/post_filter.hpp).
   DG_START_POST_FILTER,
 
+  // The FXAA pass (engine/fxaa.hpp).
+  FXAA_MAIN_EXEC,
+
   // Local lights and their constants (engine/local_lights.hpp).
   LOCAL_LIGHT_MAIN_EXEC,
   COMMAND_BUFFER_SET_VECTOR,
@@ -222,6 +225,9 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
 
     // Start of post-processing (engine/post_filter.hpp).
     {.entry = Entry::DG_START_POST_FILTER, .name = "fox::gr::dg::DgDx11::StartPostFilter", .rva = 0x2C2D90u, .bytes = "48 89 5C 24 10 57 48 83 EC 40 48 8B 05"},
+
+    // The FXAA pass (engine/fxaa.hpp).
+    {.entry = Entry::FXAA_MAIN_EXEC, .name = "fox::gr::PluginFxaa::MainExec", .rva = 0x2155A0u, .bytes = "49 8B 80 70 05 00 00 8B 90 00 01 00 00 C1 EA 07 F6 C2 01 74 17 83 3D ?? ?? ?? ?? 00"},
 
     // Local lights and their constants (engine/local_lights.hpp).
     {.entry = Entry::LOCAL_LIGHT_MAIN_EXEC, .name = "fox::gr::PluginLocalLight::MainExec", .rva = 0x20AA00u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D A8 18 FF FF FF 48 81 EC B0 01 00 00"},
