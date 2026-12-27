@@ -27,7 +27,7 @@ The passes run on D3D11 just before the first skin-scatter pass (`0x6DAF0C4A`): 
 | Input | Source |
 |---|---|
 | Fog constants | The fog draw's (`VolFog_TppVolFog`, `0x99BEE81F`) pixel constants at b0, b2, b4 and b5: system, scene, fog material, and the eye position and sun direction |
-| Rain-occlusion map | The fog draw's t0; one lookup at the camera weakens the forward lobe under an authored shelter |
+| Rain cover map | The fog draw's t0; one lookup at the camera (`../rain_cover.hlsli`, which the rivers' rain shares) weakens the forward lobe under an authored shelter |
 | Cascade shadow maps, cloud shadow, world shadow mask | The shadowed sun or moon draw's t3 and t4 (`SunLight_DL_CS`, `SunLight_DL_CS_ES`, `SSLighting2_Sun_LargestCascade`), and t13 for the last |
 | Cascade matrices, shadow range, cloud shadow parameters | The same draw's pixel constants at b2, b3 and b5 |
 | Terrain tile map and height atlas | A terrain depth or shadow draw's vertex-stage t0 and t1 (`NewTerrain_Depth`, `0x4710870E`; `NewTerrain_Shadow`, `0xD68FF97A`; and the `_ln` variant of each, `0xFC72369A` and `0xEAF0D644`), in any view, refreshed a few times a second and kept in [rendering/terrain.hpp](../../rendering/terrain.hpp), which the terrain's sun shadow on surfaces also reads |

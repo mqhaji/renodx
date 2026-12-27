@@ -10,6 +10,8 @@
 // lie outside the screen. Slice s is at view depth 2^(s / 128 / k), with k in
 // m_fogParam[1].x, and holds the light gathered from the camera to that depth.
 
+#include "../../rendering/random.hlsli"
+#include "../rain_cover.hlsli"
 #include "./fog_medium.hlsli"
 
 static const float2 FOG_TILES = float2(32.0, 4.0);
@@ -61,7 +63,7 @@ cbuffer FogDrawScene : register(b2) {
 // The fog material. [0]: density, constant share of the forward lobe, start
 // distance, sun intensity. [1]: sky color, distance exponent. [2]: forward
 // scattering, lobe sharpness. [3]: blue scattering, sky-lit scattering.
-// [4].xyw: the rain-occlusion map's center and top. [7]: self-luminance.
+// [4].xyw: the rain cover map's center and top. [7]: self-luminance.
 cbuffer FogDrawMaterial : register(b4) {
   float4 fog_materials[8];
 }
@@ -113,35 +115,16 @@ float3 FogViewPosition(float2 clip, float view_depth) {
   return float3(clip * fog_scene.m_projectionParam.xy * view_depth, view_depth);
 }
 
-// Three values in [0, 1) per cell (Jarzynski and Olano's pcg3d).
-float3 CellRandom(uint2 cell) {
-  uint3 v = uint3(cell, 0x9E3779B9u) * 1664525u + 1013904223u;
-  v.x += v.y * v.z;
-  v.y += v.z * v.x;
-  v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z;
-  v.y += v.z * v.x;
-  v.z += v.x * v.y;
-  return float3(v) * (1.0 / 4294967296.0);
-}
-
 // A pass's points move every frame along this sequence (Roberts' R3), offset
 // per cell.
 float3 CellPoints(uint2 texel) {
-  return frac(CellRandom(texel) + float(fog_frame & 1023u) * float3(0.8191725134, 0.6710436067, 0.5497004779));
+  return frac(Random3(uint3(texel, 0x9E3779B9u)) + float(fog_frame & 1023u) * float3(0.8191725134, 0.6710436067, 0.5497004779));
 }
 
-// The forward lobe's sharpness: the fog material's, weakened under a rain
-// shelter. One lookup at the camera's place in the top-down occlusion map,
-// which holds two layers of shelter height (x, z) and opacity (y, w).
-float FogLobeSharpness(Texture2D<float4> rain_occlusion, SamplerState linear_clamp) {
-  const float3 map_position = float3(-fog_object.m_localParam[0].x, fog_object.m_localParam[0].z, -fog_object.m_localParam[0].y) + fog_materials[4].xyw;
-  const float4 shelter = rain_occlusion.SampleLevel(
-      linear_clamp, map_position.xy * 0.03 * float2(0.5, -0.5) + 0.5 - 0.5 * m_renderBuffer.zw, 0.0);
-  const float2 below = saturate((0.001 + shelter.xz - (1.0 - saturate(0.02 * map_position.z))) / 0.001);
-  const float2 open = below * shelter.yw + (1.0 - below);
-  return fog_materials[2].w * open.x * open.y;
+// The forward lobe's sharpness: the fog material's, weakened where a shelter
+// keeps the rain off the camera.
+float FogLobeSharpness(Texture2D<float4> rain_cover, SamplerState linear_clamp) {
+  return fog_materials[2].w * ReadRainOpenness(rain_cover, linear_clamp, fog_object.m_localParam[0].xyz, fog_materials[4], 0.001);
 }
 
 // The world distance between two neighboring texels of a terrain image of

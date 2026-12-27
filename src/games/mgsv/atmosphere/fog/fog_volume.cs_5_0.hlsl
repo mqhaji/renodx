@@ -31,7 +31,7 @@
 
 Texture2D<float> visibility : register(t2);
 Texture2D<float2> estimate : register(t3);
-Texture2D<float4> rain_occlusion : register(t4);
+Texture2D<float4> rain_cover : register(t4);
 Texture2D<float4> cell_local_light : register(t6);
 SamplerState linear_clamp : register(s0);
 RWTexture2D<float4> volume : register(u0);
@@ -48,7 +48,7 @@ RWTexture2D<float4> volume : register(u0);
   const float cosine = dot(fog_object.m_localParam[1].xyz, normalize(mul(float4(ray, 0.0), fog_scene.m_view).xyz));
 
   // 2. The light a unit of optical distance scatters toward the camera.
-  const FogSource source = FogMediumSource(fog_materials, cosine, FogLobeSharpness(rain_occlusion, linear_clamp));
+  const FogSource source = FogMediumSource(fog_materials, cosine, FogLobeSharpness(rain_cover, linear_clamp));
   const float3 direct = FogDirectShare(fog_materials, sun_light_params[1].xyz * (fog_exposure > 0.0 ? fog_exposure : sun_scene.m_exposure.z),
                                        FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz)));
 

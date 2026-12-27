@@ -86,13 +86,15 @@ inline std::atomic<bool> enlarge_fog_volume = false;
 // The cells per slice side to side of the volume the engine created; 0 before it exists.
 inline std::atomic<uint32_t> fog_volume_cells = 0u;
 
-// The engine targets temporal reconstruction reads, in the order
+// The engine targets temporal reconstruction and the sea read, in the order
 // ReadFrameImages returns them.
 enum class FrameTarget : uint8_t {
   SCENE_COLOR,
   DEPTH,
   VELOCITY,
   OBJECT_VELOCITY,
+  TEMPORARY_OUTPUT,
+  COUNT,
 };
 
 // A frame target's texture and the shader view the engine itself binds for it.
@@ -100,6 +102,7 @@ struct FrameImage {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shader_view;
 };
+using FrameImageArray = std::array<FrameImage, static_cast<size_t>(FrameTarget::COUNT)>;
 
 namespace internal {
 
@@ -152,17 +155,18 @@ inline constexpr std::array<FloatTarget, 16> FLOAT_TARGETS = {{
 // The exposure meter's first image. It is float already and keeps its format.
 inline constexpr uint64_t EXPOSURE_SOURCE_NAME = 0x80726D23BE27ull;
 // The frame targets by name hash, in FrameTarget order.
-inline constexpr std::array<uint64_t, 4> FRAME_TARGETS = {
+inline constexpr std::array<uint64_t, std::tuple_size_v<FrameImageArray>> FRAME_TARGETS = {
     0x90EBFD910903ull,  // PRIMARY_COLOR_BUFFER: scene color. Post passes bind this entry's view.
     0x5DD84A404FCBull,  // DEPTH_BUFFER: the G-buffer depth. Its read-only alias has no shader view.
     0x803A4617E25Dull,  // MotionBlurCameraVelocity's target.
     0xFE772C3902FDull,  // GBUFFER_MATERIAL: object motion.
+    0x7D7461002EB9ull,  // TEMPORARY_OUTPUT: the engine's copy of scene color.
 };
 // Each frame target's image, kept from the call that creates it until the
 // engine creates it again or the device ends.
 struct FrameImages {
   std::shared_mutex mutex;
-  std::array<FrameImage, FRAME_TARGETS.size()> images;
+  FrameImageArray images;
 };
 static FrameImages frame_images;
 // The fog volume: 128 depth slices as a 32 x 4 grid of tiles in one image.
@@ -414,7 +418,7 @@ inline uint8_t ReadSceneRole(ID3D11Resource* resource) {
 
 // The engine's current frame images, indexed by FrameTarget. An image is empty
 // until the engine has created it under these hooks.
-inline std::array<FrameImage, internal::FRAME_TARGETS.size()> ReadFrameImages() {
+inline FrameImageArray ReadFrameImages() {
   const std::shared_lock lock(internal::frame_images.mutex);
   return internal::frame_images.images;
 }

@@ -15,15 +15,18 @@
 // ports read it (fog_read.hlsli), and the game's tone curve is ApplyTppTonemap,
 // which leaves the color alone while the RenoDX tone mapper is on.
 //
-// Water on Enhanced, in the presented main view with Sky on Enhanced: the sea
-// takes the sun's or moon's light and the sky's as surfaces get them, in place
-// of the game's fixed colors, and reflects the sky environment map with
-// Fresnel's equations for water. Elsewhere the sea is the game's.
+// Water on Enhanced, in the presented main view with Sky on Enhanced: real
+// water's color and foam under the sun's or moon's light and the sky's, in place
+// of the game's fixed colors. The sea reflects the sky environment map, and what
+// the screen has shown in front of it, by Fresnel's equations; one slope
+// variance drives that, the sun's glitter and the light in the water. DESIGN,
+// Water, has the reasons and what was tried.
 
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../shared.h"
 #include "../sky/atmosphere.hlsli"
 #include "../tonemap/tonemap.hlsli"
+#include "./panorama.hlsli"
 #include "./water_common.hlsli"
 
 #define OCEAN_HIGH_QUALITY 0
@@ -34,17 +37,54 @@
 #define ONE_OVER_PI     0.31831f
 #define ONE_OVER_TWO_PI 0.159155f
 
-// The sea's color over the light on it is the game's two blues times this,
-// fitted to the game's sea at Mother Base at 12:30 in clear weather, away from
-// the sun. The second is foam's, which covers the water: set for foam to show
-// about as much as the game's by day.
-static const float3 OCEAN_BODY_COLOR = float3(0.24, 0.5, 0.95) * 0.21;
-static const float OCEAN_FOAM_COLOR = 0.6;
-// The deviation of the slopes a pixel does not resolve, along the view: the
-// ripples on the patch's waves up close, and all of a wind sea's where the
-// patch's gradient has faded out (Cox and Munk 1954, wind near 6 m/s).
-static const float OCEAN_NEAR_SLOPE = 0.05;
-static const float OCEAN_FAR_SLOPE = 0.14;
+// The sea's color over the light on it: clear tropical water with 0.3 mg of
+// chlorophyll per cubic meter (Morel and Maritorena 2001). The second is the
+// same water's for sunlight that crosses the waves toward the eye, whose short
+// path takes out little but red.
+static const float3 OCEAN_BODY_COLOR = float3(0.0004, 0.0053, 0.0121);
+static const float3 OCEAN_THROUGH_COLOR = float3(0.0018, 0.008, 0.012);
+// What the bubbles under breaking waves add: the same water where they
+// scatter 0.01 per meter back, as measured in bubble clouds (Terrill, Melville
+// and Stramski 2001).
+static const float3 OCEAN_BUBBLE_COLOR = float3(0.0019, 0.0259, 0.0365);
+// Dense fresh foam's (Koepke 1984).
+static const float OCEAN_FOAM_COLOR = 0.55;
+// At the material's foam amounts of 0, which is rain, and 1: how far the foam
+// mask has to rise for foam, and the share of the sea that foam then covers, as
+// in the game.
+static const float2 OCEAN_FOAM_THRESHOLDS = float2(0.02, 0.37);
+static const float2 OCEAN_FOAM_COVERS = float2(0.04, 0.007);
+// The variances of the slopes along any direction: the patch's waves, and the
+// ripples on them, with those that no copy below holds.
+static const float OCEAN_WAVE_VARIANCE = 0.16 * 0.16;
+static const float OCEAN_RIPPLE_VARIANCE = 0.057 * 0.057;
+static const float OCEAN_SLOPE_VARIANCE = OCEAN_WAVE_VARIANCE + OCEAN_RIPPLE_VARIANCE;
+// What a wave shows that stands in the way of another's reflection, as a share
+// of what that would reflect (DESIGN, Water).
+static const float WAVE_SECOND_BOUNCE = 0.3;
+// The mean of the patch's crest mask and of its foam mask.
+static const float OCEAN_CREST_MEAN = 0.31;
+// Copies of the patch that do not repeat: the cosine and sine of each copy's
+// turn, its size, and the share of the patch's slopes it adds. The first takes
+// over where the game fades the patch out, so that the far waves match the near
+// ones. The others are ripples, which break up the long crests.
+static const int OCEAN_COPIES = 3;
+static const float4 OCEAN_WAVE_COPIES[OCEAN_COPIES] = {
+  float4(1.0, 0.0, 1.0, 1.0),
+  float4(0.857, 0.515, 0.37, 0.25),
+  float4(0.766, -0.643, 0.17, 0.11),
+};
+
+// How much of the slopes' variance that nothing else shows goes into the two
+// ripples for the sun's reflection, which then breaks up into glitter.
+static const float GLITTER_SHARE = 0.96;
+
+// How wide a ray through the cover is over its length, for a reflection and for
+// the light from all of the sky, and how thick what the cover holds is taken
+// to be.
+static const float COVER_RAY_WIDTH = 0.3;
+static const float COVER_SKY_WIDTH = 1.2;
+static const float COVER_THICKNESS = 25.0;
 
 // t0 is the wave patch's displacement map, which the vertex shader reads.
 
@@ -56,6 +96,13 @@ Texture2D<float4> whitecap_texture : register(t2);
 Texture2D<float4> noise_texture : register(t3);
 Texture2D<float4> normal_detail_texture : register(t4);
 Texture2D<float4> foam_texture : register(t5);
+// Bound on Enhanced only (AddedInput in water.hpp): the panorama's cover, whose
+// texels are the sky environment map's size, the light of what it holds
+// (panorama_cover.cs_5_0.hlsl), and the structures' shadow, how far toward the
+// sun the last thing in its way is (panorama_shadow.cs_5_0.hlsl).
+Texture2D<float4> panorama_cover : register(t24);
+Texture2D<float4> cover_light : register(t20);
+Texture2D<float> sea_shadow : register(t21);
 
 // ReconstructViewZFromPrimitiveDepthTexture: the scene's view depth at a uv.
 float SceneViewZ(float2 uv) {
@@ -77,6 +124,8 @@ void main(
   const float2 pixel = position.xy - 0.5;
   const float2 uv = uv_depth.xy;
   const float view_z = uv_depth.z;
+  const float2 uv_ddx = ddx(uv);
+  const float2 uv_ddy = ddy(uv);
 
   // The material's values, under the game's names. [2].z scales the far
   // gradient for the specular light.
@@ -141,8 +190,7 @@ void main(
   // gradient spans two texels of 2500 / 64 units.
   const float map_size = 64;
   const float two_texels = (2500 / map_size) * 2;
-  const float3 wave_normal = normalize(float3(gradient.xy, two_texels)).xzy;
-  float3 normal = wave_normal;
+  float3 normal = normalize(float3(gradient.xy, two_texels)).xzy;
   float3 specular_normal = normalize(float3(specular_gradient, two_texels)).xzy;
   // The specular normal gives way to the detail normal map with distance.
   specular_normal = lerp(DecodeHnmNormal(normal_detail_texture.Sample(g_samplerAnisotropic_Wrap, (far_uv + perlin_movement) * 0.4)).yzx, specular_normal, saturate(0.65 * nearness));
@@ -261,42 +309,199 @@ void main(
   // specular light.
   const float3 body = lerp(lerp(ambient_color * 1.85, sky_color, fresnel), 0, saturate(silhouette - 0.5));
   float3 lit = ((scatter * sun_color) * (float3(0.25, 0.9, 0.45) * 0.035) + body + (sun_color * 0.15 + ambient_color + 0.05) * foam_intensity) * (shadow_rate * 0.25 + 0.75);
+  lit = specular * saturate(1 - 12 * foam_intensity) + lit;
   if (follows_sky) {
-    // The light on the level sea: the sun's under its shadow, and the sky's
-    // over pi from the level texels' three matrices
-    // (sky/sky_environment.cs_5_0.hlsl).
-    float3 sea_light;
+    // The waves' slopes: the patch as far as the game shows it, and the copies.
+    const float level_length = max(length(eye_direction.xz), 0.0001);
+    const float2 toward_eye = -eye_direction.xz / level_length;
+    const float rise = eye_direction.y / level_length;
+    const float wave_strength = 1.0 - 0.65 * abs(dot(normalize(g_psMaterial.m_materials[1].xy), toward_eye));
+    const float patch_share = saturate(1.0 - (view_z - patch_blend_begin) / patch_blend_end);
+    const float patch_amount = wave_strength * patch_share;
+    const float footprint = sqrt(max(dot(uv_ddx, uv_ddx), dot(uv_ddy, uv_ddy)));
+    // The slopes' variance without the patch's part, and what is left of it
+    // that no pixel resolves, which blurs the reflection.
+    const float unshown = OCEAN_SLOPE_VARIANCE - OCEAN_WAVE_VARIANCE * patch_amount * patch_amount;
+    float hidden = unshown;
+    float2 copies_slope = 0.0;
+    // The same for the sun's reflection.
+    float glint_hidden = unshown;
+    float2 glint_slope = 0.0;
+    float glitter = 0.0;
+    // The crest and foam masks.
+    float2 crests = 0.0;
     [unroll]
-    for (int channel = 0; channel < 3; ++channel) {
-      sea_light[channel] = dot(sky_level.Load(int3(3 + 4 * channel, 0, 0)).zw + sky_level.Load(int3(4 + 4 * channel, 0, 0)).zw, 1.0);
+    for (int index = 0; index < OCEAN_COPIES; ++index) {
+      const float4 waves = OCEAN_WAVE_COPIES[index];
+      const float2x2 turn = float2x2(waves.x, -waves.y, waves.y, waves.x);
+      const float2 copy_uv = mul(turn, uv) / waves.z;
+      const float copy_footprint = footprint / waves.z;
+      if (index == 1) glitter = sqrt(0.5 * GLITTER_SHARE * hidden / OCEAN_WAVE_VARIANCE);
+      // Out where a pixel spans the whole copy.
+      const float shown = saturate(2.0 - 2.0 * copy_footprint);
+      const float amount = shown * waves.w * (index == 0 ? wave_strength * sqrt(1.0 - patch_share * patch_share) : 1.0);
+      const float glint_amount = index == 0 ? amount : shown * glitter;
+      // A grid of triangles, 3/4 of the copy to a side. Each corner reads the
+      // copy at a random offset, and the three around a point mix at an even
+      // strength, so that no repeat shows (Heitz and Neyret 2018).
+      const float2 grid = mul(float2x2(1.0, -0.57735, 0.0, 1.1547), copy_uv / 0.75);
+      const float2 cell = floor(grid);
+      const float2 within = grid - cell;
+      const float upper = step(1.0, within.x + within.y);
+      const float3 corner_weights = upper == 0.0 ? float3(1.0 - within.x - within.y, within) : float3(within.x + within.y - 1.0, 1.0 - within.yx);
+      const float2 corners[3] = { cell + upper, cell + float2(1.0, 0.0), cell + float2(0.0, 1.0) };
+      float2 slope = 0.0;
+      [unroll]
+      for (int corner = 0; corner < 3; ++corner) {
+        const float2 offset = frac(sin(mul(float2x2(127.1, 311.7, 269.5, 183.3), corners[corner])) * 43758.5453);
+        const float4 corner_gradient = gradient_texture.SampleGrad(g_samplerAnisotropic_Wrap, copy_uv + offset, mul(turn, uv_ddx) / waves.z, mul(turn, uv_ddy) / waves.z);
+        slope += corner_gradient.xy * corner_weights[corner];
+        if (index == 0) crests += (corner_gradient.zw - OCEAN_CREST_MEAN) * corner_weights[corner];
+      }
+      if (index == 0) crests = OCEAN_CREST_MEAN + crests / length(corner_weights);
+      slope = mul(slope, turn) / (two_texels * length(corner_weights));
+      // What filtering over a pixel leaves of the variance, fitted to the
+      // patch's gradient.
+      const float variance = OCEAN_WAVE_VARIANCE / (1.0 + pow(copy_footprint / 0.14, 1.35));
+      copies_slope += slope * amount;
+      hidden -= variance * amount * amount;
+      glint_slope += slope * glint_amount;
+      glint_hidden -= variance * glint_amount * glint_amount;
     }
-    sea_light = max(sea_light, 0.0) * g_psScene.m_exposure.z + sun_color * saturate(sun_direction.y) * shadow_rate;
-    // Fresnel's equations for water averaged over the slopes a pixel does not
-    // resolve (Bruneton et al. 2010). They also lift what the sea reflects
-    // above the horizon and blur it; the map has about 72 texels per radian.
-    // The waves' normal without the detail map, whose tiling shows as a weave
-    // in a reflection.
-    const float slope = lerp(OCEAN_FAR_SLOPE, OCEAN_NEAR_SLOPE, patch_blend);
-    const float sea_fresnel = 0.02 + 0.98 * pow(1.0 - saturate(dot(wave_normal, -eye_direction)), 5.0 * exp(-2.69 * slope)) / (1.0 + 22.7 * pow(slope, 1.5));
-    float3 sky_mirror = reflect(eye_direction, wave_normal);
-    sky_mirror = normalize(sky_mirror + float3(0.0, 1.0, 0.0) * max(0.0, slope - sky_mirror.y));
-    const float3 sky = sky_environment.SampleLevel(g_samplerLinear_Clamp, SkyEnvironmentUv(sky_mirror), log2(slope * 72.0)).rgb;
-    // The game's silhouette stands in for what the scene would reflect.
-    lit = (scatter * sun_color * shadow_rate) * (float3(0.25, 0.9, 0.45) * 0.035)
-          + lerp(water_blue * OCEAN_BODY_COLOR * sea_light, sky * (1.0 - saturate(silhouette - 0.5)), sea_fresnel);
-    lit = lerp(lit, OCEAN_FOAM_COLOR * sea_light, saturate(foam_intensity));
+    const float hidden_slope = sqrt(max(hidden, WATER_LEAST_VARIANCE));
+    // At a low angle the waves hide their far sides. The slopes in view then
+    // lean toward the eye and vary less along the view, for Gaussian slopes
+    // down to a share of 2 - pi / 2 of their variance at the horizon.
+    const float lean_root = rise * rise + TWO_OVER_PI * unshown;
+    const float lean = unshown / sqrt(lean_root);
+    const float narrowing = sqrt(1.0 - (1.0 - TWO_OVER_PI) * unshown / lean_root);
+    const float4 patch_gradient = gradient_texture.Sample(g_samplerLinear_Wrap, uv);
+    const float2 patch_slope = patch_gradient.xy / two_texels * patch_amount;
+    crests = lerp(lerp(OCEAN_CREST_MEAN, crests, saturate(2.0 - 2.0 * footprint)), patch_gradient.zw, patch_share);
+    const float2 sea_slope = patch_slope + copies_slope + toward_eye * (lean + dot(copies_slope, toward_eye) * (narrowing - 1.0));
+
+    // How much of the sky shows past the structures around the sea, and the light
+    // of what hides it, from the panorama's cover: two rays for the flatter and
+    // the steeper facets below, which follow the waves by a third only to keep a
+    // structure's edge whole, and one straight up, as wide as the sky, for the
+    // light on the sea.
+    float3 sky_seen = 1.0;
+    float3 structure_light[2] = { (float3)0.0, (float3)0.0 };
+    const float3 from_eye = world_position.xyz - g_psScene.m_eyepos.xyz;
+    [unroll]
+    for (int ray = 0; ray < 3; ++ray) {
+      const float2 ray_slope = toward_eye * (OCEAN_SLOPE_VARIANCE / sqrt(rise * rise + TWO_OVER_PI * OCEAN_SLOPE_VARIANCE) + (ray == 0 ? -0.1 : 0.1)) + 0.35 * (sea_slope - toward_eye * lean);
+      float3 ray_direction = reflect(eye_direction, normalize(float3(ray_slope.x, 1.0, ray_slope.y)));
+      ray_direction.y = max(ray_direction.y, 0.02);
+      ray_direction = ray == 2 ? float3(0.0, 1.0, 0.0) : normalize(ray_direction);
+      const float ray_texels = SKY_TEXELS_PER_RADIAN * (ray == 2 ? COVER_SKY_WIDTH : COVER_RAY_WIDTH);
+      float3 hidden_at = 0.0;
+      [unroll]
+      for (int tap = 0; tap < 9; ++tap) {
+        const float travel = 3.0 * pow(1.7, float(tap));
+        const float3 reached = from_eye + ray_direction * travel;
+        const float reached_distance = length(reached);
+        const float2 cover = panorama_cover.SampleLevel(g_samplerAnisotropic_Clamp, (SkyEnvironmentUv(reached) - 0.5) / PANORAMA_COVER_SPAN + 0.5, log2(max(ray_texels * travel / reached_distance, 1.0))).xy;
+        const float behind = reached_distance - cover.x / max(cover.y, 1e-6);
+        const float soft_edge = 0.4 * travel;
+        const float hidden_here = sky_seen[ray] * cover.x * saturate(behind / soft_edge + 1.0) * saturate((COVER_THICKNESS - behind) / soft_edge + 1.0);
+        sky_seen[ray] -= hidden_here;
+        hidden_at += reached * hidden_here;
+      }
+      if (ray < 2) {
+        // Read once, at the mean of where the ray was hidden.
+        hidden_at /= max(1.0 - sky_seen[ray], 1e-3);
+        const float4 light = cover_light.SampleLevel(g_samplerAnisotropic_Clamp, (SkyEnvironmentUv(hidden_at + float3(0.0, 1e-4, 0.0)) - 0.5) / PANORAMA_COVER_SPAN + 0.5, log2(max(ray_texels * length(hidden_at - from_eye) / max(length(hidden_at), 1e-3), 1.0)));
+        structure_light[ray] = light.rgb / max(light.a, 1e-3) * SeaPanoramaLight(sky_level);
+      }
+    }
+    // The sun's shadow past the cascades, from the structures' map, four texels
+    // blended. Unbound it shades nothing. The waves reach about a unit over and
+    // under the level sea.
+    const float3 shadow_place = SeaShadowPosition(world_position.xyz, sun_direction);
+    const float2 shadow_corner = floor(shadow_place.xy - 0.5);
+    const float2 shadow_blend = shadow_place.xy - 0.5 - shadow_corner;
+    const float4 in_sun = sea_shadow.GatherRed(g_samplerPoint_Clamp, (shadow_corner + 1.0) / float(SEA_SHADOW_TEXELS)) < shadow_place.z + 2.0;
+    float sunlit = lerp(lerp(in_sun.w, in_sun.z, shadow_blend.x), lerp(in_sun.x, in_sun.y, shadow_blend.x), shadow_blend.y);
+#if OCEAN_KIND == OCEAN_HIGH_QUALITY
+    sunlit = shadow_rate * lerp(1.0, sunlit, PastCascades(view_z));
+#endif
+
+    // The reflection: the mean over four facets, a quarter of the unresolved
+    // slopes each. The waves' slopes leave out the detail map, whose tiling
+    // shows as a weave in a reflection. Where other waves hide what a facet in
+    // sight reflects, more so the lower it is, they show little of its light.
+    float3 reflected = 0.0;
+    float reflectance = 0.0;
+    const float eye_masking = 1.0 + WaveMasking(rise, OCEAN_SLOPE_VARIANCE);
+    // The means of a normal distribution's quarters.
+    const float4 facet_offsets = float4(-1.271, -0.325, 0.325, 1.271);
+    [unroll]
+    for (int side = 0; side < 4; ++side) {
+      const float2 facet_slope = sea_slope + toward_eye * (hidden_slope * narrowing * facet_offsets[side]);
+      const float3 facet = normalize(float3(facet_slope.x, 1.0, facet_slope.y));
+      const float share = 0.25 * WaterReflectance(saturate(dot(facet, -eye_direction)));
+      float3 facet_mirror = reflect(eye_direction, facet);
+      facet_mirror.y = max(facet_mirror.y, 1e-3);
+      const float passed = eye_masking / (eye_masking + WaveMasking(facet_mirror.y / max(length(facet_mirror.xz), 1e-3), OCEAN_SLOPE_VARIANCE));
+      const float3 sky = sky_environment.SampleLevel(g_samplerAnisotropic_Clamp, SkyEnvironmentUv(normalize(facet_mirror)), log2(hidden_slope * SKY_TEXELS_PER_RADIAN)).rgb;
+      reflected += lerp(structure_light[side / 2], sky, sky_seen[side / 2]) * share * lerp(WAVE_SECOND_BOUNCE, 1.0, passed);
+      reflectance += share;
+    }
+
+    // The sun's or moon's reflection, which the map leaves out, off the share of
+    // the same slopes that the waves hide from neither the eye nor the light. It
+    // is out from sunset until the light is the moon's, as the game's is.
+    const float3 glint_facet = normalize(sun_direction - eye_direction);
+    const float glint_rise = max(glint_facet.y, 0.01);
+    const float2 glint_offset = glint_facet.xz / glint_rise - patch_slope - glint_slope;
+    // The surface in view over the level sea's, at the patch's slope here.
+    const float facing = dot(patch_slope, toward_eye) - rise;
+    const float in_view = 0.5 * (facing + sqrt(facing * facing + TWO_OVER_PI * unshown)) * level_length;
+    const float sun_level = max(length(sun_direction.xz), 1e-3);
+    const float sun_masking = WaveMasking(max(sun_direction.y, 1e-3) / sun_level, OCEAN_SLOPE_VARIANCE);
+    const float glint_passed = eye_masking / (eye_masking + sun_masking);
+    specular = sun_color * (sunlit * saturate(4.0 * day_and_night * day_and_night) * glint_passed * SunReflection(glint_rise, dot(glint_offset, glint_offset), max(glint_hidden, WATER_LEAST_VARIANCE), in_view, saturate(dot(glint_facet, sun_direction))));
+
+    // The sun's light in the water: what each wave's face takes in, and what
+    // comes through the waves toward the eye, more at the crests. The weights are
+    // fitted to sunlight traced through the patch.
+    const float3 sun_in_water = sun_color * sunlit / (1.0 + sun_masking);
+    const float face_rise = sun_direction.y - dot(sea_slope, sun_direction.xz);
+    const float face_light = 0.5 * (face_rise + sqrt(face_rise * face_rise + TWO_OVER_PI * hidden * sun_level * sun_level));
+    const float toward_sun = 0.5 + 0.5 * dot(eye_direction, sun_direction);
+    const float through = toward_sun * toward_sun * sqrt(saturate(sun_direction.y));
+    const float3 sky_light = SkyLevelLight(sky_level) * sky_seen.z;
+    // Foam lies where the game's masks and noise put it, and wears from a dense
+    // cover to lace: the noise texture, a photo of foam, at two real sizes shows
+    // where it is brighter than the foam is worn. Past what a pixel resolves the
+    // mean cover stands in.
+    float breaking = (crests.y + 0.15 * saturate(crests.x - 1.0)) * smoothstep(0.2, 0.8, noise.z) - lerp(OCEAN_FOAM_THRESHOLDS.x, OCEAN_FOAM_THRESHOLDS.y, foam_amount);
+#if OCEAN_KIND == OCEAN_HIGH_QUALITY
+    breaking += 0.3 * contact;
+#endif
+    const float foamy = saturate(breaking / 0.7);
+    const float2 foam_place = uv * 3.56 + perlin_movement * foam_velocity * 2.0;
+    const float froth = noise_texture.Sample(g_samplerAnisotropic_Wrap, float2(dot(foam_place, float2(2.48, -1.86)), dot(foam_place, float2(1.86, 2.48)))).z;
+    const float lace = lerp(noise_texture.Sample(g_samplerAnisotropic_Wrap, foam_place).z, froth, 0.3);
+    float cover = lerp(0.97 * smoothstep(0.22, 1.18, foamy), smoothstep(1.0 - foamy, 1.6 - foamy, lace), saturate(1.5 - 30.0 * footprint));
+    cover = lerp(lerp(OCEAN_FOAM_COVERS.x, OCEAN_FOAM_COVERS.y, foam_amount), cover, saturate(2.0 - 2.0 * footprint));
+    // The bubbles reach farther around the breaking crests than the foam.
+    const float bubbles = saturate((breaking + 0.05) / 0.5);
+    lit = (OCEAN_BODY_COLOR + OCEAN_BUBBLE_COLOR * bubbles * bubbles) * (sky_light + sun_in_water * 0.75 * face_light)
+          + OCEAN_THROUGH_COLOR * sun_in_water * through * (0.27 + 1.48 * crests.x);
+    lit = lit * (1.0 - reflectance) + reflected + specular;
+    lit = lerp(lit, OCEAN_FOAM_COLOR * (0.5 + 0.86 * froth) * (sky_light + sun_in_water * face_light), cover);
   }
-  float3 color = specular * saturate(1 - 12 * foam_intensity) + lit;
   const float4 fog = FogAt(pixel, view_z, true);
-  color = color * fog.w + fog.xyz;
-  color = EncodeSrgb(ApplyTppTonemap(color, tonemap_param));
+  lit = EncodeSrgb(ApplyTppTonemap(lit * fog.w + fog.xyz, tonemap_param));
 
 #if OCEAN_KIND == OCEAN_HIGH_QUALITY
   const float alpha = saturate((SceneViewZ(screen_uv) - view_z) / 2.0f);
 #else
   const float alpha = far_rate;
 #endif
-  output0 = float4(color * alpha, alpha);
+  output0 = float4(lit * alpha, alpha);
   output1 = output0;
 }
 

@@ -144,8 +144,10 @@ enum class Entry : uint8_t {
   TERRAIN_DECAL_DRAW_ON_JOB,
   TERRAIN_DECAL_SET_INPUT,
   TERRAIN_DECAL_SET_INPUT_RETURN,
-  // The scroll of the river materials' textures (engine/river_scroll.hpp).
+  // The scroll of the river materials' textures, and the rain
+  // (engine/river_scroll.hpp).
   RIVER_SCROLL_UPDATE,
+  WEATHER_RAIN_STRENGTH,
   // The 2D object being drawn and the screen fade's object (engine/draw_2d.hpp).
   DRAW_2D_RENDERER_DRAW_OBJECT,
   FADE_IO_GET_INSTANCE,
@@ -298,6 +300,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT, .name = "fox::gr::dg::BuildTerrainDecalJob::SetInputBuildParameters", .rva = 0x2D18D0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48"},
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob: return from SetInputBuildParameters", .rva = 0x2755CAu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
     {.entry = Entry::RIVER_SCROLL_UPDATE, .name = "tpp::ef::PrimRiverModelUvScrollParam::Update", .rva = 0x6E9110u, .bytes = "40 53 48 83 EC 40 0F 28 C1 0F 29 74 24 30 F3 0F 10 35 ?? ?? ?? ?? 48 8B D9 F3 0F 59 41 10"},
+    {.entry = Entry::WEATHER_RAIN_STRENGTH, .name = "tpp::ef::Utility::GetWeatherRainStrength", .rva = 0x6ADD80u, .bytes = "48 83 EC 28 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 35 F3 0F 10 88 D8 0E 00 00 0F 57 D2 F3 0F 5C 0D"},
     {.entry = Entry::DRAW_2D_RENDERER_DRAW_OBJECT, .name = "fox::gr::dg::plugins::Draw2DRenderer::DrawObject", .rva = 0x2E6BE0u, .bytes = "48 89 5C 24 10 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B 5B 40 48 8B 5B 10"},
     {.entry = Entry::FADE_IO_GET_INSTANCE, .name = "fox::gk::FadeIo::GetInstance", .rva = 0x458570u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
     {.entry = Entry::FADE_IO_SINGLETON, .name = "fox::gk::FadeIo::m_singleton", .rva = 0x2BA33A0u},

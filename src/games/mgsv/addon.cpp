@@ -515,9 +515,10 @@ void OnPresent(
       if (mgsv::water::enhanced.exchange(water_enhanced, std::memory_order_acq_rel) && !water_enhanced) {
         mgsv::water::Destroy();
       }
-      mgsv::water::MarkCubeSkies(queue->get_immediate_command_list());
-      // Flowing water's motion vectors need the engine's scroll steps; the
-      // hook goes in the first time Water is Enhanced.
+      mgsv::water::MakeTextureMaps(queue->get_immediate_command_list());
+      mgsv::engine::river_scroll::AdvanceClock();
+      // Flowing water's motion vectors and the rain on rivers need the engine's
+      // scroll steps; the hook goes in the first time Water is Enhanced.
       static bool river_scroll_tried = false;
       if (water_enhanced && !std::exchange(river_scroll_tried, true)) {
         mgsv::engine::river_scroll::Install();

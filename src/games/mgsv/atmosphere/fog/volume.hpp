@@ -159,7 +159,7 @@ struct State {
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, FOG_DRAW_RANGES.size()> fog_constants;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> engine_volume;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_occlusion;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_cover;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_map;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cloud_shadow;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> world_shadow_mask;
@@ -349,7 +349,7 @@ inline void Destroy() {
   state.fog_constants = {};
   state.sun_constants = {};
   state.engine_volume.Reset();
-  state.rain_occlusion.Reset();
+  state.rain_cover.Reset();
   state.shadow_map.Reset();
   state.cloud_shadow.Reset();
   state.world_shadow_mask.Reset();
@@ -422,11 +422,11 @@ inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material
   // Keep the main view's draw inputs for the passes that fill its volume.
   const auto owner = engine::views::GetScope().owner;
   if (!fog_material || !volumetric.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return true;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_occlusion;
-  context->PSGetShaderResources(0u, 1u, &rain_occlusion);
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_cover;
+  context->PSGetShaderResources(0u, 1u, &rain_cover);
   const std::unique_lock lock(state.mutex);
-  if (rain_occlusion == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
-  state.rain_occlusion = std::move(rain_occlusion);
+  if (rain_cover == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
+  state.rain_cover = std::move(rain_cover);
   state.engine_volume = texture;
   state.fog_scenes.Add(owner.scene);
   return true;
@@ -970,7 +970,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
           {state.light_bins_output.Get()},
           (((description.Width / 32u) + BIN_CELLS - 1u) / BIN_CELLS) * (128u / BIN_SLICES), ((description.Height / 4u) + BIN_CELLS - 1u) / BIN_CELLS);
       run(state.local_lights_shader.Get(),
-          {nullptr, nullptr, nullptr, state.estimate_input.Get(), state.rain_occlusion.Get(), nullptr, nullptr, lights.Get(), state.light_bins_input.Get(),
+          {nullptr, nullptr, nullptr, state.estimate_input.Get(), state.rain_cover.Get(), nullptr, nullptr, lights.Get(), state.light_bins_input.Get(),
            state.spot_shadow_records_input.Get(), state.spot_shadows_input.Get()},
           {state.local_estimate_output.Get()}, description.Width, description.Height);
     }
@@ -984,7 +984,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         (((description.Height / 4u) + HISTORY_BLOCK_CELLS - 1u) / HISTORY_BLOCK_CELLS) * HISTORY_BLOCK_CELLS);
     // One thread per screen column: 32 x 4 tiles of them make the volume.
     run(state.volume_shader.Get(),
-        {nullptr, nullptr, state.visibility_inputs[result].Get(), state.estimate_input.Get(), state.rain_occlusion.Get(), nullptr,
+        {nullptr, nullptr, state.visibility_inputs[result].Get(), state.estimate_input.Get(), state.rain_cover.Get(), nullptr,
          lights != nullptr ? state.local_light_inputs[result].Get() : nullptr},
         {state.volume_output.Get()}, description.Width / 32u, description.Height / 4u);
     // The particle ports' copy of this frame's visibility.

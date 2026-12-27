@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <shared_mutex>
 #include <span>
+#include <tuple>
 #include <utility>
 
 #include <embed/shaders.h>
@@ -474,9 +475,16 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
   }
   // Both shaders that fill the fog volume keep running; their draw's viewport
   // is widened to the volume's created size. Only VolFog_TppVolFog (0x99BEE81F)
-  // draws with the fog material the mod's volume pass reads.
+  // draws with the fog material the mod's volume pass and the water read.
   for (const uint32_t hash : {0x99BEE81Fu, 0xD76ECA29u}) {
-    shaders.emplace(hash, renodx::mods::shader::CustomShader{.crc32 = hash, .on_inject = [](auto*) { return false; }, .on_draw = [hash](auto* cmd_list) { return mgsv::atmosphere::fog::OnVolumeDraw(cmd_list, hash == 0x99BEE81Fu); }, .on_drawn = &mgsv::atmosphere::fog::OnVolumeDrawn});
+    shaders.emplace(hash, renodx::mods::shader::CustomShader{
+                              .crc32 = hash,
+                              .on_inject = [](auto*) { return false; },
+                              .on_draw = [fog_material = hash == 0x99BEE81Fu](auto* cmd_list) {
+                                if (fog_material) mgsv::water::OnFogDraw(cmd_list);
+                                return mgsv::atmosphere::fog::OnVolumeDraw(cmd_list, fog_material); },
+                              .on_drawn = &mgsv::atmosphere::fog::OnVolumeDrawn,
+                          });
   }
   // Lit particles the game draws without the sun's shadow maps (the NS and
   // Fast variants of Prim_Poly_Lit* that read the fog volume). Their ports
@@ -515,14 +523,20 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                             });
     }
   }
-  // The Fourier ocean, each port under its shader's two hashes.
-  for (const auto& [hashes, code] : std::to_array<std::pair<std::array<uint32_t, 2>, std::span<const uint8_t>>>({
-           {{0x1A96649Eu, 0xBA3880D3u}, __0x1A96649E},  // Primitive_TppFourierOceanHQ
-           {{0x42D27394u, 0xE2A104C7u}, __0x42D27394},  // Primitive_TppFourierOceanLQ
-           {{0xEBCBED4Eu, 0xE4387947u}, __0xEBCBED4E},  // Primitive_TppFourierOceanFill
+  // The Fourier ocean, each port under its shader's two hashes, and whether it
+  // reads the scene's depth.
+  for (const auto& [hashes, code, reads_scene_depth] : std::to_array<std::tuple<std::array<uint32_t, 2>, std::span<const uint8_t>, bool>>({
+           {{0x1A96649Eu, 0xBA3880D3u}, __0x1A96649E, true},   // Primitive_TppFourierOceanHQ
+           {{0x42D27394u, 0xE2A104C7u}, __0x42D27394, true},   // Primitive_TppFourierOceanLQ
+           {{0xEBCBED4Eu, 0xE4387947u}, __0xEBCBED4E, false},  // Primitive_TppFourierOceanFill
        })) {
     for (const uint32_t hash : hashes) {
-      shaders.emplace(hash, renodx::mods::shader::CustomShader{.crc32 = hash, .code = code, .on_draw = &mgsv::water::OnOceanDraw, .on_drawn = &mgsv::water::OnWaterDrawn});
+      shaders.emplace(hash, renodx::mods::shader::CustomShader{
+                                .crc32 = hash,
+                                .code = code,
+                                .on_draw = [reads_scene_depth](auto* cmd_list) { return mgsv::water::OnOceanDraw(cmd_list, reads_scene_depth); },
+                                .on_drawn = &mgsv::water::OnWaterDrawn,
+                            });
     }
   }
   // The terrain depth and shadow draws (NewTerrain_Depth, NewTerrain_Shadow

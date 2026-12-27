@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'LiveShaders', 'Screenshot')]
     [string]$Action = 'Status',
-    [ValidateSet('Reflections', 'Bend', 'ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Reconstruction')]
+    [ValidateSet('Reflections', 'Bend', 'ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Pixels', 'Reconstruction')]
     [string]$Feature = 'Reflections',
     [ValidateSet('Default', 'NoStabilization', 'SpatialOnly', 'TrackingPrepassOnly', 'ShortHistory')]
     [string]$DenoiserMode = 'Default',
@@ -52,7 +52,8 @@ $shaderRoot = Join-Path $repoRoot 'src/games/mgsv/lighting/reflections'
 if ($Feature -eq 'Bend') { $shaderRoot = Join-Path $repoRoot 'src/games/mgsv/lighting/shadows/contact' }
 if ($Feature -eq 'ShadowPixels') { $shaderRoot = Join-Path $repoRoot 'src/games/mgsv/lighting/native' }
 if ($Feature -eq 'ReflectionPixels') { $shaderRoot = Join-Path $repoRoot 'src/games/mgsv' }
-if ($Feature -eq 'MaterialPixels') { $shaderRoot = Join-Path $repoRoot 'src/games/mgsv' }
+if ($Feature -in @('MaterialPixels', 'Pixels')) { $shaderRoot = Join-Path $repoRoot 'src/games/mgsv' }
+$pixelFeatures = @('ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Pixels')
 if ($Feature -eq 'Reconstruction') { $shaderRoot = Join-Path $repoRoot 'src/games/mgsv/reconstruction' }
 if (!$SourceDirectory) { $SourceDirectory = $shaderRoot }
 $requestId = [Guid]::NewGuid().ToString('N')
@@ -161,7 +162,7 @@ try {
                 if ($status.reconstruction.pending) { throw 'A reconstruction update is still pending.' }
                 $Generation = [uint32]([uint64]$status.reconstruction.revision + 1)
             }
-            if ($Feature -in @('ShadowPixels', 'ReflectionPixels', 'MaterialPixels')) { $Generation = [uint32]([uint64]$status.pixel_revision + 1) }
+            if ($Feature -in $pixelFeatures) { $Generation = [uint32]([uint64]$status.pixel_revision + 1) }
             if ($Feature -eq 'ReflectionPixels' -and !$status.reflection_pixel_reload_supported) {
                 throw 'The loaded probe cannot reload reflection compositors. Install the updated probe during a later game exit.'
             }
@@ -227,11 +228,16 @@ try {
                 $passes = $selected
             }
         }
+        if ($Feature -eq 'Pixels') {
+            # Any pixel shader the mod embeds, by the hash of the game's shader it replaces.
+            if (!$PixelShader) { throw 'Pixels requires -PixelShader.' }
+            $passes = @($PixelShader | ForEach-Object { '0x' + $_.Substring(2).ToUpperInvariant() })
+        }
         foreach ($pass in $passes) {
             $filename = "$pass.cs_5_0.hlsl"
             $target = 'cs_5_0'
             if ($Feature -eq 'Reflections' -and $pass -ne 'record_reflection_scene') { $target = 'cs_6_8'; $filename = "$pass.$target.hlsl" }
-            if ($Feature -in @('ShadowPixels', 'ReflectionPixels', 'MaterialPixels')) { $filename = "$pass.ps_5_0.hlsl"; $target = 'ps_5_0' }
+            if ($Feature -in $pixelFeatures) { $filename = "$pass.ps_5_0.hlsl"; $target = 'ps_5_0' }
             $source = Join-Path $SourceDirectory $filename
             $includeRoot = $shaderRoot
             if (!(Test-Path -LiteralPath $source)) { $source = Join-Path $shaderRoot $filename }
@@ -244,7 +250,7 @@ try {
                 $source = Join-Path $SourceDirectory 'sun_environment_capture.ps_5_0.hlsl'
                 if (!(Test-Path -LiteralPath $source)) { $source = Join-Path $shaderRoot 'sun_environment_capture.ps_5_0.hlsl' }
             }
-            if ($Feature -in @('ReflectionPixels', 'MaterialPixels')) {
+            if ($Feature -in @('ReflectionPixels', 'MaterialPixels', 'Pixels')) {
                 $matches = @(Get-ChildItem -LiteralPath $shaderRoot -Recurse -Filter "*_${pass}.ps_5_0.hlsl")
                 if ($matches.Count -ne 1) { throw "Expected one source shader for $pass." }
                 $includeRoot = $matches[0].DirectoryName
@@ -285,7 +291,7 @@ try {
             }
             $bytes = [IO.File]::ReadAllBytes($object)
             $records += [ordered]@{ file = "$pass.cso"; bytes = $bytes.Length; crc32 = [MgsvProbe.Bytecode]::Crc32($bytes); sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $object).Hash; source = $source }
-            if ($Feature -in @('ShadowPixels', 'ReflectionPixels', 'MaterialPixels')) { $records[-1].hash = [Convert]::ToUInt32($pass.Substring(2), 16) }
+            if ($Feature -in $pixelFeatures) { $records[-1].hash = [Convert]::ToUInt32($pass.Substring(2), 16) }
         }
         $bundle = Join-Path $OutputDirectory 'bundle.json'
         [IO.File]::WriteAllText($bundle, ([ordered]@{ generation = $Generation; settings_bytes = $settingsBytes; shaders = $records } | ConvertTo-Json -Depth 10))
@@ -297,7 +303,7 @@ try {
             $status = Send-Control @{ action = 'reload-reconstruction'; expected_revision = $status.reconstruction.revision; bundle = $bundle }
         } elseif ($Feature -eq 'Bend') {
             $status = Send-Control @{ action = 'reload-bend'; expected_revision = $status.bend_revision; bundle = $bundle }
-        } elseif ($Feature -in @('ShadowPixels', 'ReflectionPixels', 'MaterialPixels')) {
+        } elseif ($Feature -in $pixelFeatures) {
             $status = Send-Control @{ action = 'reload-pixels'; expected_revision = $status.pixel_revision; bundle = $bundle }
         } else {
             $status = Send-Control @{ action = 'reload-dx12-reflections'; expected_revision = $status.dx12_reflections.revision; bundle = $bundle }
@@ -380,7 +386,7 @@ try {
             $built = & cmake --build (Join-Path $repoRoot 'build') --config Release --target mgsv-shaders 2>&1
             if ($LASTEXITCODE -ne 0) { throw ('Shader build failed: ' + (($built | Select-String 'error' | Select-Object -First 5 | ForEach-Object Line) -join ' | ')) }
         }
-        $names = @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_history', 'fog_terrain_heights', 'fog_terrain_shadow', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow', 'sky_environment', 'sky_change', 'sky_transmittance', 'sky_multiple_scattering', 'sky_view', 'panorama')
+        $names = @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_history', 'fog_terrain_heights', 'fog_terrain_shadow', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow', 'sky_environment', 'sky_change', 'sky_transmittance', 'sky_multiple_scattering', 'sky_view', 'panorama', 'panorama_cover', 'panorama_shadow')
         $status = Send-Control @{ action = 'live-shaders'; shaders = $names }
     } elseif ($Action -eq 'Lua') {
         # Runs -Code on the game's script state at its next Lua call and returns
@@ -498,8 +504,8 @@ try {
     } elseif ($Action -eq 'Profile') {
         $status = Send-Control @{ action = 'profile-shadows' }
     } elseif ($Action -eq 'Restore') {
-        $operation = switch ($Feature) { 'Bend' { 'restore-bend' } 'ShadowPixels' { 'restore-pixels' } 'ReflectionPixels' { 'restore-pixels' } 'MaterialPixels' { 'restore-pixels' } 'Reconstruction' { 'restore-reconstruction' } default { 'restore-dx12-reflections' } }
-        $expectedRevision = switch ($Feature) { 'Bend' { $status.bend_revision } 'ShadowPixels' { $status.pixel_revision } 'ReflectionPixels' { $status.pixel_revision } 'MaterialPixels' { $status.pixel_revision } 'Reconstruction' { $status.reconstruction.revision } default { $status.dx12_reflections.revision } }
+        $operation = switch ($Feature) { 'Bend' { 'restore-bend' } 'ShadowPixels' { 'restore-pixels' } 'ReflectionPixels' { 'restore-pixels' } 'MaterialPixels' { 'restore-pixels' } 'Pixels' { 'restore-pixels' } 'Reconstruction' { 'restore-reconstruction' } default { 'restore-dx12-reflections' } }
+        $expectedRevision = switch ($Feature) { 'Bend' { $status.bend_revision } 'ShadowPixels' { $status.pixel_revision } 'ReflectionPixels' { $status.pixel_revision } 'MaterialPixels' { $status.pixel_revision } 'Pixels' { $status.pixel_revision } 'Reconstruction' { $status.reconstruction.revision } default { $status.dx12_reflections.revision } }
         $status = Send-Control @{ action = $operation; expected_revision = $expectedRevision }
     }
 

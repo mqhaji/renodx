@@ -2,11 +2,9 @@
 #ifndef SRC_GAMES_MGSV_WATER_WATER_COMMON_HLSLI_
 #define SRC_GAMES_MGSV_WATER_WATER_COMMON_HLSLI_
 
-// What the game's river and ocean shaders (river.hlsli, ocean.hlsli) have in
-// common: their samplers, the scene's fog volume, depth and sun shadow atlas,
-// and the nodes of the game's shader library that both families use. The math
-// is the game's, step for step. With them, the inputs the mod adds to both on
-// Enhanced.
+// What the river and ocean shaders (river.hlsli, ocean.hlsli) have in common:
+// the game's samplers, inputs and shader library nodes, whose math is the
+// game's step for step, and what the mod adds to both on Enhanced.
 
 #include "../atmosphere/fog/fog_read.hlsli"
 #include "./water_constants.hlsli"
@@ -15,16 +13,58 @@ SamplerState g_samplerPoint_Clamp : register(s9);
 SamplerState g_samplerLinear_Wrap : register(s10);
 SamplerState g_samplerLinear_Clamp : register(s11);
 SamplerState g_samplerAnisotropic_Wrap : register(s12);
+// With DLSS or FSR, the samplers that the game's shader reads at automatic
+// levels carry a mip bias (reconstruction/mip_bias.hpp), which Direct3D adds to
+// SampleLevel's level too. The levels the mod chooses are read through samplers
+// that shader leaves alone: this one, and on rivers the one above. At a chosen
+// level their filter is linear.
+SamplerState g_samplerAnisotropic_Clamp : register(s13);
 SamplerComparisonState g_samplerComparisonLess_Linear_Clmap : register(s15);
 
 Texture2D<float4> fog_volume : register(t12);
 Texture2D<float4> depth_texture : register(t13);
 Texture2D<float4> shadow_atlas : register(t14);
-// On Enhanced (water.hpp), unbound without them: the sky environment map and
+// Bound on Enhanced only (AddedInput in water.hpp): the sky environment map and
 // its level texels (sky/sky_environment.cs_5_0.hlsl), and the clouds' shadow.
 Texture2D<float4> sky_environment : register(t17);
 Texture2D<float4> sky_level : register(t18);
 Texture2D<float> cloud_shadow_map : register(t19);
+
+static const float TWO_OVER_PI = 0.63662;
+// The sky environment map's texels per radian, about.
+static const float SKY_TEXELS_PER_RADIAN = 72.0;
+// The least variance of the slopes that blurs a reflection of the sun, or the
+// sky's on the sea, so that calm water does not sparkle.
+static const float WATER_LEAST_VARIANCE = 0.0004;
+
+// Fresnel's equations for water (1.34, whose square less one is 0.7956): the
+// share of the light it reflects, by the cosine of the angle to its normal.
+float WaterReflectance(float cosine) {
+  const float refracted = sqrt(0.7956 + cosine * cosine);
+  const float across = (refracted - cosine) / (refracted + cosine);
+  const float along = (cosine * (refracted + cosine) - 1.0) / (cosine * (refracted - cosine) + 1.0);
+  return 0.5 * across * across * (1.0 + along * along);
+}
+
+// Smith's function for Gaussian slopes of a variance along any direction: the
+// waves leave 1 / (1 + it) of the surface that faces along a direction in sight
+// from there, and 1 / (1 + the sum) in sight from two. rise: the direction's
+// height over its level length.
+float WaveMasking(float rise, float variance) {
+  return 0.5 * (sqrt(1.0 + TWO_OVER_PI * variance / max(rise * rise, 1e-8)) - 1.0);
+}
+
+// The sun's or moon's reflection over what a white level surface under it
+// shows: its light off the facets that turn it to the eye, by their share of
+// the slopes (Cox and Munk 1954). half_rise: the height of the half vector
+// between the light and the eye over the surface's plane. slope_offset: how far
+// that facet's slope is from the slope the pixel shows. variance: that of the
+// slopes around it, along any direction. in_view: the cosine to the eye
+// over the share of the facets in sight.
+float SunReflection(float half_rise, float slope_offset_squared, float variance, float in_view, float light_cosine) {
+  return WaterReflectance(light_cosine) * exp(-0.5 * slope_offset_squared / variance)
+         / (8.0 * variance * half_rise * half_rise * half_rise * half_rise * in_view);
+}
 
 // DecodeNormalTexture: a normal map with x in alpha and y in green.
 float3 DecodeHnmNormal(float4 color) {
@@ -33,6 +73,13 @@ float3 DecodeHnmNormal(float4 color) {
   const float tmp = saturate(1.0 - normal.x * normal.x - normal.y * normal.y) + 0.0001;
   normal.z = tmp * rsqrt(tmp);
   return normal;
+}
+
+// How far the sun's cascades have faded out with distance.
+float PastCascades(float view_z) {
+  const float inverse_fade_range = g_psLight.m_lightParams[8].x;
+  const float negative_fade_ratio = g_psLight.m_lightParams[8].y;
+  return saturate((view_z + negative_fade_ratio) * inverse_fade_range);
 }
 
 // NGetShadow: one comparison tap of the sun's cascade atlas, faded out with
@@ -79,10 +126,7 @@ float CascadeShadow(float4 shadow_position, float view_z) {
   shadow_uv.xy += half_texel;
   const float lit = 1.0 - shadow_atlas.SampleCmp(g_samplerComparisonLess_Linear_Clmap, shadow_uv.xy, shadow_uv.z);
 
-  const float inverse_fade_range = g_psLight.m_lightParams[8].x;
-  const float negative_fade_ratio = g_psLight.m_lightParams[8].y;
-  const float fade = (view_z + negative_fade_ratio) * inverse_fade_range;
-  const float shadow = lerp(lit * lit, 1.0, saturate(fade));
+  const float shadow = lerp(lit * lit, 1.0, PastCascades(view_z));
   return saturate(shadow - g_psLight.m_lightParams[8].w);
 }
 

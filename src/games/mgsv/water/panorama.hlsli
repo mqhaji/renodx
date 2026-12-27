@@ -12,6 +12,16 @@
 // (PanoramaLight), and in alpha its distance from the camera: PANORAMA_SKY
 // where the sky showed, 0 where nothing has shown yet.
 static const float PANORAMA_SKY = 60000.0;
+static const float PANORAMA_TEXELS_PER_RADIAN = 290.0;
+// The side of the panorama's cover (panorama_cover.cs_5_0.hlsl), with its
+// border, over the panorama's.
+static const float PANORAMA_COVER_SPAN = 1.5;
+
+// The structures' shadow on the sea (panorama_shadow.cs_5_0.hlsl): the texels
+// along its side, and what one spans across the sun's light, to the side and
+// upward.
+static const int SEA_SHADOW_TEXELS = 1024;
+static const float2 SEA_SHADOW_TEXEL_UNITS = float2(2.4, 1.6);
 
 // What a ray through the panorama finds (MarchPanorama).
 #define PANORAMA_UNKNOWN 0
@@ -24,6 +34,36 @@ static const float PANORAMA_SKY = 60000.0;
 // the screen.
 float3 PanoramaLight() {
   return max((g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz + g_psObject.m_localParam[1].xyz * saturate(g_psObject.m_localParam[0].y)) * g_psScene.m_exposure.z, 1e-3);
+}
+
+// The sky's light over pi on level ground, exposed, from the sky environment
+// map's level texels: their three matrices at the world's up
+// (sky/sky_environment.cs_5_0.hlsl).
+float3 SkyLevelLight(Texture2D<float4> sky_level) {
+  float3 light;
+  [unroll]
+  for (int channel = 0; channel < 3; ++channel) {
+    light[channel] = dot(sky_level.Load(int3(3 + 4 * channel, 0, 0)).zw + sky_level.Load(int3(4 + 4 * channel, 0, 0)).zw, 1.0);
+  }
+  return max(light, 0.0) * g_psScene.m_exposure.z;
+}
+
+// The light the panorama's is kept over in place of PanoramaLight where the
+// sea updates it, whose draws' constants hold no ambient light.
+float3 SeaPanoramaLight(Texture2D<float4> sky_level) {
+  return max(SkyLevelLight(sky_level), 1e-3);
+}
+
+// Where a point lies in the structures' shadow map: its place in texels, and how
+// far toward the sun it is, above zero. The map moves with the camera in whole
+// texels, so that the shadows' edges hold still.
+float3 SeaShadowPosition(float3 world_position, float3 sun_direction) {
+  const float3 side = normalize(float3(sun_direction.z, 0.0, -sun_direction.x));
+  const float3 up = cross(sun_direction, side);
+  const float2 center = floor(float2(dot(g_psScene.m_eyepos.xyz, side), dot(g_psScene.m_eyepos.xyz, up)) / SEA_SHADOW_TEXEL_UNITS);
+  return float3(
+      float2(dot(world_position, side), dot(world_position, up)) / SEA_SHADOW_TEXEL_UNITS - center + 0.5 * float(SEA_SHADOW_TEXELS),
+      dot(world_position - g_psScene.m_eyepos.xyz, sun_direction) + 8192.0);
 }
 
 // Whether a ray's point is behind the surface the panorama holds in the

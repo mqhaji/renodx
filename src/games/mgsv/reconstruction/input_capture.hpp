@@ -57,7 +57,7 @@ inline std::atomic<bool> probe_fill_only = false;
 // the result. Every check a record must pass is in this one list.
 inline Record BuildFrameInputsLocked(
     reshade::api::command_list* cmd_list,
-    const std::array<engine::render_targets::FrameImage, 4>& images,
+    const engine::render_targets::FrameImageArray& images,
     ValidatedFrameInputs* output) {
   using engine::render_targets::FrameTarget;
   auto* device = cmd_list->get_device();

@@ -23,7 +23,7 @@
 
 // The visibility pass's estimate, for the slab's thickness.
 Texture2D<float2> sun_estimate : register(t3);
-Texture2D<float4> rain_occlusion : register(t4);
+Texture2D<float4> rain_cover : register(t4);
 Texture2D<uint2> light_bins : register(t8);
 Texture2D<float> spot_shadows : register(t10);
 SamplerState linear_clamp : register(s0);
@@ -62,7 +62,7 @@ void main(uint3 id: SV_DispatchThreadID) {
   // sun's white number, so a lamp takes its largest channel; the term's
   // constant share goes evenly in every direction, as the third term's does,
   // and the rest by the lobe.
-  const float sharpness = FogLobeSharpness(rain_occlusion, linear_clamp);
+  const float sharpness = FogLobeSharpness(rain_cover, linear_clamp);
   const float lamp_forward = max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z));
   const float lamp_even = 0.0795774683 * (lamp_forward * fog_materials[0].y + fog_materials[3].w);
   // What the slab's fog takes from a lamp's light per unit of distance on its

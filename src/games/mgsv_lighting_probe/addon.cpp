@@ -43,7 +43,9 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -112,7 +114,6 @@ constexpr std::array REFLECTION_NAMES = {"reflection_trace", "reflection_tempora
 constexpr std::array SHADOW_PIXEL_HASHES = {0x0636037Au, 0x08292A5Eu, 0x0C708B4Bu, 0x1B5FA666u, 0x1D4DB9C5u, 0x22A2A1C6u, 0x246ED82Cu, 0x3AA3593Bu, 0x3AF9D807u, 0x4671E064u, 0x541068FCu, 0x5AFD2E17u, 0x699E8CD0u, 0x6C006674u, 0x712F7222u, 0x73783915u, 0x77FA7216u, 0x80F0A0BCu, 0x81D871E3u, 0x8E139033u, 0xA54AA716u, 0xB067B01Du, 0xB08273FDu, 0xCF3011AAu, 0xD3CF7256u, 0xD7F4F7B2u, 0xDB15C6F6u, 0xE82F8D58u, 0xFB8F891Fu};
 constexpr std::array MATERIAL_COMPOSITE_HASHES = {0x410AE8C5u, 0xC973024Du, 0xBDE1F4CDu, 0x6E29F0ABu, 0x2EA8F13Fu, 0x59B44963u};
 constexpr uint32_t AMBIENT_PIXEL_HASH = 0x844CE327u;
-constexpr uint32_t SH_PIXEL_HASH = 0x4FBDBB39u;
 constexpr std::array RAIN_MATERIAL_HASHES = {0x2C230875u, 0xC3538951u};
 constexpr std::array BEND_NAMES = {"bend_setup", "bend_clear", "bend_trace"};
 constexpr std::array SETTING_OFFSETS = {
@@ -305,6 +306,8 @@ struct State {
                                                                   {.hash = 0x2C230875u, .name = "0x2C230875", .label = "Rain material update"},
                                                                   {.hash = 0xC3538951u, .name = "0xC3538951", .label = "Rain material update without IR"}}};
   std::vector<PixelIdentity> material_producers;
+  // Every other shader the mod embeds for one of the game's hashes.
+  std::vector<PixelIdentity> embedded_shaders;
   bool armed = false;
   uint64_t armed_at = 0u;
   std::shared_ptr<void> capture_event;
@@ -596,6 +599,7 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
     reply["reflection_pixel_reload_supported"] = true;
     reply["material_pixel_reload_supported"] = true;
     reply["material_producer_reload_count"] = state.material_producers.size();
+    reply["embedded_shader_reload_count"] = state.embedded_shaders.size();
     reply["stability"] = mgsv_probe::stability::Status();
     reply["present_watch"] = mgsv_probe::present_watch::Status();
     reply["ownership"] = mgsv_probe::ownership::Status();
@@ -991,8 +995,6 @@ bool ProcessControl(const Json& command) {
         if (disassemble == nullptr) throw std::runtime_error("D3DDisassemble is unavailable");
         for (const auto& record : manifest.at("shaders")) {
           const auto hash = record.at("hash").get<uint32_t>();
-          const bool material_composite = std::ranges::find(MATERIAL_COMPOSITE_HASHES, hash) != MATERIAL_COMPOSITE_HASHES.end();
-          const bool ambient = hash == AMBIENT_PIXEL_HASH;
           bool material_producer = false;
           std::string identity_name;
           std::vector<uint8_t> reference_code;
@@ -1005,15 +1007,13 @@ bool ProcessControl(const Json& command) {
             } else if (const auto identity = std::ranges::find(state.pixel_shaders, hash, &PixelIdentity::hash); identity != state.pixel_shaders.end()) {
               identity_name = identity->name;
               reference_code = identity->bytecode;
+            } else if (const auto identity = std::ranges::find(state.embedded_shaders, hash, &PixelIdentity::hash); identity != state.embedded_shaders.end()) {
+              identity_name = identity->name;
+              reference_code = identity->bytecode;
             }
           }
+          if (identity_name.empty()) throw std::runtime_error("Pixel reload is limited to shaders the mod embeds");
           const bool rain_material = std::ranges::find(RAIN_MATERIAL_HASHES, hash) != RAIN_MATERIAL_HASHES.end();
-          const bool sky_material = hash == SH_PIXEL_HASH;
-          const bool shadow_light = std::ranges::find(SHADOW_PIXEL_HASHES, hash) != SHADOW_PIXEL_HASHES.end();
-          const bool reflection_composite = hash == 0xDC3A84C3u || hash == 0x93B69040u;
-          if (!material_composite && !ambient && !shadow_light && !reflection_composite && !material_producer && !rain_material && !sky_material) {
-            throw std::runtime_error("Pixel reload is limited to registered material and lighting shaders");
-          }
           if (std::ranges::find(requested_hashes, hash) != requested_hashes.end()) {
             throw std::runtime_error("Pixel shader bundle contains a duplicate identity");
           }
@@ -1491,18 +1491,11 @@ void LabelPixelShader(ID3D11PixelShader* shader, const void* bytecode, size_t si
   uint32_t hash = 0u;
   {
     const std::shared_lock lock(state.mutex);
-    for (const auto& known : state.pixel_shaders) {
+    const std::array<std::span<const PixelIdentity>, 3> identities = {state.pixel_shaders, state.material_producers, state.embedded_shaders};
+    for (const auto& known : identities | std::views::join) {
       if (known.hash == native_hash || (known.bytecode.size() == size && std::memcmp(bytecode, known.bytecode.data(), size) == 0)) {
         hash = known.hash;
         break;
-      }
-    }
-    if (hash == 0u) {
-      for (const auto& known : state.material_producers) {
-        if (known.hash == native_hash || (known.bytecode.size() == size && std::memcmp(bytecode, known.bytecode.data(), size) == 0)) {
-          hash = known.hash;
-          break;
-        }
       }
     }
   }
@@ -2736,10 +2729,24 @@ void OnInitDevice(reshade::api::device* device) {
       material_producers.push_back(std::move(pixel));
     }
     if (material_producers.empty()) throw std::runtime_error("host material registry is empty");
+    std::vector<PixelIdentity> embedded_shaders;
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+      const auto name = entry.path().stem().string();
+      if (entry.path().extension() != ".cso" || name.size() != 10u || !name.starts_with("0x")) continue;
+      uint32_t hash = 0u;
+      const auto parsed = std::from_chars(name.data() + 2u, name.data() + name.size(), hash, 16);
+      if (parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()
+          || std::ranges::find(pixels, hash, &PixelIdentity::hash) != pixels.end()
+          || std::ranges::find(material_producers, hash, &PixelIdentity::hash) != material_producers.end()) continue;
+      PixelIdentity shader = {.hash = hash, .name = name, .label = "Embedded shader"};
+      load_reference(&shader, true);
+      embedded_shaders.push_back(std::move(shader));
+    }
     {
       const std::unique_lock lock(state.mutex);
       state.pixel_shaders = std::move(pixels);
       state.material_producers = std::move(material_producers);
+      state.embedded_shaders = std::move(embedded_shaders);
     }
     ComPtr<ID3D11DeviceContext> deferred;
     if (FAILED(native->CreateDeferredContext(0u, &deferred))) throw std::runtime_error("cannot inspect deferred-context draw methods");
@@ -2982,6 +2989,7 @@ void Stop() {
     state.live_bend.reset();
     state.live_pixels.clear();
     state.material_producers.clear();
+    state.embedded_shaders.clear();
     state.velocity_vertex.Reset();
     state.velocity_vertex_revision = 0u;
     velocity_vertex_draws.store(0u, std::memory_order_relaxed);
