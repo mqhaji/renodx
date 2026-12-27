@@ -60,6 +60,7 @@
 #include "engine/image.hpp"
 #include "engine/level_of_detail.hpp"
 #include "engine/local_lights.hpp"
+#include "engine/module_check.hpp"
 #include "engine/motion_vectors.hpp"
 #include "engine/post_filter.hpp"
 #include "engine/render_targets.hpp"
@@ -433,6 +434,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       if (std::ranges::none_of(settings, [](auto* setting) { return setting->section == "Game Version"; })) {
         std::string unavailable;
         for (const auto& requirement : {
+                 mgsv::engine::module_check::REQUIREMENT,
                  mgsv::engine::views::REQUIREMENT,
                  mgsv::engine::render_targets::REQUIREMENT,
                  mgsv::engine::motion_vectors::REQUIREMENT,
@@ -533,6 +535,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::engine::draw_2d::Detach();
       mgsv::engine::game_frame::Detach();
       mgsv::engine::views::Shutdown();
+      mgsv::engine::module_check::Detach();
       reshade::unregister_overlay(nullptr, mgsv::licenses::DrawLicenses);
       reshade::unregister_event<reshade::addon_event::copy_resource>(mgsv::reconstruction::output_size::OnCopyResource);
       reshade::unregister_event<reshade::addon_event::copy_texture_region>(mgsv::presentation::output::ui_layer::OnCopyTextureRegion);
@@ -608,9 +611,10 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     mgsv::rendering::probe::transition.store(nullptr, std::memory_order_release);
     mgsv::rendering::probe::UseProbe(false);
   }
-  // Each feature's device, command list and resource callbacks. render_targets
-  // must hook at init_device, which runs inside device creation before the
-  // engine creates its first target.
+  // Each feature's device, command list and resource callbacks. module_check and
+  // render_targets must hook at init_device, which runs inside device creation,
+  // before the engine runs its check and creates its first target.
+  UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::engine::module_check::OnInitDevice);
   UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::engine::render_targets::OnInitDevice);
   UseEvent<reshade::addon_event::destroy_device>(fdw_reason, mgsv::engine::render_targets::OnDestroyDevice);
   UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::lighting::shadows::screen_space::OnInitDevice);

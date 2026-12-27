@@ -71,6 +71,10 @@ Preset Off selects Vanilla for Shadows, Global Illumination, Fog, Sky and Water 
 
 **UI Visibility**, under Output, selects Hide or Show for native menus, text, and HUD. This is a session control: it is not saved and starts at Show each launch. The RenoDX overlay remains available, and the game still handles menu input while hidden. Reset All and Preset Off select Show again.
 
+## Game executable
+
+The game checks its Direct3D functions at startup and closes without a message when ReShade has replaced them. The mod answers that check, so the original `mgsvtpp.exe` works and does not need to be edited. An executable already edited to skip the check works too, and so does another mod that edits or hooks the check. With ReShade but without this mod, or after a game update that the mod does not support yet, the original executable still closes at startup.
+
 ## Build and deploy
 
 Build the `mgsv` target through CMake Tools with the approved configuration. Builds may run while MGSV is open. Stop the game before deploying `renodx-mgsv.addon64` beside `mgsvtpp.exe`, then restart. Camera hooks remain installed until the process exits; do not unload or replace the addon while playing. Replace the DLSS DLL only with the game stopped too.

@@ -23,6 +23,9 @@ inline constexpr uint32_t IMAGE_TIMESTAMP = 0x6A4CB898u;
 inline constexpr uint32_t IMAGE_SIZE = 0xA01D000u;
 
 enum class Entry : uint8_t {
+  // The startup check for hooked graphics functions (engine/module_check.hpp).
+  DG_CHECK_MODULE_HOOK,
+
   // Renderer, view and command-list lifetimes (engine/views.hpp).
   RENDER_BUILD_RENDERING,
   DG_INIT_RENDER,
@@ -207,6 +210,9 @@ struct EntryInfo {
 };
 
 inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
+    // The startup check for hooked graphics functions (engine/module_check.hpp).
+    {.entry = Entry::DG_CHECK_MODULE_HOOK, .name = "fox::gr::dg::CheckModuleHook", .rva = 0x2B9BA0u, .bytes = "40 53 48 81 EC 60 04 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 40 04 00 00"},
+
     // Renderer, view and command-list lifetimes (engine/views.hpp).
     {.entry = Entry::RENDER_BUILD_RENDERING, .name = "fox::gr::Render::buildRendering", .rva = 0x1BEEC0u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24"},
     {.entry = Entry::DG_INIT_RENDER, .name = "fox::gr::dg::DgDx11::InitRender", .rva = 0x2496A0u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24"},

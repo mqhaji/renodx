@@ -20,6 +20,7 @@ The [render map](render-map.html) follows these owners through the native frame,
 | `rendering/camera_state.hpp` | The camera each scene was set up with, and the previous camera that passes reproject against |
 | `rendering/surface_record.hpp` | The water's depth and motion that the river draws leave for reconstruction |
 | `engine/views.hpp` | Native renderer/view ownership, worker handoff, and copied scopes for submitted addon work |
+| `engine/module_check.hpp` | The hook that answers the engine's startup check of the Direct3D functions, so the game starts with ReShade from an unedited executable |
 | `engine/render_targets.hpp` | Hooks on the engine's render target creation that make it create selected targets as RGBA16F, the private float images of depth of field and motion blur, the scene-role tag, and the engine's current scene, depth and velocity images for reconstruction |
 | `engine/motion_vectors.hpp` | Hooks that keep the engine drawing motion vectors without the game's motion blur, note which view builds drew them, and report each recorded camera-velocity pass to the lighting history |
 | `engine/post_filter.hpp` | The hook where the engine starts a view's post-processing, and its start and cut counts |
