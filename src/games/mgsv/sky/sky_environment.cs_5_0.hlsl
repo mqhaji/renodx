@@ -34,7 +34,9 @@
 // horizon, and below it level ground of the scene's color lit by the sky and
 // by the game's sun or moon light under the clouds' shadow at the camera, the
 // light its surfaces get. Texel 13: that ground's unexposed light, which the
-// next fill draws under the horizon.
+// next fill draws under the horizon. Texel 14: the unexposed light of the sea
+// under Mother Base's platforms, which takes the ground's place there; alpha is
+// the world height below which it does.
 
 #include "../atmosphere/clouds/cloud_march.hlsli"
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
@@ -115,6 +117,9 @@ cbuffer EnvironmentPass : register(b11) {
   // The fog passes' fog_exposure (fog_medium.hlsli), which is unbound with
   // Fog on Vanilla; 0 until it is known.
   float environment_fog_exposure;
+  // Texel 14's alpha (SEA_LIGHT_HEIGHT in sky/runtime.hpp), or below every
+  // surface on maps without platforms over the sea.
+  float environment_sea_light_height;
 }
 
 // The cloud draw's inLowEnergyTexture, inPotentialTexture and g_tex_fog.
@@ -144,6 +149,11 @@ static const float ENVIRONMENT_TEXELS = 256.0;
 // Directions over the upper hemisphere for the level texels, evenly by solid
 // angle, two per thread of the first group.
 static const uint LEVEL_DIRECTIONS = 128u;
+
+// The share of the light on the sea that its water, bubbles and foam give back
+// (water/ocean.hlsli), and that its surface mirrors of the sky's.
+static const float3 SEA_ALBEDO = float3(0.009, 0.014, 0.022);
+static const float SEA_SKY_REFLECTANCE = 0.06;
 
 groupshared float3 level_samples[LEVEL_DIRECTIONS];
 // Per thread of the first group, its two directions' part of the drawn map's
@@ -282,11 +292,18 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
   // under the horizon: only the constant and the vertical term see it.
   const float4 measured = ground_color.Load(int3(0, 0, 0));
   const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
-  const float3 ground = (measured.a > 0.0 ? measured.rgb : SKY_GROUND_ALBEDO)
-                        * (map_level + sun_light_color.rgb * m_exposure.z * saturate(toward_sun.y) * CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, 0.0, toward_sun));
+  const float sun_height = saturate(toward_sun.y);
+  const float3 sun_level = sun_light_color.rgb * m_exposure.z * sun_height * CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, 0.0, toward_sun);
+  const float3 ground = (measured.a > 0.0 ? measured.rgb : SKY_GROUND_ALBEDO) * (map_level + sun_level);
   light[0] += ground * (0.282095 * 2.0 * SKY_PI);
   light[2] -= ground * (0.488603 * SKY_PI);
   environment_level[uint2(13, 0)] = float4(ground / max(m_exposure.z, 1e-20), 1.0);
+  // The sea's share of the sun it mirrors is traced off the game's waves. The
+  // platforms keep part of the light off the water under them: half of the
+  // sky's, and more of the sun's the higher it stands (sky/README.md).
+  const float3 sea = (SEA_ALBEDO + SEA_SKY_REFLECTANCE) * 0.5 * map_level
+                     + (SEA_ALBEDO + 0.02 + 0.33 * pow(1.0 - sun_height, 3.0)) * (1.0 - 0.8 * sun_height) * sun_level;
+  environment_level[uint2(14, 0)] = float4(sea / max(m_exposure.z, 1e-20), environment_sea_light_height);
 
   // v = (0, 0, 1, 1): rows 2 and 3, columns 2 and 3. Exposed like the map.
   const float3 game_level = float3(dot(game_sky_light[2].zw + game_sky_light[3].zw, 1.0),

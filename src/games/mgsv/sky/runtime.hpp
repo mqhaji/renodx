@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <exception>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <numbers>
 #include <optional>
@@ -91,9 +92,13 @@ inline constexpr UINT GAME_TABLE_SLOT = 3u;
 // ENVIRONMENT_TEXELS in sky_environment.cs_5_0.hlsl.
 inline constexpr UINT ENVIRONMENT_TEXELS = 256u;
 inline constexpr UINT ENVIRONMENT_MIPS = 9u;
-// The level texel, the map's light, one 4x4 matrix per channel by rows, and
-// the ground's light.
-inline constexpr UINT ENVIRONMENT_LEVEL_TEXELS = 14u;
+// The level texel, the map's light, one 4x4 matrix per channel by rows, the
+// ground's light, and the light of the sea under Mother Base's platforms.
+inline constexpr UINT ENVIRONMENT_LEVEL_TEXELS = 15u;
+// The location ID of Mother Base, and the height below which its surfaces take
+// the sea's light from below in place of the ground's: its main decks'.
+inline constexpr uint16_t MOTHER_BASE_LOCATION = 50u;
+inline constexpr float SEA_LIGHT_HEIGHT = 0.f;
 // SKY_CHANGE_TEXELS in sky_change.cs_5_0.hlsl.
 inline constexpr UINT CHANGE_TEXELS = 32u;
 // The sky draw's cPSMaterial, for the map's flat floor and far fog, then, for
@@ -694,7 +699,10 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
     environment.shader_revision = revision;
   }
   if (environment.shader == nullptr) return;
-  const std::array<float, 4> pass_constants = {engine::sky_state::FogExposure()};
+  const std::array<float, 4> pass_constants = {
+      engine::sky_state::FogExposure(),
+      engine::sky_state::Get().location == MOTHER_BASE_LOCATION ? SEA_LIGHT_HEIGHT : std::numeric_limits<float>::lowest(),
+  };
   context->UpdateSubresource(environment.pass_constants.Get(), 0u, nullptr, pass_constants.data(), 0u, 0u);
   const std::array buffers = {
       draw_constants[0],

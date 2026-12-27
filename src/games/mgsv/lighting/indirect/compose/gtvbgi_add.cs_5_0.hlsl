@@ -63,7 +63,9 @@ cbuffer WithheldLight : register(b5) {
   float3 withheld_light;
 }
 // Texels 1 to 12: the physical sky's light in the same form
-// (sky/sky_environment.cs_5_0.hlsl); unbound unless the sky drew it.
+// (sky/sky_environment.cs_5_0.hlsl), 13 the light of the ground in it, and 14
+// that of the sea under Mother Base's platforms, with the height it reaches in
+// alpha; unbound unless the sky drew it.
 Texture2D<float4> physical_sky_light : register(t8);
 // The scene's albedo, and the mean of it over the ground in view, which the
 // physical sky's light takes as the ground's color
@@ -212,16 +214,25 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   const bool sky_drawn = relight_sky[3].w + relight_sky[7].w + relight_sky[11].w > 0.0;
   const bool adds_withheld_light = !sky_drawn && any(withheld_light > 0.0) && sky_light[3].w + sky_light[7].w + sky_light[11].w > 0.0;
   // Without a drawn sky it is the game's sky light plus the withheld light,
-  // evenly from above: radiance L from the upper half lights a surface with
-  // pi L (1 + up) / 2, and level ground with pi L.
+  // evenly from above. In the physical sky's, the sea takes the ground's place
+  // below the platforms' decks: at once for what faces down, and over 4 units
+  // for walls, which go on above them. Radiance L from the upper half (side 1)
+  // or the lower (-1) lights a surface with pi L (1 + side * up) / 2.
+  float3 even_radiance = 0.0;
+  float side = 1.0;
   if (adds_withheld_light) {
     relight_sky = sky_light;
-    [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
-      const float even_radiance = withheld_light[channel] / 3.14159265;
-      relight_sky[channel * 4u + 2u].w += 0.25 * even_radiance;
-      relight_sky[channel * 4u + 3u].z += 0.25 * even_radiance;
-      relight_sky[channel * 4u + 3u].w += 0.5 * even_radiance;
-    }
+    even_radiance = withheld_light / 3.14159265;
+  } else if (sky_drawn) {
+    const float4 sea = physical_sky_light.Load(int3(14, 0, 0));
+    even_radiance = (sea.rgb - physical_sky_light.Load(int3(13, 0, 0)).rgb)
+                    * saturate((sea.a - dot(sky_view_to_world[1], float4(ViewPos(float2(pixel), z), 1.0))) / lerp(0.1, 4.0, saturate(1.0 + sky_normal.z)));
+    side = -1.0;
+  }
+  [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
+    relight_sky[channel * 4u + 2u].w += 0.25 * side * even_radiance[channel];
+    relight_sky[channel * 4u + 3u].z += 0.25 * side * even_radiance[channel];
+    relight_sky[channel * 4u + 3u].w += 0.5 * even_radiance[channel];
   }
   const bool relight = sky_drawn || adds_withheld_light;
   if (directional) {
