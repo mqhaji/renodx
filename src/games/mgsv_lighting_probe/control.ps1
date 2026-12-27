@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'LiveShaders', 'Screenshot')]
+    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'LiveShaders', 'Screenshot', 'FrameTimeline')]
     [string]$Action = 'Status',
     [ValidateSet('Reflections', 'Bend', 'ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Pixels', 'Reconstruction')]
     [string]$Feature = 'Reflections',
@@ -333,6 +333,9 @@ try {
         if (!$PSBoundParameters.ContainsKey('Frames')) { $Frames = 60 }
         if ($Frames -gt 600) { throw 'Plugin timing supports at most 600 frames.' }
         $status = Send-Control @{ action = 'plugin-timing'; frames = $Frames }
+    } elseif ($Action -eq 'FrameTimeline') {
+        if (!$PSBoundParameters.ContainsKey('Frames')) { $Frames = 60 }
+        $status = Send-Control @{ action = 'frame-timeline'; frames = $Frames }
     } elseif ($Action -eq 'CancelOwnership') {
         $status = Send-Control @{ action = 'cancel-ownership' }
     } elseif ($Action -in @('Stability', 'PresentWatch')) {

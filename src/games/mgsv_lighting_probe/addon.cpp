@@ -73,6 +73,7 @@
 #include "../mgsv/shared.h"
 #include "command_lists.hpp"
 #include "command_tree.hpp"
+#include "frame_timeline.hpp"
 #include "game_lua.hpp"
 #include "lighting_controls.hpp"
 #include "ownership.hpp"
@@ -613,6 +614,7 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
   reply["dx12_reflections"] = mgsv_probe::reflection_reload::Status();
   reply["lua"] = mgsv_probe::game_lua::Status();
   reply["screenshot"] = mgsv_probe::screenshot::Status();
+  reply["frame_timeline"] = mgsv_probe::frame_timeline::Status();
   reply["lighting"] = {{"settings", mgsv_probe::lighting_controls::Settings()}, {"d3d12_timing", mgsv_probe::lighting_controls::Timing()}};
   reply["reconstruction"] = {{"available", false}};
   if (auto* provider = mgsv::reconstruction::probe::shared.data; provider != nullptr) {
@@ -742,6 +744,12 @@ bool ProcessControl(const Json& command) {
       const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/analysis/mgsv/mgsv-plugin-timing";
       if (!mgsv_probe::plugin_scope::RequestTiming(frames, root)) throw std::runtime_error("Plugin timing is already active");
       FinishControl(request, true, "Plugin timing request accepted; query Status for ownership.plugin_timing");
+      return true;
+    }
+    if (action == "frame-timeline") {
+      const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/analysis/mgsv/mgsv-frame-timeline";
+      mgsv_probe::frame_timeline::Request(device.Get(), command.value("frames", 60u), root);
+      FinishControl(request, true, "Frame timeline accepted; query Status for frame_timeline");
       return true;
     }
     if (action == "present-watch" || action == "cancel-present-watch") {
@@ -2120,7 +2128,11 @@ static void RunExecute(ID3D11DeviceContext* context, ID3D11CommandList* list, BO
     context->Begin(timed_capture->timing_disjoint.Get());
   }
   auto inventory_timing = mgsv_probe::stability::BeginExecute(context);
+  auto* const timeline_end = mgsv_probe::frame_timeline::BeginList(context);
   execute(context, list, restore);
+  if (timeline_end != nullptr) {
+    context->End(timeline_end);
+  }
   mgsv_probe::stability::Execute(context, list, restore, std::move(inventory_timing));
   if (mgsv_probe::native_ownership::current.load(std::memory_order_relaxed) != nullptr) {
     mgsv_probe::native_ownership::Executed(context, mgsv_probe::command_lists::Read(list), restore != FALSE);
@@ -3063,6 +3075,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
   }
   mgsv_probe::stability::Present(context);
+  mgsv_probe::frame_timeline::Present(context);
   try {
     mgsv_probe::ownership::Present(swapchain != nullptr ? reinterpret_cast<IDXGISwapChain*>(swapchain->get_native()) : nullptr);  // NOLINT(performance-no-int-to-ptr)
     mgsv_probe::plugin_scope::PresentTiming();
