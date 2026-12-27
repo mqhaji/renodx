@@ -32,7 +32,7 @@
 #include "../engine/river_scroll.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
-#include "../water/surface_record.hpp"
+#include "../rendering/surface_record.hpp"
 #include "frame_inputs.hpp"
 #include "logging.hpp"
 #include "probe_api.hpp"
@@ -299,9 +299,9 @@ template <typename Record>
   runtime.river_scroll_pauses = (std::exchange(runtime.river_scroll_updates, river_scroll_updates) != river_scroll_updates ? 0u : std::min(runtime.river_scroll_pauses + 1u, 2u));
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> surface_record;
   if (runtime.river_scroll_pauses < 2u) {
-    const std::shared_lock lock(water::surface_record::state.mutex);
-    if (water::surface_record::state.width == width && water::surface_record::state.height == height) {
-      surface_record = water::surface_record::state.input;
+    const std::shared_lock lock(rendering::surface_record::state.mutex);
+    if (rendering::surface_record::state.width == width && rendering::surface_record::state.height == height) {
+      surface_record = rendering::surface_record::state.input;
     }
   }
   // ReShade's D3D11 handles are native COM pointers. Only this boundary touches

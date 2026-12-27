@@ -19,13 +19,13 @@
 #include "../../../../utils/data.hpp"
 #include "../../materials/capture.hpp"
 #include "../../rendering/inputs.hpp"
-#include "../environment_specular.hpp"
+#include "../reflections/environment_specular.hpp"
 
 // Prepared source light for the diffuse GI trace. During the native diffuse
 // copy, a replacement shader also writes outgoing diffuse radiance to an extra
 // FP32 target, so the trace reads one prepared image instead of decoding the
 // G-buffer itself. This adds no dispatch.
-namespace mgsv::lighting::source_preparation {
+namespace mgsv::lighting::indirect::source_preparation {
 
 struct Target {
   uint64_t generation = 0u;
@@ -57,7 +57,7 @@ struct __declspec(uuid("2F9198D3-B6CC-42D7-8DD2-9048B09840F8")) DrawState {
 };
 
 inline std::shared_ptr<Target> Read(reshade::api::device* device, ID3D11Resource* copied) {
-  const auto selected = inputs::ReadSelection(device);
+  const auto selected = rendering::inputs::ReadSelection(device);
   std::shared_ptr<Target> result;
   if (selected.device == nullptr || copied == nullptr) return result;
   targets.if_contains(copied, [&](const auto& entry) {
@@ -91,7 +91,7 @@ inline bool IsActive(reshade::api::command_list* cmd_list) {
 
 inline bool Begin(reshade::api::command_list* cmd_list) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
-  const auto selected = inputs::Read(cmd_list->get_device());
+  const auto selected = rendering::inputs::Read(cmd_list->get_device());
   auto* saved = cmd_list->get_private_data<DrawState>();
   if (selected.device == nullptr || saved == nullptr || saved->target != nullptr
       || selected.materials.generation != selected.generation) return true;
@@ -130,8 +130,8 @@ inline bool Begin(reshade::api::command_list* cmd_list) {
   Microsoft::WRL::ComPtr<ID3D11Resource> specular;
   selected.materials.albedo->GetResource(&albedo);
   selected.materials.specular->GetResource(&specular);
-  const auto clean = material_inputs::Read(selected.device, albedo.Get());
-  const auto environment = environment_specular::Read(selected.device, specular.Get());
+  const auto clean = materials::capture::Read(selected.device, albedo.Get());
+  const auto environment = reflections::environment_specular::Read(selected.device, specular.Get());
   Microsoft::WRL::ComPtr<ID3D11Texture2D> albedo_texture;
   if (environment == nullptr || environment->material == nullptr || environment->normal == nullptr
       || environment->depth_view == nullptr || FAILED(albedo.As(&albedo_texture))) return true;
@@ -174,13 +174,13 @@ inline bool Begin(reshade::api::command_list* cmd_list) {
     if (albedo_view.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
         && albedo_view.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) return true;
     D3D11_TEXTURE2D_DESC output_desc = {};
-    const auto output_texture = inputs::internal::ReadTexture(outputs[0], device, &output_desc);
+    const auto output_texture = rendering::inputs::internal::ReadTexture(outputs[0], device, &output_desc);
     if (output_texture == nullptr || output_desc.Width != description.Width || output_desc.Height != description.Height
         || output_desc.ArraySize != 1u || output_desc.MipLevels != 1u || output_desc.SampleDesc.Count != 1u) return true;
     for (const auto& source : sources) {
       if (source == nullptr) continue;  // The two optional record views.
       D3D11_TEXTURE2D_DESC source_desc = {};
-      const auto texture = inputs::internal::ReadTexture(source.Get(), device, &source_desc);
+      const auto texture = rendering::inputs::internal::ReadTexture(source.Get(), device, &source_desc);
       if (texture == nullptr || texture == output_texture || source_desc.Width != description.Width || source_desc.Height != description.Height
           || source_desc.ArraySize != 1u || source_desc.MipLevels != 1u || source_desc.SampleDesc.Count != 1u) return true;
       D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
@@ -213,7 +213,7 @@ inline bool Begin(reshade::api::command_list* cmd_list) {
   if (state.blend != nullptr) {
     // Reuse the material capture's blend cache. Target 1 copies target 0's
     // opaque blend, so the extra attachment is fully overwritten as well.
-    auto* device_state = selected.device->get_private_data<material_inputs::DeviceState>();
+    auto* device_state = selected.device->get_private_data<materials::capture::DeviceState>();
     if (device_state == nullptr) return true;
     {
       const std::shared_lock lock(device_state->mutex);
@@ -327,6 +327,6 @@ inline void Reset() {
   targets.clear();
 }
 
-}  // namespace mgsv::lighting::source_preparation
+}  // namespace mgsv::lighting::indirect::source_preparation
 
 #endif  // MGSV_SOURCE_PREPARATION_HPP_

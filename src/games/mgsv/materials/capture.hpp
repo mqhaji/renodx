@@ -4,8 +4,8 @@
 // draw wrote and its depth). Diffuse GI, source preparation, and reflections
 // read them. The G-buffer itself is never changed, so native output remains
 // the complete fallback.
-#ifndef MGSV_MATERIAL_INPUTS_HPP_
-#define MGSV_MATERIAL_INPUTS_HPP_
+#ifndef MGSV_MATERIALS_CAPTURE_HPP_
+#define MGSV_MATERIALS_CAPTURE_HPP_
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -23,13 +23,9 @@
 #include <include/reshade.hpp>
 
 #include "../../../utils/data.hpp"
-#include "../lighting/indirect_lighting_mode.hpp"
 #include "../rendering/inputs.hpp"
-#include "../shared.h"
 
-namespace mgsv::lighting::material_inputs {
-
-inline const ShaderInjectData* controls = nullptr;
+namespace mgsv::materials::capture {
 
 struct Target {
   // Guards the copies below, which are created the first time it rains.
@@ -98,7 +94,7 @@ struct __declspec(uuid("48FB7998-7A69-4399-98F5-429824095270")) DrawState {
 };
 
 inline std::shared_ptr<Target> Read(reshade::api::device* device, ID3D11Resource* albedo) {
-  const auto selected = inputs::ReadSelection(device);
+  const auto selected = rendering::inputs::ReadSelection(device);
   std::shared_ptr<Target> result;
   if (selected.device == nullptr || albedo == nullptr) return result;
   targets.if_contains(albedo, [&](const auto& entry) {
@@ -154,10 +150,11 @@ inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
   }
 }
 
-// Called only for the registered cube-material ports and the two rain ports.
+// Draw callback of the cube-material ports and the two rain ports, called only
+// where Enhanced indirect lighting reads the records.
 inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
-  if (!UsesEnhancedIndirectLighting() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
+  const auto selected = rendering::inputs::ReadSelection(cmd_list->get_device());
   auto* saved = cmd_list->get_private_data<DrawState>();
   auto* device_state = cmd_list->get_device()->get_private_data<DeviceState>();
   if (selected.device == nullptr || saved == nullptr || saved->active || device_state == nullptr
@@ -410,14 +407,6 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
   return true;
 }
 
-inline bool OnMaterialDraw(reshade::api::command_list* cmd_list) {
-  return BeginCapture(cmd_list, false);
-}
-
-inline bool OnRainDraw(reshade::api::command_list* cmd_list) {
-  return BeginCapture(cmd_list, true);
-}
-
 inline bool IsCaptureActive(reshade::api::command_list* cmd_list) {
   const auto* state = cmd_list->get_private_data<DrawState>();
   return state != nullptr && state->active;
@@ -478,6 +467,6 @@ inline void Reset() {
   targets.clear();
 }
 
-}  // namespace mgsv::lighting::material_inputs
+}  // namespace mgsv::materials::capture
 
-#endif  // MGSV_MATERIAL_INPUTS_HPP_
+#endif  // MGSV_MATERIALS_CAPTURE_HPP_

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The screen-space ray march through a reverse-Z depth pyramid that the
 // reflection trace (lighting/reflections/sssr_trace.cs_6_8.hlsl) and water
-// (water/river.hlsli) share. The includer defines, before including this file,
+// (water/river_mirror.hlsli) share. The includer defines, before including this file,
 //   float2 DepthTraceCell(int2 cell, int level)
 // which returns a cell's nearest and farthest raw depth; at level 0 both are
 // the pixel's depth.

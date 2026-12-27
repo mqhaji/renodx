@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Updates the panorama (water.hpp, panorama.hlsli) in a river or ocean draw's
+// Updates the panorama (panorama.hpp, panorama.hlsli) in a river or ocean draw's
 // command list, with the draw's constants bound: per texel, what the panorama
 // holds along the texel's direction from the camera's new place, then what
 // the screen shows there now. The scene copy holds the scene without the

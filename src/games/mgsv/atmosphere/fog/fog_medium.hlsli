@@ -2,9 +2,10 @@
 #ifndef SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_MEDIUM_HLSLI_
 #define SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_MEDIUM_HLSLI_
 
-// What the fog passes and the sky environment map (sky/sky_environment.cs_5_0.hlsl)
-// share: the passes' constants and the game's fog medium (VolFog_TppVolFog).
-// materials is the fog draw's material (fog_volume.hlsli).
+// What the fog passes and the sky environment map
+// (atmosphere/sky/sky_environment.cs_5_0.hlsl) share: the passes' constants and
+// the game's fog medium (VolFog_TppVolFog). materials is the fog draw's
+// material (fog_volume.hlsli).
 
 static const uint FOG_FLAG_SHADOW_MAPS = 1u;        // The view's sun or moon draw has cascade shadow maps.
 static const uint FOG_FLAG_CLOUD_SHADOW = 2u;       // And a cloud shadow texture.

@@ -38,7 +38,7 @@
 // pass share the frame batch, which the engine executes before any of their
 // draws. A light that batch cannot take, and the sun, record a batch of their
 // own beside their draw.
-namespace mgsv::shadows::batch {
+namespace mgsv::lighting::shadows::batch {
 
 // These sizes match contact/bend_common.hlsli. A light's record holds its
 // projected position, bounds, sweeps, shadow-map projection, atlas location and
@@ -714,6 +714,6 @@ inline bool RecordLight(ID3D11DeviceContext* context, DeviceState* device_state,
   return true;
 }
 
-}  // namespace mgsv::shadows::batch
+}  // namespace mgsv::lighting::shadows::batch
 
 #endif  // MGSV_SHADOWS_BATCH_HPP_

@@ -36,7 +36,7 @@ Where to look:
 - [dispatch.hpp](dispatch.hpp) schedules the scene's job, which [submission.hpp](../rendering/submission.hpp) cuts into the command list and runs when the game plays the list back.
 - [runtime.hpp](runtime.hpp) manages the requested and effective methods; [settings.hpp](settings.hpp) binds the controls to addon-owned storage. The shared [input owner](../rendering/inputs.hpp) selects one device and swapchain.
 
-Reconstruction does not look at individual draws. The lighting history records the motion and camera it uses from the engine's camera-velocity hook (`OnCameraVelocityRecorded` in `runtime.hpp`), once per recorded pass, while enhanced indirect lighting needs motion.
+Reconstruction does not look at individual draws. The lighting history records the motion and camera it uses from the engine's camera-velocity hook (`OnCameraVelocityRecorded` in `scene_records.hpp`), once per recorded pass, while enhanced indirect lighting needs motion.
 
 [Native view ownership](../engine/views.hpp) follows each scene build into its worker jobs. Camera and motion records are selected by that scene and presentation generation. The submission bridge carries the copied scope into immediate-context evaluation. Post-processing checks the same owner before choosing a recording route, a continuation on another command list, or the active output. Full-clear records carry the owner too. This prevents fixed-size rain work from selecting a main-scene route through a pooled texture or a reused worker thread.
 

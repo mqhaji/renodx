@@ -28,7 +28,7 @@
 // OnDiffuseCopied publishes the native diffuse copy that the chain starts from.
 // The light probe volume callbacks add the target that holds the probes'
 // direction.
-namespace mgsv::lighting::ambient_diffuse {
+namespace mgsv::lighting::indirect::ambient_diffuse {
 
 inline constexpr GUID SKY_SOURCE_GUID = {.Data1 = 0xa1465c18, .Data2 = 0x1276, .Data3 = 0x4697, .Data4 = {0x8a, 0xd0, 0x9c, 0x21, 0x35, 0xf7, 0xd8, 0x43}};
 // The sky draw's light probe sum (t4), whose alpha is the sky's weight against
@@ -72,7 +72,7 @@ struct Target {
 inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr<Target>, std::shared_mutex> targets;
 
 inline std::shared_ptr<Target> Read(reshade::api::device* device, ID3D11Resource* diffuse) {
-  const auto selected = inputs::ReadSelection(device);
+  const auto selected = rendering::inputs::ReadSelection(device);
   if (selected.device == nullptr || diffuse == nullptr) return {};
   std::shared_ptr<Target> result;
   targets.if_contains(diffuse, [&](const auto& entry) {
@@ -85,7 +85,7 @@ inline std::shared_ptr<Target> Read(reshade::api::device* device, ID3D11Resource
 }
 
 inline void OnSkyDrawn(reshade::api::command_list* cmd_list) {
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
+  const auto selected = rendering::inputs::ReadSelection(cmd_list->get_device());
   if (selected.device == nullptr) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> output;
@@ -189,74 +189,10 @@ inline void OnProbeVolumeDrawn(reshade::api::command_list* cmd_list) {
   context->OMSetRenderTargets(1u, output.GetAddressOf(), depth.Get());
 }
 
-// The sky's light as the game last drew it (every frame), for directional AO
-// and for the ambient light to follow the physical sky. Rows 0 to 11 are
-// PsWork (b7) of SH_SphereMap_ps's tile 0, the sky: one 4x4 matrix per channel
-// of the sky's unexposed irradiance over pi. Rows 12 to 14 are rows 8 to 10 of
-// that draw's cPSScene (b2), view space to world space, and row 15 is its
-// row 23, m_exposure.
-inline constexpr UINT SKY_RECORD_BYTES = 16u * 16u;
-
-struct SkyRecord {
-  std::shared_mutex mutex;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
-  reshade::api::device* device = nullptr;
-  uint64_t generation = 0u;
-};
-
-inline SkyRecord sky_record;
-
-// Draw callback of SH_SphereMap_ps, which draws each 16x16 tile of the SH
-// sphere maps; tile 0 is at the viewport's origin. The copies are recorded in
-// the draw's command list, so a replayed list refreshes the record too.
-inline void OnSkyTileDrawn(reshade::api::command_list* cmd_list) {
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
-  if (selected.device == nullptr) return;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  UINT viewport_count = 1u;
-  D3D11_VIEWPORT viewport = {};
-  context->RSGetViewports(&viewport_count, &viewport);
-  if (viewport_count == 0u || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f) return;
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context1;
-  if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context1)))) return;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> work;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> scene;
-  UINT work_first = 0u;
-  UINT work_count = 0u;
-  UINT scene_first = 0u;
-  UINT scene_count = 0u;
-  context1->PSGetConstantBuffers1(7u, 1u, &work, &work_first, &work_count);
-  context1->PSGetConstantBuffers1(2u, 1u, &scene, &scene_first, &scene_count);
-  if (work == nullptr || scene == nullptr) return;
-  D3D11_BUFFER_DESC work_desc = {};
-  D3D11_BUFFER_DESC scene_desc = {};
-  work->GetDesc(&work_desc);
-  scene->GetDesc(&scene_desc);
-  const UINT work_begin = work_first * 16u;
-  const UINT scene_begin = (scene_first + 8u) * 16u;
-  const UINT exposure_begin = (scene_first + 23u) * 16u;
-  if (work_begin + (12u * 16u) > work_desc.ByteWidth || exposure_begin + 16u > scene_desc.ByteWidth) return;
-  const std::unique_lock lock(sky_record.mutex);
-  if (sky_record.device != selected.device || sky_record.buffer == nullptr) {
-    auto* device = reinterpret_cast<ID3D11Device*>(selected.device->get_native());  // NOLINT(performance-no-int-to-ptr)
-    const D3D11_BUFFER_DESC record = {.ByteWidth = SKY_RECORD_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    sky_record.buffer.Reset();
-    if (FAILED(device->CreateBuffer(&record, nullptr, &sky_record.buffer))) return;
-    sky_record.device = selected.device;
-  }
-  const D3D11_BOX work_box = {.left = work_begin, .top = 0u, .front = 0u, .right = work_begin + (12u * 16u), .bottom = 1u, .back = 1u};
-  const D3D11_BOX scene_box = {.left = scene_begin, .top = 0u, .front = 0u, .right = scene_begin + (3u * 16u), .bottom = 1u, .back = 1u};
-  context->CopySubresourceRegion(sky_record.buffer.Get(), 0u, 0u, 0u, 0u, work.Get(), 0u, &work_box);
-  context->CopySubresourceRegion(sky_record.buffer.Get(), 0u, 12u * 16u, 0u, 0u, scene.Get(), 0u, &scene_box);
-  const D3D11_BOX exposure_box = {.left = exposure_begin, .top = 0u, .front = 0u, .right = exposure_begin + 16u, .bottom = 1u, .back = 1u};
-  context->CopySubresourceRegion(sky_record.buffer.Get(), 0u, 15u * 16u, 0u, 0u, scene.Get(), 0u, &exposure_box);
-  sky_record.generation = selected.generation;
-}
-
 inline void Capture(reshade::api::command_list* cmd_list) {
   // 1. Recognize the native ambient upsampler by its tagged half-size input.
   // t0 is ambient, t2 is full-size depth, and t3 is the 4x4 phase-weight table.
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
+  const auto selected = rendering::inputs::ReadSelection(cmd_list->get_device());
   if (selected.device == nullptr) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   std::array<ID3D11ShaderResourceView*, 4> bound = {};
@@ -450,7 +386,7 @@ inline void Capture(reshade::api::command_list* cmd_list) {
 
 inline void OnDiffuseCopied(reshade::api::command_list* cmd_list,
                             Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> prepared_source = {}) {
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
+  const auto selected = rendering::inputs::ReadSelection(cmd_list->get_device());
   if (selected.device == nullptr) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
@@ -465,14 +401,14 @@ inline void OnDiffuseCopied(reshade::api::command_list* cmd_list,
   // Publish the copy's source and destination as a producer record. It reaches
   // consumers in submission order, after the native copy and before the
   // lighting inserted at the skin scatter. A record needs no command-list split.
-  temporal_inputs::Record(cmd_list, {
-                                        .device = selected.device,
-                                        .generation = selected.generation,
-                                        .kind = temporal_inputs::ProducerKind::DIFFUSE_COPY,
-                                        .copy_source = std::move(source),
-                                        .copy_destination = std::move(destination),
-                                        .prepared_source = std::move(prepared_source),
-                                    });
+  rendering::producer_records::Record(cmd_list, {
+                                                    .device = selected.device,
+                                                    .generation = selected.generation,
+                                                    .kind = rendering::producer_records::ProducerKind::DIFFUSE_COPY,
+                                                    .copy_source = std::move(source),
+                                                    .copy_destination = std::move(destination),
+                                                    .prepared_source = std::move(prepared_source),
+                                                });
 }
 
 inline bool OnClearRenderTarget(reshade::api::command_list* cmd_list, reshade::api::resource_view view,
@@ -507,11 +443,8 @@ inline void Reset() {
     retired.push_back(std::move(target));
   });
   targets.clear();
-  const std::unique_lock lock(sky_record.mutex);
-  sky_record.buffer.Reset();
-  sky_record.device = nullptr;
 }
 
-}  // namespace mgsv::lighting::ambient_diffuse
+}  // namespace mgsv::lighting::indirect::ambient_diffuse
 
 #endif  // SRC_GAMES_MGSV_GTVBGI_AMBIENT_DIFFUSE_HPP_

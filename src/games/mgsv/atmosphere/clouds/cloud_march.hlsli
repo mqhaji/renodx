@@ -58,9 +58,9 @@ float2 CloudMarch(Texture2D<float4> low_energy_noise, Texture2D<float4> potentia
 // the sun or moon, local_light (the draw's cPSObject localParam[1]), through
 // its phase function and a flat ambient term, times sky_change, the physical
 // sky's light over the game's along the ray (SkyChange in
-// sky/atmosphere.hlsli). Then its far fog, strongest at the horizon; fog is
-// the fog volume's far slice at the pixel, already scaled by the scene's fog
-// scale.
+// atmosphere/sky/atmosphere.hlsli). Then its far fog, strongest at the horizon;
+// fog is the fog volume's far slice at the pixel, already scaled by the scene's
+// fog scale.
 float3 CloudColor(float4 materials[8], float3 local_light, float exposure, float3 ray, float scattered, float4 fog, float3 sky_change) {
   const float light_cosine = dot(ray, materials[0].xyz);
   // The game's phase function, scaled by (1 - g^2) / (4 pi), forward and toward

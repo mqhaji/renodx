@@ -27,7 +27,7 @@
 // light record at t18-t19 for the replacement light shader, which also does the
 // PCSS filtering, and for the sun the terrain's shadow at t21-t23
 // (terrain_shadows.hpp). End restores the displaced inputs after the draw.
-namespace mgsv::shadows::screen_space {
+namespace mgsv::lighting::shadows::screen_space {
 
 inline constexpr GUID SPOTLIGHT_COUNTER_ID = {
     .Data1 = 0xcdb408ed, .Data2 = 0xcba8, .Data3 = 0x44e8, .Data4 = {0xa6, 0xc8, 0xfb, 0x38, 0x81, 0xd4, 0xd5, 0xa1}};
@@ -165,7 +165,7 @@ inline void Begin(reshade::api::command_list* cmd_list, const ShaderInjectData& 
       reshade::log::message(reshade::log::level::warning, message);
     }
   };
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
+  const auto selected = rendering::inputs::ReadSelection(cmd_list->get_device());
   if (selected.device == nullptr) return;
 
   // Read the depth and outputs from this draw, rather than choosing textures
@@ -368,4 +368,4 @@ inline void Begin(reshade::api::command_list* cmd_list, const ShaderInjectData& 
   state->replacement_safe = targets[2] == nullptr;
 }
 
-}  // namespace mgsv::shadows::screen_space
+}  // namespace mgsv::lighting::shadows::screen_space

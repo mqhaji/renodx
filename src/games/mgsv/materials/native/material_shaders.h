@@ -10,7 +10,7 @@
 
 #include <embed/shaders.h>
 
-namespace mgsv::lighting::material_inputs {
+namespace mgsv::materials::capture {
 
 struct MaterialShader {
   uint32_t hash;
@@ -79,6 +79,6 @@ inline constexpr auto MATERIAL_SHADERS = std::to_array<MaterialShader>({
     {.hash = 0xF457C82D, .code = __0xF457C82D},
 });
 
-}  // namespace mgsv::lighting::material_inputs
+}  // namespace mgsv::materials::capture
 
 #endif  // MGSV_MATERIAL_SHADERS_H_

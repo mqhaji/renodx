@@ -2,10 +2,10 @@
 #ifndef SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
 #define SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
 
-#include "../sky/atmosphere.hlsli"
+#include "../atmosphere/sky/atmosphere.hlsli"
 #include "./water_constants.hlsli"
 
-// The panorama (water.hpp): what the screen has shown around the
+// The panorama (panorama.hpp): what the screen has shown around the
 // camera, kept by direction in the sky environment map's layout and carried
 // along as the camera moves (panorama.cs_5_0.hlsl). A texel holds the scene's
 // light there over the light on an upward surface when it showed
@@ -35,7 +35,7 @@ float3 PanoramaLight() {
 
 // The sky's light over pi on level ground, exposed, from the sky environment
 // map's level texels: their three matrices at the world's up
-// (sky/sky_environment.cs_5_0.hlsl).
+// (atmosphere/sky/sky_environment.cs_5_0.hlsl).
 float3 SkyLevelLight(Texture2D<float4> sky_level) {
   float3 light;
   [unroll]

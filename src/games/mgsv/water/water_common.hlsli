@@ -25,8 +25,9 @@ SamplerComparisonState g_samplerComparisonLess_Linear_Clmap : register(s15);
 Texture2D<float4> fog_volume : register(t12);
 Texture2D<float4> depth_texture : register(t13);
 Texture2D<float4> shadow_atlas : register(t14);
-// Bound on Enhanced only (AddedInput in water.hpp): the sky environment map and
-// its level texels (sky/sky_environment.cs_5_0.hlsl), and the clouds' shadow.
+// Bound on Enhanced only (AddedInput in state.hpp): the sky environment map and
+// its level texels (atmosphere/sky/sky_environment.cs_5_0.hlsl), and the
+// clouds' shadow.
 Texture2D<float4> sky_environment : register(t17);
 Texture2D<float4> sky_level : register(t18);
 Texture2D<float> cloud_shadow_map : register(t19);

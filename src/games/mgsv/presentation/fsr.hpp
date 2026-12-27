@@ -28,10 +28,10 @@
 #include "../reconstruction/fsr/runtime.hpp"
 #include "../reconstruction/fsr/sdk/framegeneration/include/dx12/ffx_api_framegeneration_dx12.h"
 #include "../reconstruction/fsr/sdk/framegeneration/include/ffx_framegeneration.h"
+#include "../reconstruction/presented_scene.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "generation.hpp"
-#include "scene.hpp"
 
 // AMD FSR Frame Generation through AMD's signed DLLs beside mgsvtpp.exe. AMD's
 // swap chain shows the game's frames and the frames it generates between them,
@@ -155,7 +155,7 @@ struct Generator {
   // Tells the SDK whether this frame takes part in generation: it does when a
   // scene came with it. Then records the generator's preparation from the
   // scene. `hud_less` is the frame without the UI, in the COMMON state.
-  void Frame(ID3D12Device* device, ID3D12GraphicsCommandList* commands, IDXGISwapChain4* swap_chain, const std::optional<Scene>& scene, ID3D12Resource* hud_less, bool hdr) {
+  void Frame(ID3D12Device* device, ID3D12GraphicsCommandList* commands, IDXGISwapChain4* swap_chain, const std::optional<reconstruction::PresentedScene>& scene, ID3D12Resource* hud_less, bool hdr) {
     if (swap_chain_context == nullptr || unavailable_reason.load(std::memory_order_relaxed) != nullptr) return;
     ++history.frame;
     const bool wanted = scene.has_value() && generate.load(std::memory_order_relaxed);

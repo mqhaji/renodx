@@ -11,7 +11,7 @@
 #include <chrono>
 #include <cstdint>
 
-#include "../reconstruction/camera_state.hpp"
+#include "../rendering/camera_state.hpp"
 
 // What the two frame generators (fsr.hpp and dlss.hpp) share: the settings they
 // read, the note for the menu when no frames are generated, and the rule for
@@ -38,7 +38,7 @@ inline std::atomic<bool> showing = false;
 // A scene's camera in world space, and whether the generator's history
 // continues into the scene.
 struct Step {
-  reconstruction::camera_state::Pose pose;
+  rendering::camera_state::Pose pose;
   // Since the scene before, when this scene follows it.
   float frame_ms = 1000.f / 60.f;
   // Why the history starts again at this scene; nullptr when it continues.
@@ -57,8 +57,8 @@ struct History {
   bool prepared = false;
 
   // Once for each present that shows a scene, after counting it in `frame`.
-  Step Advance(const reconstruction::camera_state::CameraFrame& camera) {
-    Step step = {.pose = reconstruction::camera_state::GetPose(camera)};
+  Step Advance(const rendering::camera_state::CameraFrame& camera) {
+    Step step = {.pose = rendering::camera_state::GetPose(camera)};
     const auto now = std::chrono::steady_clock::now();
     if (!prepared) {
       step.restart = "the generator is new.";

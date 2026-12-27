@@ -23,14 +23,14 @@
 #include "../../utils/mutex.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
-#include "output/output.hpp"
+#include "presentation/output/output.hpp"
 #include "reconstruction/output_size/runtime.hpp"
 #include "shared.h"
 
 namespace mgsv::settings {
 
 inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection,
-                           mgsv::output::State* output_state) {
+                           mgsv::presentation::output::State* output_state) {
   if (std::ranges::any_of(*registry, [](auto* setting) {
         return setting->key == "OutputMode";
       })) return;
@@ -49,7 +49,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .tooltip = "Selects SDR gamma 2.2 or HDR10 PQ output.",
               .labels = {"SDR", "HDR"},
               .on_change_value = [shader_injection, output_state](float, float) {
-                mgsv::output::SyncOutputMode(shader_injection, *output_state);
+                mgsv::presentation::output::SyncOutputMode(shader_injection, *output_state);
               },
           },
           output_state->peak_nits_setting = new renodx::utils::settings::Setting{
@@ -63,7 +63,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .min = 48.f,
               .max = 4000.f,
               .is_enabled = [shader_injection, output_state]() {
-                return mgsv::output::IsHDROutputSelected(*output_state) && shader_injection->tone_map_type != 0.f;
+                return mgsv::presentation::output::IsHDROutputSelected(*output_state) && shader_injection->tone_map_type != 0.f;
               },
           },
           output_state->game_nits_setting = new renodx::utils::settings::Setting{
@@ -75,7 +75,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .tooltip = "Sets the value of 100% white in nits",
               .min = 48.f,
               .max = 500.f,
-              .is_enabled = [output_state]() { return mgsv::output::IsHDROutputSelected(*output_state); },
+              .is_enabled = [output_state]() { return mgsv::presentation::output::IsHDROutputSelected(*output_state); },
           },
           output_state->ui_nits_setting = new renodx::utils::settings::Setting{
               .key = "ToneMapUINits",
@@ -86,7 +86,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .tooltip = "Sets the brightness of UI and HUD elements in nits",
               .min = 48.f,
               .max = 500.f,
-              .is_enabled = [output_state]() { return mgsv::output::IsHDROutputSelected(*output_state); },
+              .is_enabled = [output_state]() { return mgsv::presentation::output::IsHDROutputSelected(*output_state); },
           },
           new renodx::utils::settings::Setting{
               .key = "UIVisibility",
@@ -282,7 +282,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
                   const std::unique_lock lock(renodx::utils::mutex::global_mutex);
                   setting->Set(setting->default_value)->Write();
                 }
-                mgsv::output::SyncOutputMode(shader_injection, *output_state);
+                mgsv::presentation::output::SyncOutputMode(shader_injection, *output_state);
               },
           },
           new renodx::utils::settings::Setting{
@@ -350,7 +350,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 }
 
 inline void ApplyPresetOff(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection,
-                           const mgsv::output::State& output_state) {
+                           const mgsv::presentation::output::State& output_state) {
   constexpr auto PRESET_VALUES = std::to_array<std::pair<const char*, float>>({
       {"OutputMode", 0.f},
       {"ToneMapType", 0.f},
@@ -392,7 +392,7 @@ inline void ApplyPresetOff(renodx::utils::settings::Settings* registry, ShaderIn
       }
     }
   }
-  mgsv::output::SyncOutputMode(shader_injection, output_state);
+  mgsv::presentation::output::SyncOutputMode(shader_injection, output_state);
 }
 
 }  // namespace mgsv::settings

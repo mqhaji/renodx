@@ -1,0 +1,46 @@
+# Water
+
+The game draws rivers, ponds, puddles and a helicopter's downwash on water with one shader family, and the sea around Mother Base and the ACC with another. The mod replaces both with ports that equal the game's shaders on Vanilla. With **Water** set to Enhanced they take the light that surfaces get and reflect and refract as water does. The reasons for each choice, and what was tried and dropped, are in the [design](../docs/DESIGN.md#6-water).
+
+## Files
+
+| File | Contents |
+|---|---|
+| `settings.hpp` | The Water controls |
+| `state.hpp` | What the water draws share: the inputs the mod adds to them, the images kept between them, and each command list's record |
+| `river.hpp` | The river ports' hashes, their inputs, the depth pyramid, the maps made once per texture, the river frame and the surface record's image |
+| `ocean.hpp` | The ocean ports' hashes, their inputs, and the platforms' shadow on the sea |
+| `panorama.hpp`, `panorama.hlsli`, `panorama.cs_5_0.hlsl` | The panorama: its images and update, and its layout, lookup and march |
+| `panorama_shadow.cs_5_0.hlsl` | The platforms' shadow on the sea past the game's shadow maps, made from the panorama |
+| `river.hlsli` | The river family's shader, with everything Enhanced |
+| `river_native.hlsli` | The game's river math, one function per node |
+| `river_mirror.hlsli` | What a river's mirror ray meets, on screen and in the panorama |
+| `river_depth_mips.cs_5_0.hlsl` | A level of the depth pyramid the mirror trace reads |
+| `river_cube_sky.cs_5_0.hlsl` | Where the game's river cube shows sky, once per cube |
+| `river_ripple_loss.cs_5_0.hlsl` | How much of a normal map's ripples each level loses, once per map |
+| `ocean.hlsli` | The Fourier ocean's shader |
+| `water_common.hlsli`, `water_constants.hlsli` | What the rivers and the sea have in common, and the constants of the game's draws |
+| `native/` | A file per port that sets its variant |
+
+[The surface record](../rendering/surface_record.hpp) is in `rendering/`, because reconstruction reads it.
+
+## Rivers, ponds and puddles
+
+The ports replace the game's shaders in the presented main view only. On Enhanced the first tracing draw of a command list makes what the others read: the depth pyramid, the panorama's update, the river frame (the engine's latest scroll steps, the rain and the place of the rain cover map) and, while a temporal method runs, the surface record, in which the draws leave the water's depth and flow. A list the game executes again makes them again. The maps of a cube or normal map are made at the next Present and stay with the texture.
+
+Rays that miss the screen take the panorama, then the sky environment map where the game's cube shows sky with Sky on Enhanced, and else the cube. With Shadows on Enhanced the terrain shades rivers past the game's shadow maps, and with Global Illumination on Enhanced the ambient light on water follows the physical sky as it does on surfaces.
+
+The model and two-layer ports force the depth test before the shader (`[earlydepthstencil]`), because on Enhanced they write the surface record through an unordered-access view. They write no depth and discard nothing, so the image on Vanilla is the same.
+
+## The sea
+
+The three Fourier ocean ports share one shader and replace the game's in every view, apart from the fog volume's read and the tone curve equal to it. On Enhanced each ocean draw in the presented main view gets the sky environment map, its level texels, the clouds' shadow and the platforms' shadow from the panorama. The sea then takes the sun's and the sky's light and reflects the map; without the map (Sky on Vanilla) and in other views it stays the game's. It reflects only the sky, the sun and the moon.
+
+The platforms darken the sea only through the sun's shadow, which takes a quarter of the sky's light too, as the game's does. Past the cascades that shadow comes from the panorama, which on the sea leaves out what is near the camera.
+
+## Checking changes
+
+- Compare the ports with the game's shaders on Vanilla after every edit.
+- Judge Enhanced in video of the player's camera panning, which also moves the camera around the player, and of walking, near the platforms' legs as well as over open sea. Still frames and a free camera alone hide what comes and goes.
+- Check changes to the sea's reflections of the sky and the sun, which use one slope variance and one masking function, against rays traced over a random sea, so that it reflects no more light than it gets.
+- Water Debug View (Water (Advanced)) colors what rivers reflect, or shows what the panorama alone holds or the caustics' focusing alone.

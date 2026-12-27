@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Where a river's cube shows sky (water.hpp), once per cube: per texel of a
+// Where a river's cube shows sky (river.hpp), once per cube: per texel of a
 // 64 x 64 cube, the share of the cube's texels there that show sky in alpha,
 // and their decoded color times that share. A texel shows sky at or above the
 // horizon when it is bluer than red with some light, or near white (clouds,
@@ -9,7 +9,7 @@ TextureCube<float4> cube : register(t0);
 SamplerState point_clamp : register(s0);
 RWTexture2DArray<float4> sky : register(u0);
 
-// CUBE_SKY_TEXELS in water.hpp.
+// CUBE_SKY_TEXELS in river.hpp.
 static const uint CUBE_SKY_TEXELS = 64u;
 
 // The faces in Direct3D's order (+x, -x, +y, -y, +z, -z): the direction
@@ -30,7 +30,7 @@ void main(uint3 id: SV_DispatchThreadID) {
       const float2 square = (float2(id.xy * samples + uint2(column, row)) + 0.5) / float(CUBE_SKY_TEXELS * samples) * 2.0 - 1.0;
       const float3 direction = normalize(FACE_FORWARD[id.z] + square.x * FACE_RIGHT[id.z] + square.y * FACE_DOWN[id.z]);
       const float3 encoded = cube.SampleLevel(point_clamp, direction, 0.0).rgb;
-      // The river's decode of the cube (DecodeIshiyama in river.hlsli).
+      // The river's decode of the cube (DecodeIshiyama in river_native.hlsli).
       const float3 color = 0.0159964 * encoded + 0.668276 * encoded * encoded + 0.317465 * encoded * encoded * encoded;
       const bool blue = color.b > 1.05 * color.r && dot(color, float3(0.2126, 0.7152, 0.0722)) > 0.04;
       const float shows_sky = (direction.y > -0.02 && (blue || all(encoded > 0.8))) ? 1.0 : 0.0;

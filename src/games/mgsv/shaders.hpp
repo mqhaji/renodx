@@ -11,7 +11,6 @@
 #include <cstdint>
 #include <shared_mutex>
 #include <span>
-#include <tuple>
 #include <utility>
 
 #include <embed/shaders.h>
@@ -21,78 +20,85 @@
 #include "../../mods/shader.hpp"
 #include "../../utils/mutex.hpp"
 #include "atmosphere/clouds/runtime.hpp"
+#include "atmosphere/fog/particles.hpp"
+#include "atmosphere/fog/spot_shadows.hpp"
 #include "atmosphere/fog/volume.hpp"
-#include "lighting/environment_specular.hpp"
+#include "atmosphere/sky/game_light.hpp"
+#include "atmosphere/sky/runtime.hpp"
 #include "lighting/indirect/ambient_diffuse.hpp"
+#include "lighting/indirect/chain.hpp"
 #include "lighting/indirect/runtime.hpp"
 #include "lighting/indirect/source_preparation.hpp"
 #include "lighting/indirect_lighting_mode.hpp"
+#include "lighting/reflections/composite.hpp"
+#include "lighting/reflections/environment_specular.hpp"
 #include "lighting/reflections/native_chain.hpp"
-#include "lighting/reflections/runtime.hpp"
+#include "lighting/shadows/noise.hpp"
 #include "lighting/shadows/screen_space_shadows.hpp"
 #include "materials/capture.hpp"
 #include "materials/native/material_shaders.h"
 #include "postprocess/bloom/bloom.hpp"
 #include "reconstruction/output_size/resources.hpp"
+#include "reconstruction/scene_records.hpp"
 #include "reconstruction/state.hpp"
 #include "rendering/inputs.hpp"
-#include "rendering/producer_records.hpp"
 #include "rendering/terrain.hpp"
 #include "shared.h"
-#include "sky/runtime.hpp"
-#include "water/water.hpp"
+#include "water/ocean.hpp"
+#include "water/river.hpp"
+#include "water/state.hpp"
 
 // The game shaders the mod replaces or watches, each with the callbacks that run
 // around its draw. Hand-written entries come first; the generated entries then
 // fill in every other replacement shader.
 namespace mgsv::game {
 
-#define MGSV_DEFERRED_COMPOSITE_SHADER(value)                              \
-  {                                                                        \
-      value,                                                               \
-      {                                                                    \
-          .crc32 = (value),                                                \
-          .code = __##value,                                               \
+#define MGSV_DEFERRED_COMPOSITE_SHADER(value)                                           \
+  {                                                                                     \
+      value,                                                                            \
+      {                                                                                 \
+          .crc32 = (value),                                                             \
+          .code = __##value,                                                            \
           .on_replace = [](auto* cmd_list) {                                                                 \
-            const auto* state = cmd_list->template get_private_data<mgsv::lighting::environment_specular::DrawState>(); \
-            return state != nullptr && state->composite_replacement_safe; },                            \
+            const auto* state = cmd_list->template get_private_data<mgsv::lighting::reflections::environment_specular::DrawState>(); \
+            return state != nullptr && state->composite_replacement_safe; },                                         \
           .on_draw = [](auto* cmd_list) {                                                                     \
-            mgsv::inputs::CaptureCompositeInputs(cmd_list);                                                    \
-            mgsv::lighting::environment_specular::BeginComposite(cmd_list);                                    \
-            return true; },                               \
-          .on_drawn = &mgsv::lighting::environment_specular::EndComposite, \
-      },                                                                   \
+            mgsv::rendering::inputs::CaptureCompositeInputs(cmd_list);                                                    \
+            mgsv::lighting::reflections::environment_specular::BeginComposite(cmd_list);                                    \
+            return true; },                                            \
+          .on_drawn = &mgsv::lighting::reflections::environment_specular::EndComposite, \
+      },                                                                                \
   }
 
-#define MGSV_BLOOM_SHADER(value, reduction)                       \
-  {                                                               \
-      (value),                                                    \
-      {                                                           \
-          .crc32 = (value),                                       \
-          .code = __##value,                                      \
-          .on_replace = [](auto* cmd_list) {                      \
-            return mgsv::bloom::IsChainDraw(cmd_list, reduction); \
-          },                                                      \
-      },                                                          \
+#define MGSV_BLOOM_SHADER(value, reduction)                                    \
+  {                                                                            \
+      (value),                                                                 \
+      {                                                                        \
+          .crc32 = (value),                                                    \
+          .code = __##value,                                                   \
+          .on_replace = [](auto* cmd_list) {                                   \
+            return mgsv::postprocess::bloom::IsChainDraw(cmd_list, reduction); \
+          },                                                                   \
+      },                                                                       \
   }
 
-#define MGSV_PROBE_VOLUME_SHADER(value)                                     \
-  {                                                                         \
-      (value),                                                              \
-      {                                                                     \
-          .crc32 = (value),                                                 \
-          .code = __##value,                                                \
+#define MGSV_PROBE_VOLUME_SHADER(value)                                               \
+  {                                                                                   \
+      (value),                                                                        \
+      {                                                                               \
+          .crc32 = (value),                                                           \
+          .code = __##value,                                                          \
           .on_replace = [](reshade::api::command_list* cmd_list) {                            \
-            const auto* list = cmd_list->get_private_data<mgsv::lighting::ambient_diffuse::ProbeVolumeList>(); \
-            return list != nullptr && list->bound; },       \
-          .on_inject = [](auto*) { return false; },                         \
+            const auto* list = cmd_list->get_private_data<mgsv::lighting::indirect::ambient_diffuse::ProbeVolumeList>(); \
+            return list != nullptr && list->bound; },                 \
+          .on_inject = [](auto*) { return false; },                                   \
           .on_draw = [](auto* cmd_list) {                                            \
             if (mgsv::lighting::UsesEnhancedIndirectLighting()) {                    \
-              mgsv::lighting::ambient_diffuse::OnProbeVolumeDraw(cmd_list);          \
+              mgsv::lighting::indirect::ambient_diffuse::OnProbeVolumeDraw(cmd_list);          \
             }                                                                        \
-            return true; },                                \
-          .on_drawn = &mgsv::lighting::ambient_diffuse::OnProbeVolumeDrawn, \
-      },                                                                    \
+            return true; },                                          \
+          .on_drawn = &mgsv::lighting::indirect::ambient_diffuse::OnProbeVolumeDrawn, \
+      },                                                                              \
   }
 
 // The ports that write motion in precise form, and the motion blur ports that
@@ -104,8 +110,8 @@ inline bool IsTemporalReconstructionOn(reshade::api::command_list* /*cmd_list*/)
 
 // The supplied shader data must outlive this registry and its draw callbacks.
 inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shader_injection) {
-  mgsv::lighting::material_inputs::controls = shader_injection;
-  mgsv::shadows::batch::controls = shader_injection;
+  mgsv::lighting::indirect::controls = shader_injection;
+  mgsv::lighting::shadows::batch::controls = shader_injection;
   // Copy the settings once for the added shadow work. Bind the shared IS-FAST
   // noise (t20) that PCSS and the contact shadow's wide filter read;
   // screen_space::End puts back every pixel shader input it displaced.
@@ -117,10 +123,10 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       if (shader_injection->shadows_mode < 0.5f) return;
       constants = *shader_injection;
     }
-    mgsv::shadows::screen_space::Begin(cmd_list, constants, light_type, has_shadow_map);
-    auto* state = cmd_list->get_private_data<mgsv::shadows::screen_space::DrawState>();
+    mgsv::lighting::shadows::screen_space::Begin(cmd_list, constants, light_type, has_shadow_map);
+    auto* state = cmd_list->get_private_data<mgsv::lighting::shadows::screen_space::DrawState>();
     if (state != nullptr && state->replacement_safe) {
-      const auto noise = mgsv::lighting::GetNoiseView(cmd_list->get_device());
+      const auto noise = mgsv::lighting::shadows::GetNoiseView(cmd_list->get_device());
       auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
       context->PSGetShaderResources(20u, 1u, state->displaced_pcss_noise.ReleaseAndGetAddressOf());
       context->PSSetShaderResources(20u, 1u, noise.GetAddressOf());
@@ -128,16 +134,19 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
     }
   };
   const auto capture_environment = [](reshade::api::command_list* cmd_list) {
-    mgsv::lighting::temporal_inputs::CaptureScene(cmd_list);
-    mgsv::lighting::environment_specular::BeginCapture(cmd_list, mgsv::lighting::UsesEnhancedIndirectLighting());
+    mgsv::reconstruction::scene_records::CaptureScene(cmd_list);
+    mgsv::lighting::reflections::environment_specular::BeginCapture(cmd_list, mgsv::lighting::UsesEnhancedIndirectLighting());
     return true;
   };
+  const auto capture_material = [](reshade::api::command_list* cmd_list, bool rain) {
+    return !mgsv::lighting::UsesEnhancedIndirectLighting() || mgsv::materials::capture::BeginCapture(cmd_list, rain);
+  };
   const auto capture_active = [](reshade::api::command_list* cmd_list) {
-    const auto* saved = cmd_list->get_private_data<mgsv::lighting::environment_specular::DrawState>();
+    const auto* saved = cmd_list->get_private_data<mgsv::lighting::reflections::environment_specular::DrawState>();
     return saved != nullptr && saved->active;
   };
   const auto shadow_active = [](reshade::api::command_list* cmd_list) {
-    const auto* saved = cmd_list->get_private_data<mgsv::shadows::screen_space::DrawState>();
+    const auto* saved = cmd_list->get_private_data<mgsv::lighting::shadows::screen_space::DrawState>();
     return saved != nullptr && saved->active && saved->replacement_safe;
   };
   // Sun draws also feed the environment-specular capture, so begin and end it
@@ -149,14 +158,14 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
     }
     mgsv::atmosphere::clouds::OnSunDraw(cmd_list);
     begin_shadows(cmd_list, 0u, has_shadow_map);
-    mgsv::lighting::temporal_inputs::CaptureScene(cmd_list);
-    mgsv::lighting::environment_specular::BeginCapture(cmd_list, mgsv::lighting::UsesEnhancedIndirectLighting());
+    mgsv::reconstruction::scene_records::CaptureScene(cmd_list);
+    mgsv::lighting::reflections::environment_specular::BeginCapture(cmd_list, mgsv::lighting::UsesEnhancedIndirectLighting());
     return true;
   };
   const auto end_directional = [](reshade::api::command_list* cmd_list) {
     mgsv::atmosphere::clouds::OnSunDrawn(cmd_list);
-    mgsv::lighting::environment_specular::EndCapture(cmd_list);
-    mgsv::shadows::screen_space::End(cmd_list);
+    mgsv::lighting::reflections::environment_specular::EndCapture(cmd_list);
+    mgsv::lighting::shadows::screen_space::End(cmd_list);
   };
   const auto local_shadow_shader = [begin_shadows, shadow_active](uint32_t hash, std::span<const uint8_t> code,
                                                                   uint32_t light_type, bool has_shadow_map) {
@@ -173,7 +182,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           begin_shadows(cmd_list, light_type, has_shadow_map);
           return true;
         },
-        .on_drawn = &mgsv::shadows::screen_space::End,
+        .on_drawn = &mgsv::lighting::shadows::screen_space::End,
     };
   };
   // Use the replacement only when the capture or the shadow pass accepted this
@@ -194,7 +203,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       // diffuse lighting captures the ambient term here.
       {
           0x4FBDBB39,
-          {.crc32 = 0x4FBDBB39, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyDrawn},
+          {.crc32 = 0x4FBDBB39, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::indirect::ambient_diffuse::OnSkyDrawn},
       },
       // Sky_Draw_TppBaked and Sky_Draw_Tpp: the ports draw the physical sky
       // when the callback binds its tables.
@@ -204,8 +213,8 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x9EC71292,
               .code = __0x9EC71292,
               .on_inject = [](auto*) { return false; },
-              .on_draw = [](auto* cmd_list) { return mgsv::sky::OnSkyDraw(cmd_list, true); },
-              .on_drawn = &mgsv::sky::OnSkyDrawn,
+              .on_draw = [](auto* cmd_list) { return mgsv::atmosphere::sky::OnSkyDraw(cmd_list, true); },
+              .on_drawn = &mgsv::atmosphere::sky::OnSkyDrawn,
           },
       },
       {
@@ -214,8 +223,8 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x1BCEA8E0,
               .code = __0x1BCEA8E0,
               .on_inject = [](auto*) { return false; },
-              .on_draw = [](auto* cmd_list) { return mgsv::sky::OnSkyDraw(cmd_list, false); },
-              .on_drawn = &mgsv::sky::OnSkyDrawn,
+              .on_draw = [](auto* cmd_list) { return mgsv::atmosphere::sky::OnSkyDraw(cmd_list, false); },
+              .on_drawn = &mgsv::atmosphere::sky::OnSkyDrawn,
           },
       },
       // Sky_Draw_TppNoSky draws only fog: its list empties the sky change map
@@ -226,7 +235,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x75B74D23,
               .code = __0x75B74D23,
               .on_draw = [](auto* cmd_list) {
-                mgsv::sky::OnFogSkyDraw(cmd_list);
+                mgsv::atmosphere::sky::OnFogSkyDraw(cmd_list);
                 mgsv::atmosphere::clouds::OnFogSkyDraw(cmd_list);
                 return true; },
           },
@@ -269,7 +278,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       // SH_SphereMap_ps: its sky tile carries the sky's light for directional AO.
       {
           0x0E691525,
-          {.crc32 = 0x0E691525, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::lighting::ambient_diffuse::OnSkyTileDrawn},
+          {.crc32 = 0x0E691525, .on_inject = [](auto*) { return false; }, .on_drawn = &mgsv::atmosphere::sky::OnSkyTileDrawn},
       },
       {
           0x844CE327,
@@ -278,7 +287,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .on_inject = [](auto*) { return false; },
               .on_draw = [](auto* cmd_list) {
                 if (mgsv::lighting::UsesEnhancedIndirectLighting()) {
-                  mgsv::lighting::ambient_diffuse::Capture(cmd_list);
+                  mgsv::lighting::indirect::ambient_diffuse::Capture(cmd_list);
                 }
                 return true; },
           },
@@ -290,21 +299,21 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           {
               .crc32 = 0xD71E843E,
               .code = __0xD71E843E,
-              .on_replace = &mgsv::lighting::source_preparation::IsActive,
+              .on_replace = &mgsv::lighting::indirect::source_preparation::IsActive,
               .on_inject = [](auto*) { return false; },
               .on_draw = [](auto* cmd_list) {
                 if (!mgsv::lighting::UsesEnhancedIndirectLighting()) return true;
-                return mgsv::lighting::source_preparation::Begin(cmd_list); },
+                return mgsv::lighting::indirect::source_preparation::Begin(cmd_list); },
               .on_drawn = [](auto* cmd_list) {
-                auto prepared = mgsv::lighting::source_preparation::End(cmd_list);
+                auto prepared = mgsv::lighting::indirect::source_preparation::End(cmd_list);
                 if (mgsv::lighting::UsesEnhancedIndirectLighting()) {
-                  mgsv::lighting::ambient_diffuse::OnDiffuseCopied(cmd_list, std::move(prepared));
+                  mgsv::lighting::indirect::ambient_diffuse::OnDiffuseCopied(cmd_list, std::move(prepared));
                 } },
           },
       },
       // Rain G-buffer material layers.
-      {0x2C230875, {.crc32 = 0x2C230875, .code = __0x2C230875, .on_replace = &mgsv::lighting::material_inputs::IsCaptureActive, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::lighting::material_inputs::OnRainDraw, .on_drawn = &mgsv::lighting::material_inputs::EndCapture}},
-      {0xC3538951, {.crc32 = 0xC3538951, .code = __0xC3538951, .on_replace = &mgsv::lighting::material_inputs::IsCaptureActive, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::lighting::material_inputs::OnRainDraw, .on_drawn = &mgsv::lighting::material_inputs::EndCapture}},
+      {0x2C230875, {.crc32 = 0x2C230875, .code = __0x2C230875, .on_replace = &mgsv::materials::capture::IsCaptureActive, .on_inject = [](auto*) { return false; }, .on_draw = [capture_material](auto* cmd_list) { return capture_material(cmd_list, true); }, .on_drawn = &mgsv::materials::capture::EndCapture}},
+      {0xC3538951, {.crc32 = 0xC3538951, .code = __0xC3538951, .on_replace = &mgsv::materials::capture::IsCaptureActive, .on_inject = [](auto*) { return false; }, .on_draw = [capture_material](auto* cmd_list) { return capture_material(cmd_list, true); }, .on_drawn = &mgsv::materials::capture::EndCapture}},
       // Bloom and lens-flare chain, replaced only for draws in that chain.
       MGSV_BLOOM_SHADER(0x72C1D157, true),
       MGSV_BLOOM_SHADER(0x463195C2, false),
@@ -334,7 +343,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x83272BCB,
               .code = __0x83272BCB,
               .on_inject = [](auto*) { return false; },
-              .on_draw = &mgsv::bloom::OnCopyRenderBufferDraw,
+              .on_draw = &mgsv::postprocess::bloom::OnCopyRenderBufferDraw,
           },
       },
 
@@ -375,7 +384,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .code = __0x5AFD2E17,
               .on_draw = begin_directional,
               .on_drawn = end_directional,
-              .get_replacement_pipeline = [](reshade::api::command_list* cmd_list) { return mgsv::lighting::environment_specular::GetShadowedCapturePipeline(cmd_list, __sun_environment_capture); },
+              .get_replacement_pipeline = [](reshade::api::command_list* cmd_list) { return mgsv::lighting::reflections::environment_specular::GetShadowedCapturePipeline(cmd_list, __sun_environment_capture); },
           },
       },
       {0x712F7222, directional_shadow_shader(0x712F7222, __0x712F7222, false)},
@@ -391,7 +400,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .on_replace = capture_active,
               .on_inject = [](reshade::api::command_list*) { return false; },
               .on_draw = capture_environment,
-              .on_drawn = &mgsv::lighting::environment_specular::EndCapture,
+              .on_drawn = &mgsv::lighting::reflections::environment_specular::EndCapture,
           },
       },
 
@@ -448,7 +457,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .on_inject = [](auto*) { return false; },
               .on_draw = [shader_injection](auto* cmd_list) {
                 mgsv::atmosphere::fog::Apply(cmd_list);
-                mgsv::lighting::ApplyLightPasses(cmd_list, *shader_injection);
+                mgsv::lighting::indirect::ScheduleChain(cmd_list, *shader_injection);
                 return true; },
           },
       },
@@ -463,14 +472,14 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       },
 
   };
-  for (const auto& material : mgsv::lighting::material_inputs::MATERIAL_SHADERS) {
+  for (const auto& material : mgsv::materials::capture::MATERIAL_SHADERS) {
     shaders.emplace(material.hash, renodx::mods::shader::CustomShader{
                                        .crc32 = material.hash,
                                        .code = material.code,
-                                       .on_replace = &mgsv::lighting::material_inputs::IsCaptureActive,
+                                       .on_replace = &mgsv::materials::capture::IsCaptureActive,
                                        .on_inject = [](auto*) { return false; },
-                                       .on_draw = &mgsv::lighting::material_inputs::OnMaterialDraw,
-                                       .on_drawn = &mgsv::lighting::material_inputs::EndCapture,
+                                       .on_draw = [capture_material](auto* cmd_list) { return capture_material(cmd_list, false); },
+                                       .on_drawn = &mgsv::materials::capture::EndCapture,
                                    });
   }
   // Both shaders that fill the fog volume keep running; their draw's viewport
@@ -523,18 +532,13 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                             });
     }
   }
-  // The Fourier ocean, each port under its shader's two hashes, and whether it
-  // reads the scene's depth.
-  for (const auto& [hashes, code, reads_scene_depth] : std::to_array<std::tuple<std::array<uint32_t, 2>, std::span<const uint8_t>, bool>>({
-           {{0x1A96649Eu, 0xBA3880D3u}, __0x1A96649E, true},   // Primitive_TppFourierOceanHQ
-           {{0x42D27394u, 0xE2A104C7u}, __0x42D27394, true},   // Primitive_TppFourierOceanLQ
-           {{0xEBCBED4Eu, 0xE4387947u}, __0xEBCBED4E, false},  // Primitive_TppFourierOceanFill
-       })) {
-    for (const uint32_t hash : hashes) {
+  // The Fourier ocean.
+  for (const auto& shader : mgsv::water::OCEAN_SHADERS) {
+    for (const uint32_t hash : shader.hashes) {
       shaders.emplace(hash, renodx::mods::shader::CustomShader{
                                 .crc32 = hash,
-                                .code = code,
-                                .on_draw = [reads_scene_depth](auto* cmd_list) { return mgsv::water::OnOceanDraw(cmd_list, reads_scene_depth); },
+                                .code = shader.code,
+                                .on_draw = [reads_scene_depth = shader.reads_scene_depth](auto* cmd_list) { return mgsv::water::OnOceanDraw(cmd_list, reads_scene_depth); },
                                 .on_drawn = &mgsv::water::OnWaterDrawn,
                             });
     }

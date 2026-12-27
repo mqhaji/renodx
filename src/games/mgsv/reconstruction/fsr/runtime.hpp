@@ -177,7 +177,7 @@ struct Lens {
   float vertical_fov = 0.f;
 };
 
-inline Lens GetLens(const camera_state::CameraFrame& camera) {
+inline Lens GetLens(const rendering::camera_state::CameraFrame& camera) {
   Lens lens = {.vertical_fov = 2.f * std::atan(std::abs(camera.device_to_view_depth[3]))};
   const float depth_x = camera.device_to_view_depth[0];
   const float depth_y = camera.device_to_view_depth[1];

@@ -7,20 +7,20 @@
 // just before the draw (runtime.hpp).
 
 #include "../../shared.h"
-#include "../../sky/atmosphere.hlsli"
+#include "../sky/atmosphere.hlsli"
 
 Texture2D<float4> cloud_scene_behind : register(t20);
-// The sky change map (sky/sky_change.cs_5_0.hlsl), which the ports put on the
-// clouds' light (SkyChange); null until the sky draw has made it.
+// The sky change map (atmosphere/sky/sky_change.cs_5_0.hlsl), which the ports
+// put on the clouds' light (SkyChange); null until the sky draw has made it.
 Texture2D<float4> cloud_sky_change : register(t21);
 
 // What the draws' blend (one, inverse source alpha) turns into color over the
 // scene by cover, in linear light. Without cover the scene stays as it is, as
 // with the game's shaders. Where the physical sky drew the sun or moon, the
 // scene's alpha is minus the share of the pixel's light their beams make
-// (sky/sky.hlsli): the clouds pass that part as a beam (SkyBeamShare), a disc
-// shown below its beam's level stays until the beam falls under it, and the
-// alpha written leaves the beams' new share behind.
+// (atmosphere/sky/sky.hlsli): the clouds pass that part as a beam
+// (SkyBeamShare), a disc shown below its beam's level stays until the beam
+// falls under it, and the alpha written leaves the beams' new share behind.
 float4 CloudBlendOutput(float4 position, float3 color, float cover) {
   if (cover <= 0.0) return 0.0;
   const float4 behind = cloud_scene_behind.Load(int3(position.xy, 0));

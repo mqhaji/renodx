@@ -14,7 +14,7 @@
 #include "../../../../utils/settings.hpp"
 #include "../../shared.h"
 
-namespace mgsv::shadows {
+namespace mgsv::lighting::shadows {
 
 // Controls only the CPU reads.
 struct State {
@@ -146,4 +146,4 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
       });
 }
 
-}  // namespace mgsv::shadows
+}  // namespace mgsv::lighting::shadows

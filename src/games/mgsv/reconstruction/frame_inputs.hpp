@@ -9,8 +9,8 @@
 
 #include <include/reshade.hpp>
 
+#include "../rendering/camera_state.hpp"
 #include "../rendering/shared_texture.hpp"
-#include "camera_state.hpp"
 
 namespace mgsv::reconstruction {
 
@@ -65,7 +65,7 @@ struct ValidatedFrameInputs {
 
   reshade::api::resource_view object_velocity_srv = {0};
 
-  camera_state::CameraFrame camera = {};
+  rendering::camera_state::CameraFrame camera = {};
   uint64_t frame_token = 0u;
   uint32_t sample_index = 0u;
   uint32_t render_width = 0u;

@@ -29,7 +29,7 @@
 #include <include/reshade.hpp>
 
 #include "../../engine/game_frame.hpp"
-#include "../camera_state.hpp"
+#include "../../rendering/camera_state.hpp"
 #include "../d3d12.hpp"
 #include "../frame_inputs.hpp"
 #include "../logging.hpp"

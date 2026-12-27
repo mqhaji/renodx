@@ -16,8 +16,8 @@
 #include <Windows.h>
 #include <include/reshade.hpp>
 #include "../../../utils/path.hpp"
-#include "../reconstruction/camera_state.hpp"
 #include "../third_party/nrd/NRD.h"
+#include "camera_state.hpp"
 #include "d3d12_compute.hpp"
 #include "d3d12_timing.hpp"
 
@@ -115,12 +115,12 @@ inline nrd::ReblurSettings DefaultSettings() {
 // are expressed relative to the current camera's origin in double precision:
 // the previous view keeps its real translation delta, and NRD never needs
 // large world offsets.
-inline void SetCameras(nrd::CommonSettings* settings, const reconstruction::camera_state::CameraFrame& camera,
-                       const reconstruction::camera_state::CameraFrame& previous, const std::array<uint32_t, 2>& size) {
-  const auto view_to_world = reconstruction::camera_state::Multiply(
-      camera.inverse_view_projection, reconstruction::camera_state::LoadColumnMajorMatrix(camera.projection.data()));
+inline void SetCameras(nrd::CommonSettings* settings, const camera_state::CameraFrame& camera,
+                       const camera_state::CameraFrame& previous, const std::array<uint32_t, 2>& size) {
+  const auto view_to_world = camera_state::Multiply(
+      camera.inverse_view_projection, camera_state::LoadColumnMajorMatrix(camera.projection.data()));
   const std::array<double, 3> origin = {view_to_world.m[0][3], view_to_world.m[1][3], view_to_world.m[2][3]};
-  const auto set_camera = [&origin](const reconstruction::camera_state::CameraFrame& source, float* projection, float* view) {
+  const auto set_camera = [&origin](const camera_state::CameraFrame& source, float* projection, float* view) {
     std::ranges::copy(source.projection, projection);
     std::ranges::copy(source.view, view);
     for (uint32_t row = 0u; row < 3u; ++row) {

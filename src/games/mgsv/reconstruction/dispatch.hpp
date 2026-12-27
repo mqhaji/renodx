@@ -20,7 +20,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -30,14 +29,13 @@
 
 #include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
-#include "../presentation/scene.hpp"
+#include "../rendering/camera_state.hpp"
 #include "../rendering/d3d11_state.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/d3d12_timing.hpp"
 #include "../rendering/producer_records.hpp"
 #include "../rendering/submission.hpp"
 #include "analytical/runtime.hpp"
-#include "camera_state.hpp"
 #include "d3d12.hpp"
 #include "dlss/runtime.hpp"
 #include "frame_inputs.hpp"
@@ -45,6 +43,7 @@
 #include "input_capture.hpp"
 #include "logging.hpp"
 #include "output_size/resources.hpp"
+#include "presented_scene.hpp"
 #include "resolution.hpp"
 #include "state.hpp"
 
@@ -78,13 +77,13 @@ inline void ResetTemporalStateWithPublicationLocked(const char* reason) {
   analytical::InvalidateHistory(reason);
   dlss::InvalidateHistory();
   fsr::InvalidateHistory();
-  camera_state::InvalidateLocked();
-  camera_state::ResetMatrixHistoryLocked();
+  rendering::camera_state::InvalidateLocked();
+  rendering::camera_state::ResetMatrixHistoryLocked();
   state::ResetTemporalState();
 }
 
 inline void ResetTemporalState(const char* reason) {
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   ResetTemporalStateWithPublicationLocked(reason);
 }
 
@@ -99,7 +98,7 @@ inline void Destroy(reshade::api::device* device) {
   output_size::Reset(true);
   submission_failure_pending.store(false, std::memory_order_release);
   runtime_device = nullptr;
-  lighting::temporal_inputs::Reset();
+  rendering::producer_records::Reset();
   device_teardown_pending = false;
 }
 
@@ -144,11 +143,11 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
     return false;
   }
   {
-    const camera_state::PublicationWriterGuard guard;
+    const rendering::camera_state::PublicationWriterGuard guard;
     auto& camera = inputs.camera;
-    const auto& previous = camera_state::committed_camera;
+    const auto& previous = rendering::camera_state::committed_camera;
     if (!camera.valid || !camera.camera_matrix_valid || camera.scene == 0u || camera.reservation == 0u
-        || camera.reset_generation != camera_state::reset_generation.load(std::memory_order_relaxed)
+        || camera.reset_generation != rendering::camera_state::reset_generation.load(std::memory_order_relaxed)
         || (previous.valid && camera.reservation <= previous.reservation)) return false;
 
     // The engine's motion vectors lead back to the scene just before this one.
@@ -163,8 +162,8 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
       // A cut starts fresh history for every method and for frame generation:
       // the frame before did not show the middle of this one, or the camera
       // moved 5 m, farther than play moves it in one frame.
-      const auto pose = camera_state::GetPose(camera);
-      const auto before = camera_state::GetPose(previous);
+      const auto pose = rendering::camera_state::GetPose(camera);
+      const auto before = rendering::camera_state::GetPose(previous);
       float turn = 0.f;
       float moved = 0.f;
       for (uint32_t component = 0u; component < 3u; ++component) {
@@ -178,7 +177,7 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
     camera.previous_jitter_uv_x = (camera.camera_reprojection_valid ? previous.jitter_uv_x : 0.f);
     camera.previous_jitter_uv_y = (camera.camera_reprojection_valid ? previous.jitter_uv_y : 0.f);
     camera.current_to_previous_clip = (camera.camera_reprojection_valid
-                                           ? camera_state::ToRowMajorFloatArray(camera_state::Multiply(
+                                           ? rendering::camera_state::ToRowMajorFloatArray(rendering::camera_state::Multiply(
                                                  previous.current_view_projection, camera.inverse_view_projection))
                                            : std::array<float, 16>{});
   }
@@ -292,7 +291,9 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
     dx12::probe_state.status.submitted_revision = dx12::probe_state.status.active_revision;
     dx12::probe_state.report_submission = false;
   }
-  if (!camera_state::Commit(inputs.camera)) {
+  if (rendering::camera_state::Commit(inputs.camera)) {
+    state::CommitTemporalFrame();
+  } else {
     ResetTemporalState("native camera matrix commit failed");
     logging::Warn("temporal native camera matrix commit failed");
     state::frame_state.reconstruction_completed = true;
@@ -300,9 +301,9 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
   // Frame generation reads the scene's depth and motion at the Present that
   // shows it.
   {
-    const std::unique_lock lock(presentation::scene_state.mutex);
-    if (presentation::scene_state.wanted) {
-      presentation::scene_state.scene = presentation::Scene{
+    const std::unique_lock lock(presented_scene.mutex);
+    if (presented_scene.wanted) {
+      presented_scene.scene = PresentedScene{
           .depth = dx12::runtime.depth.shared.resource,
           .motion = dx12::runtime.motion.shared.resource,
           .width = inputs.render_width,

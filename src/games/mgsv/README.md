@@ -12,9 +12,10 @@ RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color gradin
 | [Indirect lighting](lighting/indirect/README.md) | Diffuse AO/GI, diagnostics, and limitations |
 | [Reflections](lighting/reflections/README.md) | DX12 stochastic SSR, environment replacement, and native-pass bypass |
 | [Direct lighting](lighting/shadows/README.md) | Shadow-map filtering, contact shadows, controls, and testing |
-| [Sky](sky/README.md) | The physical sky, the sun and moon, the sky environment map, and why each part of the game's sky was kept or replaced |
+| [Sky](atmosphere/sky/README.md) | The physical sky, the sun and moon, the sky environment map, and why each part of the game's sky was kept or replaced |
 | [Clouds](atmosphere/clouds/README.md) | The linear-light cloud blend and the cloud shadows |
 | [Fog](atmosphere/fog/README.md) | The enlarged fog volume, shadows and local lights in the fog, controls, and limits |
+| [Water](water/README.md) | Rivers, ponds, puddles and the sea: files, how the draws work, and how to check changes |
 | [Bloom](postprocess/bloom/README.md) | Vanilla and Enhanced bloom, color handling, and testing |
 | [Frame generation](presentation/README.md) | AMD FSR and NVIDIA DLSS Frame Generation, installation, settings, how frames reach the screen, and limits |
 | [Engine table](engine/README.md) | What the mod relies on in the game executable, and how to move it to a new game build |
@@ -46,7 +47,7 @@ Screen reflections replace the saved native environment term in linear light whi
 
 ## Atmosphere
 
-**Sky** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced draws a physically based sky for the time of day and weather in the game's sky colors, shows the sun and moon as bright discs that clouds and fog hide, blends the clouds with the sky in linear light, which keeps their bright edges, and lets the clouds cast moving shadows on the world and in the fog. With Global Illumination on Enhanced, the sun's and moon's light under an overcast sky, in rain, fog and sandstorms arrives as soft light from the sky, without shadows. Reflections show the sky and its clouds where the screen has nothing to reflect, and with Global Illumination on Enhanced, shade takes the color of the sky. It needs Direct3D 12 Shader Model 6.8; without it the game's sky stays. See the [sky guide](sky/README.md) and the [cloud guide](atmosphere/clouds/README.md).
+**Sky** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced draws a physically based sky for the time of day and weather in the game's sky colors, shows the sun and moon as bright discs that clouds and fog hide, blends the clouds with the sky in linear light, which keeps their bright edges, and lets the clouds cast moving shadows on the world and in the fog. With Global Illumination on Enhanced, the sun's and moon's light under an overcast sky, in rain, fog and sandstorms arrives as soft light from the sky, without shadows. Reflections show the sky and its clouds where the screen has nothing to reflect, and with Global Illumination on Enhanced, shade takes the color of the sky. It needs Direct3D 12 Shader Model 6.8; without it the game's sky stays. See the [sky guide](atmosphere/sky/README.md) and the [cloud guide](atmosphere/clouds/README.md).
 
 **Fog** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount. Restart the game after changing it. See the [fog guide](atmosphere/fog/README.md).
 

@@ -42,7 +42,7 @@
 #include "../engine/build.hpp"
 #include "../engine/image.hpp"
 #include "../engine/shader_names.hpp"
-#include "camera_state.hpp"
+#include "../rendering/camera_state.hpp"
 #include "logging.hpp"
 #include "resolution.hpp"
 #include "state.hpp"
@@ -246,7 +246,7 @@ inline void ApplyProjectionJitter(float* projection, float jitter_uv_x, float ji
 // Called under the publication lock. Returns the camera saved for the current
 // scene when it matches this viewport's live camera, matrices and size; never
 // a newer scene that another worker may already be recording.
-inline bool GetPublishedCameraForViewportLocked(const uint8_t* viewport, camera_state::CameraFrame* frame) {
+inline bool GetPublishedCameraForViewportLocked(const uint8_t* viewport, rendering::camera_state::CameraFrame* frame) {
   if (!state::IsEnabled() || viewport == nullptr) return false;
 
   const auto* projection = reinterpret_cast<const float*>(viewport + engine::Value(Field::VIEWPORT_PROJECTION));
@@ -254,7 +254,7 @@ inline bool GetPublishedCameraForViewportLocked(const uint8_t* viewport, camera_
   const uint32_t height = *reinterpret_cast<const uint32_t*>(viewport + engine::Value(Field::VIEWPORT_HEIGHT));
   const uint8_t flags = *(viewport + engine::Value(Field::VIEWPORT_FLAGS));
   const void* camera = *reinterpret_cast<void* const*>(viewport + engine::Value(Field::VIEWPORT_CAMERA));
-  const camera_state::CameraFrame published = camera_state::GetForSceneLocked();
+  const rendering::camera_state::CameraFrame published = rendering::camera_state::GetForSceneLocked();
   if (!LooksLikeGameplayProjection(projection, width, height, flags, camera)) {
     return false;
   }
@@ -268,7 +268,7 @@ inline bool GetPublishedCameraForViewportLocked(const uint8_t* viewport, camera_
   const auto owner = engine::views::GetScope().owner;
   if (published.scene == 0u || published.scene != owner.scene
       || published.owner_generation != owner.generation
-      || published.reset_generation != camera_state::reset_generation.load(std::memory_order_relaxed)) return false;
+      || published.reset_generation != rendering::camera_state::reset_generation.load(std::memory_order_relaxed)) return false;
 
   if (!published.camera_matrix_valid
       || published.viewport_identity != reinterpret_cast<uintptr_t>(viewport)
@@ -286,7 +286,7 @@ inline bool GetPublishedCameraForViewportLocked(const uint8_t* viewport, camera_
 inline bool GetPublishedJitterForViewportLocked(
     const uint8_t* viewport,
     std::array<float, 2>* jitter_uv) {
-  camera_state::CameraFrame published;
+  rendering::camera_state::CameraFrame published;
   if (!GetPublishedCameraForViewportLocked(viewport, &published)) return false;
   *jitter_uv = {
       published.jitter_uv_x,
@@ -319,8 +319,8 @@ inline void __fastcall HookFlushConstants(void* registers, void* backend) {
   alignas(16) std::array<float, SCENE_CONSTANT_REGISTERS * 4u> corrected;
   bool replace_source = false;
   if (state::IsEnabled()) {
-    const camera_state::PublicationWriterGuard guard;
-    camera_state::CameraFrame frame;
+    const rendering::camera_state::PublicationWriterGuard guard;
+    rendering::camera_state::CameraFrame frame;
     const auto owner = engine::views::GetScope().owner;
     if (GetPublishedCameraForViewportLocked(std::bit_cast<const uint8_t*>(owner.viewport), &frame)) {
       const auto* base = reinterpret_cast<const float*>(std::bit_cast<const uint8_t*>(frame.camera_identity) + engine::Value(Field::CAMERA_CENTER));
@@ -428,8 +428,8 @@ inline void __fastcall HookUploadConstants(void* manager, void* buffer, const vo
   ScatterConstants corrected;
   const void* selected = values;
   {
-    const camera_state::PublicationWriterGuard guard;
-    camera_state::CameraFrame frame;
+    const rendering::camera_state::PublicationWriterGuard guard;
+    rendering::camera_state::CameraFrame frame;
     const auto owner = engine::views::GetScope().owner;
     if (GetPublishedCameraForViewportLocked(std::bit_cast<const uint8_t*>(owner.viewport), &frame)) {
       std::memcpy(&corrected, values, sizeof(corrected));
@@ -453,7 +453,7 @@ inline void ApplyPublishedJitterToActiveProjection(
   // The caller may already hold the execution lock, so do not take it here.
   // Keep camera validation and the write under one publication lock so a
   // reset, a camera change or a new sample cannot happen between them.
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   std::array<float, 2> jitter_uv = {};
   void* shader_manager = shader_manager_global != nullptr ? *shader_manager_global : nullptr;
   if (shader_manager == nullptr) {
@@ -529,26 +529,26 @@ inline void __fastcall HookSetViewMatrixState(const float* view_matrix) {
       || owner.viewport != reinterpret_cast<uintptr_t>(viewport)
       || owner.camera != reinterpret_cast<uintptr_t>(camera)) return;
 
-  const camera_state::Matrix4d current_view_projection = camera_state::Multiply(
-      camera_state::LoadColumnMajorMatrix(projection),
-      camera_state::LoadColumnMajorMatrix(view_matrix));
-  camera_state::Matrix4d current_inverse_view_projection = {};
-  const bool current_camera_matrix_valid = camera_state::Invert(
+  const rendering::camera_state::Matrix4d current_view_projection = rendering::camera_state::Multiply(
+      rendering::camera_state::LoadColumnMajorMatrix(projection),
+      rendering::camera_state::LoadColumnMajorMatrix(view_matrix));
+  rendering::camera_state::Matrix4d current_inverse_view_projection = {};
+  const bool current_camera_matrix_valid = rendering::camera_state::Invert(
       current_view_projection,
       current_inverse_view_projection);
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   if (!state::IsEnabled()) return;
   if (!projection_matches) {
-    camera_state::InvalidateLocked();
+    rendering::camera_state::InvalidateLocked();
     return;
   }
 
   const uint64_t frame_token = state::CurrentFrameToken();
-  const auto recorded = camera_state::GetForSceneLocked();
+  const auto recorded = rendering::camera_state::GetForSceneLocked();
   if (recorded.valid) {
     // A second projection setup for this scene must use its original sample.
     // Another worker may already have reserved the next scene by this point.
-    if (recorded.reset_generation == camera_state::reset_generation.load(std::memory_order_relaxed)
+    if (recorded.reset_generation == rendering::camera_state::reset_generation.load(std::memory_order_relaxed)
         && recorded.width == width && recorded.height == height
         && std::memcmp(projection, recorded.projection.data(), 64u) == 0
         && std::memcmp(view_matrix, recorded.view.data(), 64u) == 0) {
@@ -559,20 +559,20 @@ inline void __fastcall HookSetViewMatrixState(const float* view_matrix) {
   // First setup of this scene: reserve its sample and number, jitter the
   // active projection, and publish the unjittered camera.
   const uint32_t sample_index = state::current_sample_index.fetch_add(1u, std::memory_order_relaxed);
-  const uint64_t reservation = ++camera_state::next_reservation;
+  const uint64_t reservation = ++rendering::camera_state::next_reservation;
   const auto jitter_uv = state::JitterForSample(sample_index, width, height);
   ApplyProjectionJitter(active_projection, shader_manager, jitter_uv[0], jitter_uv[1]);
-  camera_state::staged_current_view_projection = current_view_projection;
-  camera_state::staged_viewport = viewport;
-  camera_state::staged_camera = camera;
-  std::memcpy(camera_state::staged_projection.data(), projection, 64u);
-  std::memcpy(camera_state::staged_view.data(), view_matrix, 64u);
-  camera_state::staged_current_view_projection_valid = current_camera_matrix_valid;
+  rendering::camera_state::staged_current_view_projection = current_view_projection;
+  rendering::camera_state::staged_viewport = viewport;
+  rendering::camera_state::staged_camera = camera;
+  std::memcpy(rendering::camera_state::staged_projection.data(), projection, 64u);
+  std::memcpy(rendering::camera_state::staged_view.data(), view_matrix, 64u);
+  rendering::camera_state::staged_current_view_projection_valid = current_camera_matrix_valid;
   const bool camera_reprojection_valid = current_camera_matrix_valid
-                                         && camera_state::committed_previous_view_projection_valid;
+                                         && rendering::camera_state::committed_previous_view_projection_valid;
   const auto current_to_previous_clip = camera_reprojection_valid
-                                            ? camera_state::ToRowMajorFloatArray(camera_state::Multiply(
-                                                  camera_state::committed_previous_view_projection,
+                                            ? rendering::camera_state::ToRowMajorFloatArray(rendering::camera_state::Multiply(
+                                                  rendering::camera_state::committed_previous_view_projection,
                                                   current_inverse_view_projection))
                                             : std::array<float, 16>{};
   const float projection_w_scale = projection[11];
@@ -582,7 +582,7 @@ inline void __fastcall HookSetViewMatrixState(const float* view_matrix) {
       projection_w_scale / projection[0],
       projection_w_scale / projection[5],
   };
-  camera_state::CameraFrame camera_frame = {
+  rendering::camera_state::CameraFrame camera_frame = {
       .valid = true,
       .camera_matrix_valid = current_camera_matrix_valid,
       .camera_reprojection_valid = camera_reprojection_valid,
@@ -592,21 +592,21 @@ inline void __fastcall HookSetViewMatrixState(const float* view_matrix) {
       .height = height,
       .jitter_uv_x = jitter_uv[0],
       .jitter_uv_y = jitter_uv[1],
-      .previous_jitter_uv_x = camera_state::committed_previous_jitter_uv[0],
-      .previous_jitter_uv_y = camera_state::committed_previous_jitter_uv[1],
+      .previous_jitter_uv_x = rendering::camera_state::committed_previous_jitter_uv[0],
+      .previous_jitter_uv_y = rendering::camera_state::committed_previous_jitter_uv[1],
       .device_to_view_depth = device_to_view_depth,
       .current_to_previous_clip = current_to_previous_clip,
       .reservation = reservation,
       .inverse_view_projection = current_inverse_view_projection,
-      .projection = camera_state::staged_projection,
-      .view = camera_state::staged_view,
+      .projection = rendering::camera_state::staged_projection,
+      .view = rendering::camera_state::staged_view,
   };
   // Read native history while the originating viewport is alive. A later
   // draw may run after another worker changes it, so retain values, not pointers.
   std::memcpy(camera_frame.native_previous_projection.data(), viewport + engine::Value(Field::VIEWPORT_PREVIOUS_PROJECTION), sizeof(camera_frame.native_previous_projection));
   std::memcpy(camera_frame.native_previous_view.data(), viewport + engine::Value(Field::VIEWPORT_PREVIOUS_VIEW), sizeof(camera_frame.native_previous_view));
   camera_frame.native_history_available = true;
-  camera_state::PublishLocked(camera_frame);
+  rendering::camera_state::PublishLocked(camera_frame);
 }
 
 // The forward-rendering plugin can rewrite the active projection; reapply the
@@ -630,7 +630,7 @@ inline void __fastcall HookRequestLocalLightDraws(
   // seven.
   if (_ReturnAddress() == local_light_request_return_address
       && packet_pointer != nullptr && viewport_pointer != nullptr && state::IsEnabled()) {
-    const camera_state::PublicationWriterGuard publication_guard;
+    const rendering::camera_state::PublicationWriterGuard publication_guard;
     const auto* viewport = static_cast<const uint8_t*>(viewport_pointer);
     auto* packet = static_cast<uint8_t*>(packet_pointer);
     std::array<float, 2> jitter_uv = {};
@@ -689,7 +689,7 @@ inline thread_local const NativeProjectionScope* native_scope = nullptr;
 struct NativeProjectionScope {
   const NativeProjectionScope* previous = native_scope;
   ProjectionPath path;
-  camera_state::CameraFrame frame = {};
+  rendering::camera_state::CameraFrame frame = {};
   alignas(16) std::array<float, 16> projection = {};
   alignas(16) std::array<float, 16> view = {};
   std::array<float, 2> jitter = {};
@@ -701,12 +701,12 @@ struct NativeProjectionScope {
     if (source == nullptr) return;
     // Only the publication lock is taken, not the execution lock, so a
     // reconstruction running elsewhere never makes these workers skip jitter.
-    const camera_state::PublicationWriterGuard publication_guard;
-    frame = camera_state::GetForSceneLocked();
+    const rendering::camera_state::PublicationWriterGuard publication_guard;
+    frame = rendering::camera_state::GetForSceneLocked();
     if (!frame.valid || !frame.camera_matrix_valid
         || !state::IsEnabled()
         || frame.scene == 0u
-        || frame.reset_generation != camera_state::reset_generation.load(std::memory_order_relaxed)) return;
+        || frame.reset_generation != rendering::camera_state::reset_generation.load(std::memory_order_relaxed)) return;
     const auto* bytes = static_cast<const uint8_t*>(source);
     const auto* p = reinterpret_cast<const float*>(bytes + engine::Value(Field::VIEWPORT_PROJECTION));
     const auto* v = reinterpret_cast<const float*>(bytes + engine::Value(Field::VIEWPORT_VIEW));
@@ -739,7 +739,7 @@ struct NativeProjectionScope {
     const auto owner = engine::views::GetScope().owner;
     return valid && state::IsEnabled()
            && frame.scene == owner.scene && frame.owner_generation == owner.generation
-           && frame.reset_generation == camera_state::reset_generation.load(std::memory_order_relaxed);
+           && frame.reset_generation == rendering::camera_state::reset_generation.load(std::memory_order_relaxed);
   }
 };
 
@@ -770,7 +770,7 @@ inline bool TranslateClip(float* values, uint32_t count, const std::array<float,
 // value; a matrix that is already jittered or unrelated is left alone.
 inline bool CorrectNativeMatrix(float* matrix, const NativeProjectionScope& scope, bool projection_only = false) {
   if (!scope.valid || matrix == nullptr) return false;
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   if (!scope.CurrentLocked()) return false;
   alignas(16) std::array<float, 16> expected = scope.projection;
   if (!projection_only) {
@@ -834,7 +834,7 @@ inline uint32_t __fastcall HookShFallback(void* renderer, uint32_t kind, float* 
   const NativeProjectionScope scope(ProjectionPath::SH_LIGHTING, qualified ? viewport : nullptr);
   const uint32_t success = sh_fallback(renderer, kind, output, min_w, max_w, shape, viewport);
   if (success != 0u && scope.valid) {
-    const camera_state::PublicationWriterGuard publication_guard;
+    const rendering::camera_state::PublicationWriterGuard publication_guard;
     if (scope.CurrentLocked()) {
       TranslateClip(output, SH_VERTEX_COUNTS[kind], scope.jitter);
     }
@@ -865,7 +865,7 @@ inline void* __fastcall HookSkyParameters(void* plugin, uint32_t* result, void* 
   void* returned = sky_parameters(plugin, result, viewport, parameters);
   if (!scope.valid || *result == UINT32_MAX) return returned;
 
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   if (!scope.CurrentLocked()) return returned;
   auto* inverse = reinterpret_cast<float*>(static_cast<uint8_t*>(parameters) + engine::Value(Field::SKY_PARAMETERS_INVERSE_PROJECTION));
   // Sky_Draw reconstructs a ray from clip XY using this inverse projection.
@@ -912,7 +912,7 @@ inline bool Attach() {
   const std::scoped_lock lifecycle_guard(lifecycle_mutex);
   if (installed.load(std::memory_order_acquire)) return true;
 
-  camera_state::Invalidate();
+  rendering::camera_state::Invalidate();
 
   if (!engine::Verified(REQUIREMENT)) {
     logging::Warn("the native projection entries or structure fields did not verify; camera jitter is off");
@@ -1034,9 +1034,9 @@ inline void StopAdmission(bool wait_for_lifecycle_owner = true, bool transition_
   if (!installed.load(std::memory_order_acquire) || set_view_matrix_state == nullptr) return;
 
   if (transition_runtime) {
-    const camera_state::PublicationWriterGuard publication_guard;
+    const rendering::camera_state::PublicationWriterGuard publication_guard;
     state::SetTemporalMode(state::TemporalMode::OFF);
-    camera_state::InvalidateLocked();
+    rendering::camera_state::InvalidateLocked();
   }
 
   // The hooks and trampolines stay until the process exits. A zero count of

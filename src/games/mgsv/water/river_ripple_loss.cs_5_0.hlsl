@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// What a river's normal map loses with distance (water.hpp), once per map: for
+// What a river's normal map loses with distance (river.hpp), once per map: for
 // each of its levels, the variance of the slopes along a direction that the
 // level has averaged away. The river blurs what it reflects by it (river.hlsli).
 Texture2D<float4> normal_map : register(t0);

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_ATMOSPHERE_FOG_VOLUME_HPP_
-#define MGSV_ATMOSPHERE_FOG_VOLUME_HPP_
 
-#include <d3d11_1.h>
-#include <wrl/client.h>
+#ifndef RENODX_GAMES_MGSV_ATMOSPHERE_FOG_VOLUME_HPP_
+#define RENODX_GAMES_MGSV_ATMOSPHERE_FOG_VOLUME_HPP_
 
 #include <algorithm>
 #include <array>
@@ -19,11 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include <d3d11_1.h>
+#include <wrl/client.h>
+
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
-#include "../../../../utils/settings.hpp"
-#include "../../engine/render_targets.hpp"
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../lighting/shadows/batch.hpp"
@@ -31,8 +30,9 @@
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
 #include "../../rendering/terrain.hpp"
-#include "../../shared.h"
 #include "../clouds/runtime.hpp"
+#include "../sky/environment.hpp"
+#include "state.hpp"
 
 // The engine's fog volume, which engine/render_targets.hpp creates with more
 // cells per slice than the engine asks for when Fog is Enhanced at startup.
@@ -63,282 +63,18 @@
 // Enhanced. fog_light_bins sorts the lights into blocks of cells,
 // fog_local_lights estimates each cell's light from its block's few lights,
 // and fog_history blends that over time for fog_volume to add. A shadowed
-// spot light's shadow map is copied at its draw (fog_spot_shadow), because
-// the game reuses one map for every such light.
+// spot light's shadow map is copied at its draw (spot_shadows.hpp), because the
+// game reuses one map for every such light.
 //
 // fog_visibility also gives each cell its optical thickness, thinned with
 // height and, for thick fog, made uneven with a drifting noise made here
 // once. The ports of the lit particle shaders the game draws without sun
-// shadows read a copy of the visibility image, which their draws get bound
-// here.
+// shadows read a copy of the visibility image (particles.hpp).
 namespace mgsv::atmosphere::fog {
-
-// Present stores here whether Fog is Enhanced, so every pass recorded for
-// one frame reads the same answer without taking the settings lock.
-inline std::atomic<bool> volumetric = false;
-
-// The settings under Atmosphere (Advanced), as Present last read them. The
-// local lights' strength is zero while Shadows is Vanilla, which gathers none.
-struct Controls {
-  float shadow_strength = 1.f;
-  bool terrain_shadows = true;
-  uint32_t debug_view = 0u;
-  float local_lights = 1.f;
-  // The share of the fog lost per unit of height.
-  float height_falloff = 0.f;
-  float unevenness = 1.f;
-};
-
-// The pixel-stage constants kept from two draws, by register. The fog draw:
-// system, scene, fog material, object (eye position and sun direction). The
-// shadowed sun or moon draw: scene (cascade matrices), light (where its
-// shadows end), object (cloud shadow).
-inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 4> FOG_DRAW_RANGES = {{
-    {.slot = 0u, .bytes = 64u},
-    {.slot = 2u, .bytes = 480u},
-    {.slot = 4u, .bytes = 128u},
-    {.slot = 5u, .bytes = 208u},
-}};
-inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 3> SUN_DRAW_RANGES = {{{.slot = 2u, .bytes = 480u}, {.slot = 3u, .bytes = 176u}, {.slot = 5u, .bytes = 208u}}};
-// The terrain images' side in texels. The game's maps hold 4096 heights a
-// side at full detail and 256 at the coarsest level, which covers the map.
-inline constexpr UINT TERRAIN_TEXELS = 256u;
-
-// The local lights' bins, as in fog_lights.hlsli: a bin's side in cells, its
-// depth in slices, and the lights it keeps.
-inline constexpr UINT BIN_CELLS = 8u;
-inline constexpr UINT BIN_SLICES = 4u;
-inline constexpr UINT BIN_LIGHTS = 12u;
-// The history pass's thread group, as in fog_history.cs_5_0.hlsl: a block of
-// cells this many a side, taken through this many slices.
-inline constexpr UINT HISTORY_BLOCK_CELLS = 8u;
-inline constexpr UINT HISTORY_SLICES = 8u;
-
-// The passes' constants (FogPass in fog_medium.hlsli).
-struct PassConstants {
-  uint32_t frame = 0u;
-  uint32_t flags = 0u;
-  float shadow_strength = 1.f;
-  uint32_t debug_view = 0u;
-  float local_lights = 1.f;
-  uint32_t cells_x = 0u;
-  uint32_t cells_y = 0u;
-  float height_falloff = 0.f;
-  float time = 0.f;
-  float unevenness = 1.f;
-  float fog_exposure = 0.f;
-  uint32_t padding = 0u;
-};
-inline constexpr uint32_t FLAG_SHADOW_MAPS = 1u;
-inline constexpr uint32_t FLAG_CLOUD_SHADOW = 2u;
-inline constexpr uint32_t FLAG_HISTORY = 4u;
-inline constexpr uint32_t FLAG_WORLD_SHADOW_MASK = 8u;
-inline constexpr uint32_t FLAG_TERRAIN = 16u;
-inline constexpr uint32_t FLAG_LOCAL_LIGHTS = 32u;
-inline constexpr uint32_t FLAG_TERRAIN_MAP = 64u;
-inline constexpr uint32_t FLAG_LOCAL_HISTORY = 128u;
-// The spot shadow maps kept for the fog, as in fog_lights.hlsli: their count,
-// the atlas's tiles a side, a tile's side in texels, and a tile's record (the
-// light's position and its four shadow projection vectors).
-inline constexpr UINT SPOT_SHADOWS = 16u;
-inline constexpr UINT SPOT_SHADOW_TILES = 4u;
-inline constexpr UINT SPOT_SHADOW_TEXELS = 512u;
-inline constexpr UINT SPOT_SHADOW_RECORD_BYTES = 80u;
-// The noise that makes thick fog uneven: its side in texels.
-inline constexpr UINT NOISE_TEXELS = 64u;
-// Haze thins to 1/e over about this many units of height (the lower
-// atmosphere's dust and moisture do over 1 to 2 km). Fog Height Falloff at
-// 100% uses it.
-inline constexpr float HAZE_SCALE_HEIGHT = 1200.f;
-
-struct State {
-  std::shared_mutex mutex;
-  Controls controls;
-  // Copies of the draws' constants, made in each draw's command list, so they
-  // hold the latest executed draw's values when a later list reads them.
-  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, FOG_DRAW_RANGES.size()> fog_constants;
-  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> engine_volume;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_cover;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_map;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cloud_shadow;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> world_shadow_mask;
-  engine::views::RecordedScenes fog_scenes;
-  engine::views::RecordedScenes shadow_scenes;
-
-  // The passes' resources, used on the immediate context. The volume is
-  // computed here and copied into the engine's, which cannot be written from a
-  // compute shader. The estimate is one frame's visibility, with each cell's
-  // optical thickness beside it. The two visibility images alternate as its
-  // blend over time and that blend's history.
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> volume;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> volume_output;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> estimate_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> estimate_input;
-  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> visibility_outputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> visibility_inputs;
-  // A copy of the latest visibility image under one view, for draws recorded
-  // before the passes run: the lit particle ports read it (fog_particle.hlsli).
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> particle_visibility;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> particle_visibility_input;
-  // Whether the passes have written the copy since it was created.
-  bool particle_visibility_filled = false;
-  // The map's heights, and the height the light clears at each place on it.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> terrain_heights_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> terrain_heights_input;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> terrain_shadow_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> terrain_shadow_input;
-  // The local lights each block of cells keeps: a row per bin.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> light_bins_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> light_bins_input;
-  // One frame's estimate of the local lights' light in each cell, and the two
-  // images that alternate as its blend over time and that blend's history.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> local_estimate_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> local_estimate_input;
-  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> local_light_outputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> local_light_inputs;
-  // The shadowed spot lights' shadow maps, copied at each light's draw into
-  // a tile of an atlas, with a record per tile; the tile's index for the copy
-  // pass; and the view build the tiles were last handed out for.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> spot_shadows_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spot_shadows_input;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> spot_shadow_records;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spot_shadow_records_input;
-  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SPOT_SHADOWS> spot_shadow_tiles;
-  uint64_t spot_shadow_scene = 0u;
-  UINT spot_shadow_count = 0u;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> noise;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> previous_scene;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> pass_constants;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> visibility_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> history_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> volume_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> terrain_heights_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> terrain_shadow_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> light_bins_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> local_lights_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> spot_shadow_shader;
-  uint32_t shader_revision = 0u;
-  Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
-  Microsoft::WRL::ComPtr<ID3D11SamplerState> less_linear_clamp;
-  Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap;
-  uint32_t frame = 0u;
-  bool history = false;
-  // Whether the last frame's passes blended the local lights.
-  bool local_history = false;
-};
-inline State state;
 
 // The viewport the engine set for the draw in progress on this thread. The
 // draw and both callbacks run in sequence on the thread that records it.
 inline thread_local std::optional<D3D11_VIEWPORT> engine_viewport;
-
-// The pixel shader input slot the lit particle ports read the visibility
-// image at (fog_particle.hlsli), and the view the particle draw in progress
-// on this thread had there.
-inline constexpr UINT PARTICLE_VISIBILITY_SLOT = 22u;
-inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> displaced_particle_input;
-
-// Adds the Atmosphere sections after the lighting sections, before Options.
-inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection) {
-  if (std::ranges::any_of(*registry, [](const auto* setting) { return setting->key == "AtmosphereFogMode"; })) return;
-  const auto is_fog_enhanced = [shader_injection] { return shader_injection->fog_mode >= 0.5f; };
-  registry->insert(
-      std::ranges::find_if(*registry, [](const auto* setting) { return setting->section == "Options"; }),
-      {
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogMode",
-              .binding = &shader_injection->fog_mode,
-              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-              .default_value = 1.f,
-              .label = "Fog",
-              .section = "Atmosphere",
-              .tooltip = "Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount. Restart the game after changing this.",
-              .labels = {"Vanilla", "Enhanced"},
-          },
-          new renodx::utils::settings::Setting{
-              .value_type = renodx::utils::settings::SettingValueType::TEXT,
-              .label = "Restart the game to finish changing Fog.",
-              .section = "Atmosphere",
-              .tint = 0xFF0000,
-              .is_visible = [shader_injection] {
-                const uint32_t cells = engine::render_targets::fog_volume_cells.load(std::memory_order_acquire);
-                return cells != 0u && (shader_injection->fog_mode >= 0.5f) != (cells == engine::render_targets::ENHANCED_FOG_CELLS);
-              },
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogShadowStrength",
-              .binding = &shader_injection->fog_shadow_strength,
-              .default_value = 100.f,
-              .label = "Fog Shadow Strength",
-              .section = "Atmosphere (Advanced)",
-              .tooltip = "How dark shadows are in the fog. At 100% they follow the weather: deep where the sun shines directly, faint in thick fog and rain. 0% is the game's fog, which has no shadows.",
-              .max = 100.f,
-              .format = "%.0f%%",
-              .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogHeightFalloff",
-              .binding = &shader_injection->fog_height_falloff,
-              .default_value = 100.f,
-              .label = "Fog Height Falloff",
-              .section = "Atmosphere (Advanced)",
-              .tooltip = "How quickly the fog thins out higher up, as real haze does. 0% is the game's fog, which is equally thick at every height.",
-              .max = 100.f,
-              .format = "%.0f%%",
-              .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogUnevenness",
-              .binding = &shader_injection->fog_unevenness,
-              .default_value = 100.f,
-              .label = "Fog Unevenness",
-              .section = "Atmosphere (Advanced)",
-              .tooltip = "How patchy thick fog and sandstorms are, with drifting banks and wisps. Clear weather is not affected. 0% is the game's even fog.",
-              .max = 100.f,
-              .format = "%.0f%%",
-              .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogLocalLights",
-              .binding = &shader_injection->fog_local_lights,
-              .default_value = 100.f,
-              .label = "Local Lights in Fog",
-              .section = "Atmosphere (Advanced)",
-              .tooltip = "How brightly lamps and spotlights light the fog around them. 0% turns this off. Only works while Shadows is set to Enhanced.",
-              .max = 100.f,
-              .format = "%.0f%%",
-              .is_enabled = [shader_injection] { return shader_injection->shadows_mode >= 0.5f; },
-              .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogTerrainShadows",
-              .binding = &shader_injection->fog_terrain_shadows,
-              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-              .default_value = 1.f,
-              .label = "Fog Terrain Shadows",
-              .section = "Atmosphere (Advanced)",
-              .tooltip = "Lets hills and mountains cast shadows into the fog across the whole map. Most visible when the sun or moon is low. Off keeps only nearby shadows.",
-              .labels = {"Off", "On"},
-              .is_visible = is_fog_enhanced,
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogDebugView",
-              .binding = &shader_injection->fog_debug_view,
-              .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-              .default_value = 0.f,
-              .label = "Fog Debug View",
-              .section = "Atmosphere (Advanced)",
-              .tooltip = "Shadows shows where the fog is lit by the sun or moon (white) and where it is in shadow (black). Local Lights shows only the light lamps and spotlights add to the fog.",
-              .labels = {"Off", "Shadows", "Local Lights"},
-              .is_visible = is_fog_enhanced,
-          },
-      });
-}
 
 inline void Destroy() {
   const std::unique_lock lock(state.mutex);
@@ -460,112 +196,6 @@ inline void OnShadowedSunDraw(reshade::api::command_list* cmd_list, bool has_wor
   state.cloud_shadow = std::move(cloud_shadow);
   state.world_shadow_mask = std::move(world_shadow_mask);
   state.shadow_scenes.Add(owner.scene);
-}
-
-// Draw callbacks of the lit particle shaders the game draws without the sun's
-// shadow maps. In the main view, once the passes have run, the draw gets the
-// visibility image and the port that reads it; otherwise the game's shader
-// stays.
-inline bool OnParticleDraw(reshade::api::command_list* cmd_list) {
-  const auto owner = engine::views::GetScope().owner;
-  if (!volumetric.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return true;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> visibility;
-  {
-    // Only in a view build whose volume the passes fill: another build's
-    // image would be an old frame's.
-    const std::shared_lock lock(state.mutex);
-    if (state.particle_visibility_filled && state.fog_scenes.Has(owner.scene)) {
-      visibility = state.particle_visibility_input;
-    }
-  }
-  if (visibility == nullptr) return true;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  context->PSGetShaderResources(PARTICLE_VISIBILITY_SLOT, 1u, displaced_particle_input.emplace().GetAddressOf());
-  context->PSSetShaderResources(PARTICLE_VISIBILITY_SLOT, 1u, visibility.GetAddressOf());
-  return true;
-}
-
-inline bool IsParticleInputBound(reshade::api::command_list* /*cmd_list*/) {
-  return displaced_particle_input.has_value();
-}
-
-inline void OnParticleDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced_particle_input.has_value()) return;
-  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetShaderResources(PARTICLE_VISIBILITY_SLOT, 1u, displaced_particle_input->GetAddressOf());  // NOLINT(performance-no-int-to-ptr)
-  displaced_particle_input.reset();
-}
-
-// Called for the main view's draws of a shadowed spot light. Copies the light's
-// shadow map, which the next shadowed light overwrites, into a tile of the
-// fog's atlas, and the light's position and shadow projection into the
-// tile's record, both in the draw's command list.
-inline void OnShadowedSpotDraw(reshade::api::command_list* cmd_list) {
-  const auto owner = engine::views::GetScope().owner;
-  if (!volumetric.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  // A light draws twice with this shader: first its stencil with color
-  // writes off, then its light. One copy serves.
-  Microsoft::WRL::ComPtr<ID3D11BlendState> blend;
-  UINT sample_mask = 0u;
-  context->OMGetBlendState(&blend, nullptr, &sample_mask);
-  if (blend != nullptr) {
-    D3D11_BLEND_DESC description = {};
-    blend->GetDesc(&description);
-    if ((description.RenderTarget[0].RenderTargetWriteMask & 0x7u) == 0u) return;
-  }
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_map;
-  context->PSGetShaderResources(3u, 1u, &shadow_map);
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ranged;
-  if (shadow_map == nullptr || FAILED(context->QueryInterface(IID_PPV_ARGS(&ranged)))) return;
-  // The draw's scene (b2) and light (b3) constants.
-  std::array<ID3D11Buffer*, 2> bound = {};
-  std::array<UINT, 2> first = {};
-  std::array<UINT, 2> counts = {};
-  ranged->PSGetConstantBuffers1(2u, static_cast<UINT>(bound.size()), bound.data(), first.data(), counts.data());
-  std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 2> constants;
-  constants[0].Attach(bound[0]);
-  constants[1].Attach(bound[1]);
-  if (constants[0] == nullptr || constants[1] == nullptr) return;
-  for (size_t index = 0u; index < constants.size(); ++index) {
-    D3D11_BUFFER_DESC description = {};
-    constants[index]->GetDesc(&description);
-    if ((static_cast<uint64_t>(first[index]) * 16u) + (index == 0u ? 256u : 64u) > description.ByteWidth) return;
-  }
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> records;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> tile_constants;
-  UINT tile = 0u;
-  {
-    const std::unique_lock lock(state.mutex);
-    if (state.controls.local_lights <= 0.f || state.spot_shadow_shader == nullptr || state.spot_shadows_output == nullptr
-        || state.spot_shadow_records == nullptr) return;
-    if (state.spot_shadow_scene != owner.scene) {
-      state.spot_shadow_scene = owner.scene;
-      state.spot_shadow_count = 0u;
-    }
-    if (state.spot_shadow_count == SPOT_SHADOWS) return;
-    tile = state.spot_shadow_count++;
-    shader = state.spot_shadow_shader;
-    output = state.spot_shadows_output;
-    records = state.spot_shadow_records;
-    tile_constants = state.spot_shadow_tiles[tile];
-  }
-  // The record: the light's position (b3 vector 3), then its shadow
-  // projection (b2 vectors 12 to 15).
-  const D3D11_BOX position = {.left = (first[1] * 16u) + 48u, .top = 0u, .front = 0u, .right = (first[1] * 16u) + 64u, .bottom = 1u, .back = 1u};
-  context->CopySubresourceRegion(records.Get(), 0u, tile * SPOT_SHADOW_RECORD_BYTES, 0u, 0u, constants[1].Get(), 0u, &position);
-  const D3D11_BOX projection = {.left = (first[0] * 16u) + 192u, .top = 0u, .front = 0u, .right = (first[0] * 16u) + 256u, .bottom = 1u, .back = 1u};
-  context->CopySubresourceRegion(records.Get(), 0u, (tile * SPOT_SHADOW_RECORD_BYTES) + 16u, 0u, 0u, constants[0].Get(), 0u, &projection);
-  const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
-  const std::array<ID3D11UnorderedAccessView*, 1> no_output = {};
-  context->CSSetShader(shader.Get(), nullptr, 0u);
-  context->CSSetConstantBuffers(11u, 1u, tile_constants.GetAddressOf());
-  context->CSSetShaderResources(0u, 1u, shadow_map.GetAddressOf());
-  context->CSSetUnorderedAccessViews(0u, 1u, output.GetAddressOf(), nullptr);
-  context->Dispatch(SPOT_SHADOW_TEXELS / 8u, SPOT_SHADOW_TEXELS / 8u, 1u);
-  context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
-  rendering::d3d11_compute_state::Restore(cmd_list, saved);
 }
 
 // Called at the first skin-scatter pass. Cuts the list there and fills the
@@ -885,7 +515,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     // their batch fills its light buffer before the lights draw, which is
     // before this point of the frame.
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> lights;
-    if (auto* gathered = immediate->get_device()->get_private_data<shadows::batch::DeviceState>(); gathered != nullptr && state.controls.local_lights > 0.f) {
+    if (auto* gathered = immediate->get_device()->get_private_data<lighting::shadows::batch::DeviceState>(); gathered != nullptr && state.controls.local_lights > 0.f) {
       const std::shared_lock gathered_lock(gathered->mutex);
       if (gathered->frame_storage != nullptr && gathered->frame_storage->lights_scene.load(std::memory_order_acquire) == scene) {
         lights = gathered->frame_storage->light_srv;
@@ -1018,4 +648,4 @@ inline void Apply(reshade::api::command_list* cmd_list) {
 
 }  // namespace mgsv::atmosphere::fog
 
-#endif  // MGSV_ATMOSPHERE_FOG_VOLUME_HPP_
+#endif  // RENODX_GAMES_MGSV_ATMOSPHERE_FOG_VOLUME_HPP_

@@ -1,46 +1,46 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_REFLECTIONS_RUNTIME_HPP_
-#define MGSV_REFLECTIONS_RUNTIME_HPP_
+
+#ifndef RENODX_GAMES_MGSV_LIGHTING_REFLECTIONS_RUNTIME_HPP_
+#define RENODX_GAMES_MGSV_LIGHTING_REFLECTIONS_RUNTIME_HPP_
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <shared_mutex>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <utility>
 #include <vector>
 
-#include <d3d11_1.h>
+#include <d3d11.h>
 #include <d3d12.h>
-#include <embed/shaders.h>
 #include <wrl/client.h>
+
+#include <embed/shaders.h>
 #include <include/reshade.hpp>
 
-#include "../../rendering/d3d11_state.hpp"
+#include "../../atmosphere/sky/environment.hpp"
+#include "../../rendering/camera_state.hpp"
 #include "../../rendering/d3d12_compute.hpp"
 #include "../../rendering/nrd.hpp"
 #include "../../rendering/producer_records.hpp"
-#include "../../rendering/submission.hpp"
-#include "../../sky/runtime.hpp"
-#include "../environment_specular.hpp"
-#include "../indirect_lighting_mode.hpp"
+#include "environment_specular.hpp"
+#include "probe.hpp"
 #include "probe_api.hpp"
+#include "result.hpp"
 
 // Enhanced reflections. The rays run before the game composes the frame, in
 // the diffuse chain's D3D12 submission, which calls Prepare, Record and Finish
-// (indirect/runtime.hpp): its hand-off pass writes each pixel's reflection
+// (indirect/chain.hpp): its hand-off pass writes each pixel's reflection
 // material and motion, then depth mips, the GGX trace of this frame's depth
 // against the previous frame's lit scene, NRD denoising and the resolve into
-// the shared result follow. At the native reflection composite, BeginComposite
-// schedules a D3D11 pass just before the draw. It records this frame's scene
-// for the next frame's rays and marks the pixels that take the result, which
-// the composite then reads.
+// the shared result follow. The game's reflection composite then reads the
+// result (composite.hpp).
 namespace mgsv::lighting::reflections {
 
 namespace bridge_api = rendering::d3d12_bridge;
@@ -71,12 +71,12 @@ static_assert(sizeof(Constants) == probe::CONSTANT_BYTES);
 // previous frame, the environment the light draws captured in this one, and
 // the sky environment map with its level texel.
 struct SharedImages {
-  std::shared_ptr<specular_result::Target> result;
+  std::shared_ptr<reflections::result::Target> result;
   std::array<bridge_api::SharedImage, 2> outputs;
   bridge_api::SharedImage environment;
   std::shared_ptr<environment_specular::Target> capture;
   bridge_api::SharedImage captured;
-  sky::EnvironmentImages sky_environment;
+  atmosphere::sky::EnvironmentImages sky_environment;
 };
 
 // The D3D11 scene-record shader and every D3D12 stage, kept as one set. A probe
@@ -104,107 +104,17 @@ struct Pipelines {
   }
 };
 
-// Probe requests and status. The probe callbacks below only queue requests;
-// Prepare applies them for the next reflection submission.
-struct ReloadState {
-  std::shared_mutex mutex;
-  std::array<std::vector<uint8_t>, probe::PASS_COUNT> shaders;
-  probe::Status status;
-};
-static ReloadState reload;
-static std::atomic_bool reload_pending = false;
-static std::atomic_bool denoiser_settings_pending = false;
-static std::atomic_bool camera_capture_pending = false;
-static std::atomic<uint64_t> nrd_submissions = 0u;
-static std::atomic<uint64_t> nrd_restarts = 0u;
-
-inline void ReadProbeStatus(probe::Status* status) {
-  const std::shared_lock lock(reload.mutex);
-  *status = reload.status;
-  status->nrd_submissions = nrd_submissions.load(std::memory_order_relaxed);
-  status->nrd_restarts = nrd_restarts.load(std::memory_order_relaxed);
-}
-
-inline bool QueueProbeReload(const probe::Request* request, probe::Status* status) {
-  const std::unique_lock lock(reload.mutex);
-  *status = reload.status;
-  if (request->expected_revision != reload.status.revision || reload.status.pending) return false;
-  try {
-    std::array<std::vector<uint8_t>, probe::PASS_COUNT> shaders;
-    if (!request->restore) {
-      for (size_t index = 0u; index < shaders.size(); ++index) {
-        const auto& code = request->shaders[index];
-        if (code.data == nullptr || code.size < 32u || code.size > 16u * 1024u * 1024u) return false;
-        shaders[index].assign(code.data, code.data + code.size);
-      }
-    }
-    reload.shaders = std::move(shaders);
-    ++reload.status.revision;
-    reload.status.pending = true;
-    reload.status.error = {};
-    *status = reload.status;
-    reload_pending.store(true, std::memory_order_release);
-    return true;
-  } catch (...) {
-    // Allocation failure must not unwind through another addon's C++ runtime.
-    return false;
-  }
-}
-
-inline bool QueueDenoiserSettings(probe::DenoiserMode mode, probe::Status* status) {
-  if (mode >= probe::DenoiserMode::COUNT) return false;
-  const std::unique_lock lock(reload.mutex);
-  reload.status.denoiser_mode = mode;
-  ++reload.status.denoiser_revision;
-  *status = reload.status;
-  denoiser_settings_pending.store(true, std::memory_order_release);
-  return true;
-}
-
-inline bool QueueCameraCapture(uint32_t frames, probe::Status* status) {
-  if (frames == 0u || frames > probe::MAX_CAMERA_SNAPSHOTS) return false;
-  const std::unique_lock lock(reload.mutex);
-  if (camera_capture_pending.load(std::memory_order_relaxed)) return false;
-  ++reload.status.camera_revision;
-  reload.status.camera_requested = frames;
-  reload.status.camera_count = 0u;
-  *status = reload.status;
-  camera_capture_pending.store(true, std::memory_order_release);
-  return true;
-}
-
-inline void UseProbe(bool attach) {
-  if (attach) {
-    probe::shared.RegisterModule();
-    if (probe::shared.data == nullptr) return;
-    const std::unique_lock lock(probe::shared.data->mutex);
-    probe::shared.data->request = QueueProbeReload;
-    probe::shared.data->read = ReadProbeStatus;
-    probe::shared.data->configure_denoiser = QueueDenoiserSettings;
-    probe::shared.data->capture_camera = QueueCameraCapture;
-  } else if (probe::shared.data != nullptr) {
-    {
-      const std::unique_lock lock(probe::shared.data->mutex);
-      probe::shared.data->request = nullptr;
-      probe::shared.data->read = nullptr;
-      probe::shared.data->configure_denoiser = nullptr;
-      probe::shared.data->capture_camera = nullptr;
-    }
-    probe::shared.UnregisterModule();
-  }
-}
-
 // What the diffuse chain's hand-off prepared for one frame; the late pass at
 // the reflection composite reads it.
 struct PreparedFrame {
   // The frame's camera; invalid until a hand-off prepared reflections.
-  reconstruction::camera_state::CameraFrame camera;
+  rendering::camera_state::CameraFrame camera;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth;
   // The copy of the scatter's geometry constants and its bound range.
   Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
   UINT geometry_first = 0u;
   UINT geometry_count = 0u;
-  std::weak_ptr<specular_result::Target> result;
+  std::weak_ptr<reflections::result::Target> result;
   // Whether the result holds this frame's reflections.
   bool traced = false;
 };
@@ -213,7 +123,7 @@ struct PreparedFrame {
 struct Work {
   Constants constants;
   nrd::CommonSettings denoising;
-  reconstruction::camera_state::CameraFrame camera;
+  rendering::camera_state::CameraFrame camera;
   float occlusion_strength = 1.f;
   int debug_view = 0;
   bool consecutive = false;
@@ -248,9 +158,9 @@ struct Runtime {
   PreparedFrame frame;
   Work work;
   // The camera of the last traced frame, and of the frame the scene record holds.
-  reconstruction::camera_state::CameraFrame previous_camera;
-  reconstruction::camera_state::CameraFrame scene_camera;
-  std::weak_ptr<specular_result::Target> previous_result;
+  rendering::camera_state::CameraFrame previous_camera;
+  rendering::camera_state::CameraFrame scene_camera;
+  std::weak_ptr<reflections::result::Target> previous_result;
   uint32_t denoised_frame = 0u;
   uint64_t denoiser_revision = 0u;
   bool report_denoiser_submission = false;
@@ -281,25 +191,9 @@ inline void Report(const char* message, reshade::log::level level = reshade::log
   }
 }
 
-// The shader view of the scene depth that the late pass reads, made once per
-// depth texture. It is kept here rather than on the texture,
-// where the view would keep its own resource alive. The previous texture is
-// released when it is replaced.
-struct SceneDepthView {
-  std::shared_mutex mutex;
-  Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;  // Null when the texture cannot be read.
-};
-inline SceneDepthView scene_depth_view;
-
 inline void Destroy() {
   bridge_api::Drain();
   runtime = {};
-  {
-    const std::unique_lock lock(scene_depth_view.mutex);
-    scene_depth_view.resource.Reset();
-    scene_depth_view.view.Reset();
-  }
   nrd_submissions.store(0u, std::memory_order_relaxed);
   nrd_restarts.store(0u, std::memory_order_relaxed);
   const std::unique_lock lock(reload.mutex);
@@ -327,9 +221,9 @@ struct Scene {
   ID3D11Buffer* geometry = nullptr;
   UINT geometry_first = 0u;
   UINT geometry_count = 0u;
-  reconstruction::camera_state::CameraFrame camera;
+  rendering::camera_state::CameraFrame camera;
   // The camera the chain's motion leads to: the previous frame's.
-  reconstruction::camera_state::CameraFrame previous;
+  rendering::camera_state::CameraFrame previous;
   bool camera_valid = false;
   // Whether previous is the frame before this one, so motion leads to it.
   bool previous_valid = false;
@@ -338,6 +232,8 @@ struct Scene {
   std::array<float, 16> current_to_previous_clip = {};
   // The shared depth with its mip chain.
   ID3D12Resource* depth_pyramid = nullptr;
+  float occlusion_strength = 1.f;
+  int debug_view = 0;
 };
 
 // What the hand-off pass binds for the reflections.
@@ -370,18 +266,18 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
   scene.specular->GetResource(&specular);
   uint64_t palette_generation = 0u;
   UINT bytes = sizeof(palette_generation);
-  if (FAILED(specular->GetPrivateData(temporal_inputs::MATERIAL_PALETTE_GENERATION_GUID, &bytes, &palette_generation))
+  if (FAILED(specular->GetPrivateData(rendering::producer_records::MATERIAL_PALETTE_GENERATION_GUID, &bytes, &palette_generation))
       || palette_generation != scene.environment->generation) {
     return unavailable("MgsvReflections: material palette does not match the scene; retaining environment lighting");
   }
   bytes = sizeof(ID3D11ShaderResourceView*);
-  specular->GetPrivateData(temporal_inputs::MATERIAL_PALETTE_GUID, &bytes, hand_off->palette.ReleaseAndGetAddressOf());
+  specular->GetPrivateData(rendering::producer_records::MATERIAL_PALETTE_GUID, &bytes, hand_off->palette.ReleaseAndGetAddressOf());
   if (hand_off->palette == nullptr) {
     return unavailable("MgsvReflections: missing material palette; retaining environment lighting");
   }
   Microsoft::WRL::ComPtr<ID3D11Resource> material;
   scene.environment->material->GetResource(&material);
-  const auto result = specular_result::Read(scene.device, material.Get());
+  const auto result = reflections::result::Read(scene.device, material.Get());
   if (result == nullptr || result->width != scene.width || result->height != scene.height) {
     return unavailable("MgsvReflections: missing shared output");
   }
@@ -480,7 +376,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
     if (!runtime.shared.captured.direct) throw std::runtime_error("Environment capture must be directly shared");
     runtime.shared.capture = scene.environment;
   }
-  runtime.shared.sky_environment = sky::ReadEnvironment();
+  runtime.shared.sky_environment = atmosphere::sky::ReadEnvironment();
   // Create NRD once; Enhanced indirect lighting runs only when its DLL loads. If
   // creation fails, log a warning once and use the raw, undenoised estimate
   // instead of retrying every frame.
@@ -543,8 +439,8 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
 
   auto& work = runtime.work;
   work = {.camera = scene.camera,
-          .occlusion_strength = material_inputs::controls->specular_occlusion_strength,
-          .debug_view = static_cast<int>(material_inputs::controls->indirect_lighting_debug_view)};
+          .occlusion_strength = scene.occlusion_strength,
+          .debug_view = scene.debug_view};
   const auto& camera = scene.camera;
   // The previous frame's scene record and environment can be read when the
   // late pass recorded them for the camera the chain's motion leads to.
@@ -654,7 +550,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
       {.resource = runtime.farthest_depth.Get(), .mip = 0u, .mips = mip_count},
       {.resource = runtime.inputs[2].image.resource.Get()},
       {.resource = shared.captured.resource.Get()},
-      {.resource = sky_environment ? shared.sky_environment.map.Get() : runtime.sky_placeholders[0].Get(), .mip = 0u, .mips = sky_environment ? sky::ENVIRONMENT_MIPS : 1u},
+      {.resource = sky_environment ? shared.sky_environment.map.Get() : runtime.sky_placeholders[0].Get(), .mip = 0u, .mips = sky_environment ? atmosphere::sky::ENVIRONMENT_MIPS : 1u},
       {.resource = sky_environment ? shared.sky_environment.level.Get() : runtime.sky_placeholders[1].Get()},
   }};
   const std::array<ImageView, 4> trace_outputs = {{{.resource = runtime.raw[0].Get()}, {.resource = runtime.raw[1].Get()}, {.resource = runtime.guides[0].Get()}, {.resource = runtime.guides[1].Get()}}};
@@ -740,164 +636,6 @@ inline void Finish(bool traced, bool failed) {
          reshade::log::level::info);
 }
 
-struct __declspec(uuid("1EE8B040-9DA4-48C3-B2F7-072AC1B4E522")) CompositeState {
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 4> previous;
-  bool active = false;
-};
-
-inline void OnInitCommandList(reshade::api::command_list* cmd_list) { cmd_list->create_private_data<CompositeState>(); }
-inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) { cmd_list->destroy_private_data<CompositeState>(); }
-inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
-  if (auto* state = cmd_list->get_private_data<CompositeState>()) *state = {};
-}
-
-// Runs at the native reflection composite, which still writes the scene. Insert
-// the late pass just before it, after sky and forward lighting have drawn, and
-// bind the result at t18-t21 for the composite to read.
-inline bool BeginComposite(reshade::api::command_list* cmd_list) {
-  if (!UsesEnhancedIndirectLighting()) return true;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> source;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> material;
-  context->PSGetShaderResources(0u, 1u, &source);
-  context->PSGetShaderResources(2u, 1u, &material);
-  Microsoft::WRL::ComPtr<ID3D11Resource> material_resource;
-  if (material != nullptr) material->GetResource(&material_resource);
-  auto result = specular_result::Read(cmd_list->get_device(), material_resource.Get());
-  // The late scene must cover the same pixel grid as the G-buffer.
-  if (source != nullptr && result != nullptr) {
-    Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-    D3D11_TEXTURE2D_DESC description = {};
-    D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
-    source->GetResource(&resource);
-    source->GetDesc(&view);
-    if (SUCCEEDED(resource.As(&texture))) texture->GetDesc(&description);
-    if (view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || view.Texture2D.MostDetailedMip != 0u
-        || description.Width != result->width || description.Height != result->height
-        || description.SampleDesc.Count != 1u || description.ArraySize != 1u
-        || (view.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && view.Format != DXGI_FORMAT_R32G32B32A32_FLOAT)) {
-      source.Reset();
-      Report("MgsvReflections: late scene format or pixel grid does not match the G-buffer");
-    }
-  }
-  auto* state = cmd_list->get_private_data<CompositeState>();
-  if (state == nullptr) return true;
-  std::array<ID3D11ShaderResourceView*, 4> outputs = {};
-  if (result != nullptr) {
-    // Bound readiness tells the composite this view's native trace was
-    // canceled. If the late scene is unusable, readiness stays unavailable and
-    // the scene is left unchanged instead of exposing the canceled trace.
-    outputs[3] = result->ready.srv.Get();
-  }
-  if (source != nullptr && result != nullptr) {
-    outputs = {result->images[0].srv.Get(), result->images[1].srv.Get(), result->environment.srv.Get(), result->ready.srv.Get()};
-    // The depth bound to this draw is the scene depth: the G-buffer depth the
-    // engine copies after composition, made nearer by every forward draw since
-    // that wrote depth. The late pass compares the two to find pixels a forward
-    // layer covers. Without a readable view it treats every pixel as uncovered.
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
-    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth_target;
-    context->OMGetRenderTargets(0u, nullptr, &depth_target);
-    if (depth_target == nullptr) {
-      static std::atomic_flag reported = {};
-      if (!reported.test_and_set()) reshade::log::message(reshade::log::level::warning, "MgsvReflections: no depth target at the reflection composite; forward layers do not exclude reflection receivers");
-    } else {
-      Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
-      depth_target->GetResource(&depth_resource);
-      const std::unique_lock lock(scene_depth_view.mutex);
-      if (scene_depth_view.resource != depth_resource) {
-        scene_depth_view.resource = depth_resource;
-        scene_depth_view.view.Reset();
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-        D3D11_TEXTURE2D_DESC description = {};
-        if (SUCCEEDED(depth_resource.As(&texture))) texture->GetDesc(&description);
-        // Typeless depth storage permits a typed view of the depth plane.
-        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-        switch (description.Format) {
-          case DXGI_FORMAT_R32G8X24_TYPELESS: format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; break;
-          case DXGI_FORMAT_R24G8_TYPELESS:    format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS; break;
-          case DXGI_FORMAT_R32_TYPELESS:      format = DXGI_FORMAT_R32_FLOAT; break;
-          default:                            break;
-        }
-        Microsoft::WRL::ComPtr<ID3D11Device> device;
-        depth_resource->GetDevice(&device);
-        const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = 0u, .MipLevels = 1u}};
-        if (format == DXGI_FORMAT_UNKNOWN || (description.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0u
-            || description.Width != result->width || description.Height != result->height
-            || description.SampleDesc.Count != 1u || description.ArraySize != 1u
-            || FAILED(device->CreateShaderResourceView(depth_resource.Get(), &view, &scene_depth_view.view))) {
-          Report("MgsvReflections: scene depth is not readable on the G-buffer's pixel grid; forward layers do not exclude reflection receivers");
-        }
-      }
-      scene_depth = scene_depth_view.view;
-    }
-    const auto record_scene = [source, result, scene_depth](auto* submitted, const rendering::submission::Execution&) {
-      auto* context = reinterpret_cast<ID3D11DeviceContext*>(submitted->get_native());  // NOLINT(performance-no-int-to-ptr)
-      // Clear readiness first, so a frame that was not traced keeps native
-      // environment light and never exposes the canceled trace's old texture.
-      const std::array<float, 4> fallback = {};
-      context->ClearUnorderedAccessViewFloat(result->ready.uav.Get(), fallback.data());
-      // Match this scene with the frame the hand-off prepared at submission,
-      // not at worker recording time.
-      const auto owner = engine::views::GetScope().owner;
-      const auto camera = reconstruction::camera_state::GetForCapture();
-      const auto& frame = runtime.frame;
-      if (!frame.camera.valid || !camera.valid || camera.scene != owner.scene || camera.owner_generation != owner.generation
-          || camera.reservation != frame.camera.reservation || camera.scene != frame.camera.scene
-          || camera.owner_generation != frame.camera.owner_generation || frame.result.lock() != result) {
-        Report("MgsvReflections: late scene has no matching hand-off; retaining native fallback");
-        return;
-      }
-      const auto saved = rendering::d3d11_compute_state::Capture(submitted);
-      Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ranged;
-      auto* geometry = frame.geometry.Get();
-      if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&ranged)))) {
-        ranged->CSSetConstantBuffers1(0u, 1u, &geometry, &frame.geometry_first, &frame.geometry_count);
-      } else {
-        context->CSSetConstantBuffers(0u, 1u, &geometry);
-      }
-      std::array<ID3D11ShaderResourceView*, 4> inputs = {source.Get(), frame.depth.Get(), scene_depth.Get(), result->environment.srv.Get()};
-      std::array<ID3D11UnorderedAccessView*, 2> outputs = {runtime.scene.uav.Get(), frame.traced ? result->ready.uav.Get() : nullptr};
-      context->CSSetShader(runtime.pipelines.record_scene.Get(), nullptr, 0u);
-      context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
-      context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-      context->Dispatch((result->width + 7u) / 8u, (result->height + 7u) / 8u, 1u);
-      inputs.fill(nullptr);
-      outputs.fill(nullptr);
-      context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
-      context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-      rendering::d3d11_compute_state::Restore(submitted, saved);
-      runtime.scene_camera = frame.camera;
-    };
-    if (!rendering::submission::Schedule(cmd_list, {.run = record_scene})) {
-      // native_chain::OnTrace already cleared readiness in GPU order, so the
-      // composite keeps environment light.
-      Report("MgsvReflections: could not insert work at native reflection composition");
-    }
-  } else {
-    Report("MgsvReflections: missing late scene or reflection material target");
-  }
-  // Scheduling can close the command list recorded so far and reset its
-  // private data. Save the displaced inputs afterward, so EndComposite can
-  // always restore them.
-  std::array<ID3D11ShaderResourceView*, 4> previous = {};
-  context->PSGetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
-  for (size_t index = 0u; index < previous.size(); ++index) state->previous[index].Attach(previous[index]);
-  state->active = true;
-  context->PSSetShaderResources(18u, static_cast<UINT>(outputs.size()), outputs.data());
-  return true;
-}
-
-inline void EndComposite(reshade::api::command_list* cmd_list) {
-  auto* state = cmd_list->get_private_data<CompositeState>();
-  if (state == nullptr || !state->active) return;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  std::array<ID3D11ShaderResourceView*, 4> previous = {};
-  for (size_t index = 0u; index < previous.size(); ++index) previous[index] = state->previous[index].Get();
-  context->PSSetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
-  *state = {};
-}
-
 }  // namespace mgsv::lighting::reflections
-#endif
+
+#endif  // RENODX_GAMES_MGSV_LIGHTING_REFLECTIONS_RUNTIME_HPP_

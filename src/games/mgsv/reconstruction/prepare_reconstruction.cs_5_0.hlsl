@@ -7,7 +7,7 @@
 // on the game's D3D11 immediate context, when the scene's job runs at its cut.
 // Reads the engine's encoded scene color, composed motion, depth, and object
 // motion (its mask in .r, its motion in .ba), and water's surface record
-// (water/surface_record.hpp), which reads as no water while unbound. Writes
+// (rendering/surface_record.hpp), which reads as no water while unbound. Writes
 // the shared D3D12 inputs:
 // linear color with the game's alpha, jitter-free motion, a depth copy, and for
 // Analytical TAA only, a diagnostic motion image.

@@ -4,8 +4,7 @@
 /* ReShade event handlers and method changes for temporal reconstruction.
  * Present applies settings, plans the render size and checks the frame that
  * just ended. The post-processing cut schedules each scene. Method and setting
- * changes reset history. OnCameraVelocityRecorded only serves the lighting
- * history. */
+ * changes reset history. */
 
 #include <windows.h>
 
@@ -15,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <mutex>
 
 #include <intrin.h>
@@ -24,14 +24,13 @@
 #include "../../../utils/mutex.hpp"
 #include "../../../utils/settings.hpp"
 #include "../../../utils/swapchain.hpp"
-#include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
+#include "../rendering/camera_state.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/inputs.hpp"
 #include "../rendering/producer_records.hpp"
 #include "../rendering/submission.hpp"
 #include "../shared.h"
-#include "camera_state.hpp"
 #include "dispatch.hpp"
 #include "dlss/model.hpp"
 #include "dlss/runtime.hpp"
@@ -195,9 +194,9 @@ inline void TransitionTemporalMode(
   // are reset, so the projection hook cannot publish a sample from the old
   // sequence.
   if (!enabled && was_enabled) {
-    const camera_state::PublicationWriterGuard publication_guard;
+    const rendering::camera_state::PublicationWriterGuard publication_guard;
     state::SetTemporalMode(state::TemporalMode::OFF);
-    camera_state::InvalidateLocked();
+    rendering::camera_state::InvalidateLocked();
     if (verify_restoration && projection_jitter::IsInstalled()) {
       projection_jitter::BeginProductionRestorationCheck();
     }
@@ -209,7 +208,7 @@ inline void TransitionTemporalMode(
   const rendering::submission::ExecutionGuard execution_guard;
   // Present calls this again once the DLSS runtime is ready.
   if (mode == state::TemporalMode::NVIDIA_DLSS && !dlss::runtime_ready.load(std::memory_order_acquire)) return;
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   dispatch::ResetTemporalStateWithPublicationLocked(reason);
   if (enabled) {
     projection_jitter::CancelProductionRestorationCheck();
@@ -238,7 +237,7 @@ inline void TransitionDlssModel(float value, const char* reason) {
   dlss::SetModel(model);
   if (state::GetTemporalMode() == state::TemporalMode::NVIDIA_DLSS) {
     const rendering::submission::ExecutionGuard execution_guard;
-    const camera_state::PublicationWriterGuard publication_guard;
+    const rendering::camera_state::PublicationWriterGuard publication_guard;
     dispatch::ResetTemporalStateWithPublicationLocked(reason);
   }
   const auto* option = dlss::FindModelOption(model);
@@ -292,7 +291,7 @@ inline void ApplySettingsSnapshot(const settings::State& settings_state) {
   const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
   const RuntimeTransitionGuard transition_guard;
   const rendering::submission::ExecutionGuard execution_guard;
-  const camera_state::PublicationWriterGuard publication_guard;
+  const rendering::camera_state::PublicationWriterGuard publication_guard;
   bool history_settings_changed = state::GetClipTightness() != std::clamp(snapshot.clip_tightness, 0.f, 1.f)
                                   || state::GetHistoryClipStrength()
                                          != std::clamp(snapshot.history_clip_strength, 0.f, 1.f)
@@ -386,7 +385,7 @@ inline void OnPresent(
   {
     const rendering::submission::ExecutionGuard execution_guard;
     // Concurrent first Presents must not bind reconstruction to a different input device.
-    if (!inputs::IsSelectedDevice(device)) return;
+    if (!rendering::inputs::IsSelectedDevice(device)) return;
     if (!dispatch::BindRuntimeDevice(device)) return;
     dlss::CheckAdapter(device);
   }
@@ -420,7 +419,7 @@ inline void OnPresent(
   {
     const rendering::submission::ExecutionGuard execution_guard;
     const bool bridge_required = state::IsEnabled()
-                                 || lighting::temporal_inputs::enabled.load(std::memory_order_acquire)
+                                 || rendering::producer_records::enabled.load(std::memory_order_acquire)
                                  || rendering::submission::install_requested.load(std::memory_order_acquire)
                                  || (dlss::activation_requested.load(std::memory_order_acquire)
                                      && dlss::ActivationPending());
@@ -548,53 +547,6 @@ inline void OnPresent(
   // History continuity is checked at submission, not here: a scene recorded
   // before this Present keeps its jitter and inputs.
   state::BeginFrame();
-}
-
-// Called by engine::motion_vectors on the thread building a view, after the
-// engine has recorded the view's camera-velocity pass and before it ends that
-// pass, so the pass's target and inputs are still bound. Records the motion
-// and camera the lighting history uses; reconstruction takes its own inputs
-// where post-processing starts.
-inline void OnCameraVelocityRecorded() {
-  if (!lighting::temporal_inputs::enabled.load(std::memory_order_acquire)) return;
-  try {
-    const auto context = engine::views::Unwrap(engine::views::GetRecording().d3d_context);
-    // The engine records the pass on a deferred context.
-    if (context == nullptr || context->GetType() != D3D11_DEVICE_CONTEXT_DEFERRED) return;
-    auto* cmd_list = rendering::submission::FindRecordingList(context.Get());
-    if (cmd_list == nullptr) return;
-    const rendering::submission::ExecutionGuard execution_guard;
-    const auto images = engine::render_targets::ReadFrameImages();
-    auto motion = inputs::CaptureMotion(cmd_list, images[static_cast<size_t>(engine::render_targets::FrameTarget::VELOCITY)].texture.Get());
-    // The lighting history tracks this capture through its own submissions.
-    // Without reconstruction the scene has no jitter, so no camera is attached
-    // and the jitter counts as known. With it, a failed capture carries no
-    // camera and no valid jitter.
-    const bool reconstructing = state::IsEnabled();
-    lighting::temporal_inputs::Producer producer = {
-        .device = cmd_list->get_device(),
-        .generation = motion.generation,
-        .motion = std::move(motion),
-        .velocity_projection_jitter_scale = (reconstructing ? 1.f : 0.f),
-        .jitter_valid = !reconstructing,
-        .kind = lighting::temporal_inputs::ProducerKind::MOTION,
-    };
-    if (reconstructing && producer.motion.velocity != nullptr) {
-      const auto camera = camera_state::GetForCapture();
-      producer.motion_jitter_uv = {camera.jitter_uv_x, camera.jitter_uv_y};
-      producer.camera_publication = camera.publication_sequence;
-      producer.camera_generation = camera.reset_generation;
-      producer.camera_sample = camera.sample_index;
-      producer.jitter_valid = camera.valid && camera.camera_matrix_valid;
-    }
-    lighting::temporal_inputs::Record(cmd_list, std::move(producer));
-  } catch (const std::exception& error) {
-    // The engine continues its pass; the lighting history gets no motion for this view.
-    static std::atomic_flag reported;
-    if (!reported.test_and_set(std::memory_order_relaxed)) {
-      logging::Warn("recording the camera-velocity pass failed: ", error.what());
-    }
-  }
 }
 
 // Called by engine::post_filter at each cut: schedules the presented main

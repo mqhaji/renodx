@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Builds one level of water's depth pyramid (water.hpp) from the level below:
+// Builds one level of water's depth pyramid (river.hpp) from the level below:
 // each cell's nearest raw depth in red and its farthest in green. Depth is
 // reverse-Z, so the nearest is the maximum and the farthest the minimum;
 // background is 0. The first level reads the scene depth, bound at t0; the

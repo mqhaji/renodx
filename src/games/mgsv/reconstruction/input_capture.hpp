@@ -6,7 +6,6 @@
 #include <d3d11.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -16,7 +15,7 @@
 #include "../engine/motion_vectors.hpp"
 #include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
-#include "camera_state.hpp"
+#include "../rendering/camera_state.hpp"
 #include "frame_inputs.hpp"
 #include "logging.hpp"
 #include "resolution.hpp"
@@ -98,12 +97,12 @@ inline Record BuildFrameInputsLocked(
     } else if (plan.IsScaled() && plan.render != resolution::Size{.width = width, .height = height}) {
       cause = "the scene is not at the planned render size";
     } else {
-      const auto camera = camera_state::GetForCapture();
+      const auto camera = rendering::camera_state::GetForCapture();
       record = Record::SCENE_ONLY;
       if (!engine::motion_vectors::WasRecorded(owner)) {
         cause = "the engine drew no motion vectors for the view";
       } else if (camera.scene != owner.scene || camera.owner_generation != owner.generation || !camera.valid
-                 || camera.reset_generation != camera_state::reset_generation.load(std::memory_order_acquire)) {
+                 || camera.reset_generation != rendering::camera_state::reset_generation.load(std::memory_order_acquire)) {
         cause = "no camera was recorded for the view";
       } else if (!camera.camera_matrix_valid || camera.width != width || camera.height != height) {
         cause = "the recorded camera does not match the scene size";

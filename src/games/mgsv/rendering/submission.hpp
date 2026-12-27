@@ -299,7 +299,7 @@ inline void CompleteRecording(reshade::api::command_list* recording, ID3D11Comma
     observer(recording, finished);
   }
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(recording->get_native());  // NOLINT(performance-no-int-to-ptr)
-  lighting::temporal_inputs::Finish(context, finished);
+  producer_records::Finish(context, finished);
   const std::unique_lock lock(state.mutex);
   state.active_queries[context].clear();
   // A context created before the bridge was installed is first seen here.
@@ -413,7 +413,7 @@ inline void Uninstall() {
     internal::state.recording_lists.clear();
   }
   for (const auto& pending : retired) {
-    lighting::temporal_inputs::Forget(pending.prefix.Get());
+    producer_records::Forget(pending.prefix.Get());
   }
   internal::installed = false;
   internal::begin_query = nullptr;
@@ -568,7 +568,7 @@ inline void OnExecuteSecondaryCommandList(
   }
   if (chain.empty()) {
     if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-      lighting::temporal_inputs::Submit(post);
+      producer_records::Submit(post);
     }
     return;
   }
@@ -599,7 +599,7 @@ inline void OnExecuteSecondaryCommandList(
   for (const auto& pending : chain) {
     const engine::views::ScopedOwner owner_scope(pending.scope);
     context->ExecuteCommandList(pending.prefix.Get(), state_guard.IsActive() ? FALSE : TRUE);
-    lighting::temporal_inputs::Submit(pending.prefix.Get());
+    producer_records::Submit(pending.prefix.Get());
     d3d12_timing::CpuSubmission::EndPart("native prefix");
     // Every native prefix runs even when its job was canceled.
     if (pending.job.run) {
@@ -607,11 +607,11 @@ inline void OnExecuteSecondaryCommandList(
     }
   }
   // ReShade submits this final native remainder immediately after this event.
-  lighting::temporal_inputs::Submit(post);
+  producer_records::Submit(post);
 }
 
 inline void OnDestroyCommandList(reshade::api::command_list* command_list) {
-  lighting::temporal_inputs::Destroy(command_list);
+  producer_records::Destroy(command_list);
   const auto* device = Device();
   if (device == nullptr || command_list == nullptr || command_list->get_device() != device) return;
   auto* native_command_list = reinterpret_cast<ID3D11CommandList*>(command_list->get_native());  // NOLINT(performance-no-int-to-ptr)
@@ -643,7 +643,7 @@ inline void OnDestroyCommandList(reshade::api::command_list* command_list) {
     }
   }
   for (const auto& pending : retired) {
-    lighting::temporal_inputs::Forget(pending.prefix.Get());
+    producer_records::Forget(pending.prefix.Get());
     if (!pending.executed && pending.job.on_abandoned) {
       pending.job.on_abandoned();
     }

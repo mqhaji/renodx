@@ -63,13 +63,13 @@ cbuffer WithheldLight : register(b5) {
   float3 withheld_light;
 }
 // Texels 1 to 12: the physical sky's light in the same form
-// (sky/sky_environment.cs_5_0.hlsl), 13 the light of the ground in it, and 14
-// that of the sea under Mother Base's platforms, with the height it reaches in
-// alpha; unbound unless the sky drew it.
+// (atmosphere/sky/sky_environment.cs_5_0.hlsl), 13 the light of the ground in
+// it, and 14 that of the sea under Mother Base's platforms, with the height it
+// reaches in alpha; unbound unless the sky drew it.
 Texture2D<float4> physical_sky_light : register(t8);
 // The scene's albedo, and the mean of it over the ground in view, which the
 // physical sky's light takes as the ground's color
-// (sky/sky_environment.cs_5_0.hlsl); alpha is 0 until it is measured.
+// (atmosphere/sky/sky_environment.cs_5_0.hlsl); alpha is 0 until it is measured.
 Texture2D<float4> albedo_buffer : register(t9);
 RWTexture2D<float4> ground_color : register(u3);
 RWTexture2D<float4> light_output : register(u0);

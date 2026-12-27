@@ -24,7 +24,7 @@
 
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../shared.h"
-#include "../sky/atmosphere.hlsli"
+#include "../atmosphere/sky/atmosphere.hlsli"
 #include "../tonemap/tonemap.hlsli"
 #include "./panorama.hlsli"
 #include "./water_common.hlsli"
@@ -89,7 +89,7 @@ Texture2D<float4> whitecap_texture : register(t2);
 Texture2D<float4> noise_texture : register(t3);
 Texture2D<float4> normal_detail_texture : register(t4);
 Texture2D<float4> foam_texture : register(t5);
-// Bound on Enhanced only (SEA_SHADOW in water.hpp): the structures' shadow, how
+// Bound on Enhanced only (SEA_SHADOW in state.hpp): the structures' shadow, how
 // far toward the sun the last thing in its way is (panorama_shadow.cs_5_0.hlsl).
 Texture2D<float> sea_shadow : register(t21);
 
@@ -137,7 +137,7 @@ void main(
   const float3 sun_direction = g_psObject.m_localParam[0].xyz;
   const float3 eye_direction = normalize(world_position.xyz - g_psScene.m_eyepos.xyz);
   // On Enhanced the sea follows the sky where the draw has the sky environment
-  // map (water.hpp). The sun's or moon's light is then what surfaces get: the
+  // map (ocean.hpp). The sun's or moon's light is then what surfaces get: the
   // share of its beam that the sky leaves (engine/sky_state.hpp), under the
   // clouds' shadow.
   uint sky_width;

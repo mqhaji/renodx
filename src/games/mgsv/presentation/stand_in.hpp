@@ -37,7 +37,7 @@
 #include "../../../utils/detour.hpp"
 #include "../../../utils/gpu_fence.hpp"
 #include "../engine/game_frame.hpp"
-#include "../output/ui_compose.hpp"
+#include "../reconstruction/presented_scene.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/shared_texture.hpp"
@@ -45,9 +45,9 @@
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
+#include "output/ui_compose.hpp"
 #include "pacing.hpp"
 #include "reflex.hpp"
-#include "scene.hpp"
 
 // Frame generation runs inside a D3D12 swap chain's Present, and a window takes
 // one flip swap chain. So the game does not get a DXGI swap chain: a hook on
@@ -119,8 +119,8 @@ class StandIn final : public IDXGISwapChain4 {
       ReleaseOutput();
       CreateOutput(false);
     }
-    const std::unique_lock scene_lock(scene_state.mutex);
-    scene_state.wanted = true;
+    const std::unique_lock scene_lock(reconstruction::presented_scene.mutex);
+    reconstruction::presented_scene.wanted = true;
   }
 
   StandIn(const StandIn&) = delete;
@@ -214,10 +214,10 @@ class StandIn final : public IDXGISwapChain4 {
       const std::unique_lock lock(mutex);
       ++presents;
       // Taken at every Present, so a scene is never handed to a later frame.
-      std::optional<Scene> scene;
+      std::optional<reconstruction::PresentedScene> scene;
       {
-        const std::unique_lock scene_lock(scene_state.mutex);
-        scene = std::exchange(scene_state.scene, std::nullopt);
+        const std::unique_lock scene_lock(reconstruction::presented_scene.mutex);
+        scene = std::exchange(reconstruction::presented_scene.scene, std::nullopt);
       }
       // Before the flush below, which submits it with the frame's last D3D11
       // work; through D3D11, the Present submits it.
@@ -501,9 +501,9 @@ class StandIn final : public IDXGISwapChain4 {
     const std::unique_lock frame_lock(frame_mutex);
     stand_in_exists.store(false, std::memory_order_release);
     {
-      const std::unique_lock scene_lock(scene_state.mutex);
-      scene_state.wanted = false;
-      scene_state.scene.reset();
+      const std::unique_lock scene_lock(reconstruction::presented_scene.mutex);
+      reconstruction::presented_scene.wanted = false;
+      reconstruction::presented_scene.scene.reset();
     }
     ReleaseOutput();
   }
@@ -538,7 +538,7 @@ class StandIn final : public IDXGISwapChain4 {
   // The back buffer the game, ReShade and the mod draw into: the same texture
   // until the next ResizeBuffers, because all three keep it. Beside it, the
   // frame without the UI and, for DLSS, the UI image, both shared with D3D12
-  // (output/ui_compose.hpp).
+  // (presentation/output/ui_compose.hpp).
   void CreateFrame() {
     const D3D11_TEXTURE2D_DESC frame_description = {
         .Width = description.BufferDesc.Width,

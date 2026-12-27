@@ -29,7 +29,7 @@
 // guide): DOF_ScatterCompositeFar draws into a private image, and the final
 // composite port averages its coverage over time. With reconstruction Off the
 // game's passes run unchanged.
-namespace mgsv::depth_of_field {
+namespace mgsv::postprocess::depth_of_field {
 
 // Probe switch for side-by-side checks; not a setting.
 inline std::atomic<bool> steady_far_edges = true;
@@ -271,6 +271,6 @@ inline void Use(DWORD reason) {
   }
 }
 
-}  // namespace mgsv::depth_of_field
+}  // namespace mgsv::postprocess::depth_of_field
 
 #endif

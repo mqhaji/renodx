@@ -22,7 +22,7 @@
 #include "../../reconstruction/output_size/runtime.hpp"
 #include "../../shared.h"
 
-namespace mgsv::bloom {
+namespace mgsv::postprocess::bloom {
 
 inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* injection) {
   if (std::ranges::any_of(*registry, [](auto* setting) { return setting->key == "FxBloomType"; })) return;
@@ -139,6 +139,6 @@ inline bool OnCopyRenderBufferDraw(reshade::api::command_list* cmd_list) {
   return true;
 }
 
-}  // namespace mgsv::bloom
+}  // namespace mgsv::postprocess::bloom
 
 #endif

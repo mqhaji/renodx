@@ -10,7 +10,6 @@
 #include <wrl/client.h>
 #include <include/reshade.hpp>
 
-#include "../../rendering/producer_records.hpp"
 #include "../indirect_lighting_mode.hpp"
 #include "result.hpp"
 
@@ -58,7 +57,7 @@ inline bool OnTrace(reshade::api::command_list* cmd_list) {
   if (material != nullptr) material->GetResource(&resource);
   // The composite takes the replacement path only when this result's readiness
   // is bound. Without a result, keep the native trace for it to composite.
-  const auto result = specular_result::Read(cmd_list->get_device(), resource.Get());
+  const auto result = reflections::result::Read(cmd_list->get_device(), resource.Get());
   if (result == nullptr) return true;
   const std::array<float, 4> status = {};
   context->ClearUnorderedAccessViewFloat(result->ready.uav.Get(), status.data());

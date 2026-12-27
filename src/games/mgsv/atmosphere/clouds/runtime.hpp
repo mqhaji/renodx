@@ -25,7 +25,7 @@
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
-#include "../../sky/runtime.hpp"
+#include "../sky/environment.hpp"
 
 // The game draws its clouds with one forward draw after the sky
 // (tpp3dfw_generativeClouds): a dome around the camera whose pixel shader
@@ -35,7 +35,7 @@
 // With Sky set to Enhanced, the main view's draw runs a port of that shader
 // that blends in linear light, with a copy of the scene target made just
 // before the draw, and scales the clouds' light by the sky change map
-// (sky/runtime.hpp). The painted cloud layers drawn before it
+// (atmosphere/sky/runtime.hpp). The painted cloud layers drawn before it
 // (tpp3dfw_constant_sky) get the same. Other views keep the game's shaders.
 //
 // The clouds also shade the world. A compute pass in the draw's command list
@@ -43,8 +43,8 @@
 // (cloud_shadow.cs_5_0.hlsl), with copies of both draws' constants. The sun
 // shaders, the fog's visibility pass and water read it (cloud_shadow.hlsli).
 //
-// The same list fills the sky environment map (sky/runtime.hpp). Fog and
-// sandstorm weather draw no clouds; the list of the fog-only sky draw fills
+// The same list fills the sky environment map (atmosphere/sky/environment.hpp).
+// Fog and sandstorm weather draw no clouds; the list of the fog-only sky draw fills
 // the map then, without clouds.
 namespace mgsv::atmosphere::clouds {
 
@@ -345,9 +345,10 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
   BindSceneCopy(cmd_list);
 }
 
-// Draw callback of Sky_Draw_TppNoSky, after the sky's (sky/runtime.hpp): the
-// main view's list fills the sky environment map on each execution, without
-// clouds, so its readers keep it through fog and sandstorm weather.
+// Draw callback of Sky_Draw_TppNoSky, after the sky's
+// (atmosphere/sky/runtime.hpp): the main view's list fills the sky environment
+// map on each execution, without clouds, so its readers keep it through fog and
+// sandstorm weather.
 inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
   if (!sky::enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return;
   // The fill is cut into the draw's list, which needs the submission bridge

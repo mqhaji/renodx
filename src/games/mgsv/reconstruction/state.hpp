@@ -213,8 +213,9 @@ inline void BeginFrame() {
   current_frame_token.store(frame_state.frame_index, std::memory_order_release);
 }
 
-// Called from camera_state::Commit, only after a reconstructed output was
-// installed.
+// Called once a reconstructed output was installed and its camera committed.
+// The jitter sample was reserved when the scene was set up; only the history
+// moves on here.
 inline void CommitTemporalFrame() {
   frame_state.reconstruction_scheduled = false;
   frame_state.reconstruction_completed = true;

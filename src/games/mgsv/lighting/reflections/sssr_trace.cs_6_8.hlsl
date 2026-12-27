@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "common.hlsli"
-#include "../../sky/atmosphere.hlsli"
+#include "../../atmosphere/sky/atmosphere.hlsli"
 
 // Enhanced reflection trace, run on D3D12 in the diffuse chain's submission,
 // before the game composes the frame. For each receiver, sample one GGX
@@ -33,7 +33,7 @@ Texture2D<float4> motion : register(t8);
 // its occlusion and fog (alpha below 0.5: not captured).
 Texture2D<float4> captured_environment : register(t9);
 // The sky environment map with mips, and its level texel: per channel, the
-// game's sky light over the map's (sky/sky_environment.cs_5_0.hlsl).
+// game's sky light over the map's (atmosphere/sky/sky_environment.cs_5_0.hlsl).
 Texture2D<float4> sky_environment : register(t10);
 Texture2D<float4> sky_environment_level : register(t11);
 SamplerState linear_clamp : register(s1);

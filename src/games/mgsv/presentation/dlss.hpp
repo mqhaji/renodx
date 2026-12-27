@@ -30,10 +30,10 @@
 #include "../reconstruction/dlss/sdk/streamline/include/sl_dlss_g.h"
 #include "../reconstruction/dlss/streamline.hpp"
 #include "../reconstruction/fsr/runtime.hpp"
+#include "../reconstruction/presented_scene.hpp"
 #include "../rendering/d3d12_bridge.hpp"
 #include "generation.hpp"
 #include "reflex.hpp"
-#include "scene.hpp"
 
 // NVIDIA DLSS Frame Generation through Streamline, which it shares with the
 // DLSS upscaler (reconstruction/dlss/streamline.hpp). Streamline's swap chain
@@ -233,7 +233,7 @@ struct Generator {
   // scene came with it. `hud_less` is the frame without the UI and `ui` the UI
   // as Streamline blends it; they and the scene's textures are in the COMMON
   // state.
-  void Frame(IDXGISwapChain4* swap_chain, const std::optional<Scene>& scene, ID3D12Resource* hud_less, ID3D12Resource* ui) {
+  void Frame(IDXGISwapChain4* swap_chain, const std::optional<reconstruction::PresentedScene>& scene, ID3D12Resource* hud_less, ID3D12Resource* ui) {
     if (!started || unavailable_reason.load(std::memory_order_relaxed) != nullptr) return;
     ++history.frame;
     const bool wanted = generate.load(std::memory_order_relaxed);

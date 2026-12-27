@@ -348,9 +348,10 @@ inline float FogExposure() {
 
 // The sun's or moon's light that a closed sky keeps off surfaces, on level
 // ground under the body's true height, in lux (the engine's light can be held
-// higher). The sky's deck passes it on (sky/runtime.hpp), and where no sky
-// map is drawn the ambient light adds it (lighting/indirect/runtime.hpp).
-// The body above the horizon is as high as the sun is far from it.
+// higher). The sky's deck passes it on (atmosphere/sky/runtime.hpp), and where
+// no sky map is drawn the ambient light adds it
+// (lighting/indirect/chain.hpp). The body above the horizon is as high as the
+// sun is far from it.
 inline std::array<float, 3> WithheldLight(const State& state) {
   const float level = state.withheld_light_scale * std::abs(state.toward_sun[1]);
   return {state.directional_light_color[0] * level, state.directional_light_color[1] * level, state.directional_light_color[2] * level};

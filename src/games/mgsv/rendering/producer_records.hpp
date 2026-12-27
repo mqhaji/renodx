@@ -17,20 +17,20 @@
 #include <utility>
 #include <vector>
 
-#include <d3d11_1.h>
+#include <d3d11.h>
 #include <wrl/client.h>
 
 #include <include/reshade.hpp>
 
 #include "../engine/views.hpp"
-#include "../reconstruction/camera_state.hpp"
+#include "camera_state.hpp"
 #include "inputs.hpp"
 
 // Records which depth, motion and camera sample each view's scene was drawn
 // with, so lighting history reuses data only from the same scene. Records made
 // on a deferred context wait with their command list and publish when that list
 // is executed; records made on the immediate context publish at once.
-namespace mgsv::lighting::temporal_inputs {
+namespace mgsv::rendering::producer_records {
 
 inline constexpr GUID DIFFUSE_SOURCE_GUID = {.Data1 = 0xa1465c19, .Data2 = 0x1276, .Data3 = 0x4697, .Data4 = {0x8a, 0xd0, 0x9c, 0x21, 0x35, 0xf7, 0xd8, 0x43}};
 inline constexpr GUID PREPARED_SOURCE_GUID = {.Data1 = 0xe7302e42, .Data2 = 0x2f76, .Data3 = 0x40fb, .Data4 = {0x91, 0x25, 0xeb, 0x27, 0x50, 0x2c, 0x45, 0x66}};
@@ -131,7 +131,7 @@ inline void Publish(std::span<const Producer> producers) {
         return candidate.owner.scene == producer.owner.scene && candidate.owner.generation == producer.owner.generation;
       });
       if (entry == state.submitted.end()) {
-        if (state.submitted.size() == reconstruction::camera_state::MAX_SCENE_PUBLICATIONS) {
+        if (state.submitted.size() == camera_state::MAX_SCENE_PUBLICATIONS) {
           state.submitted.erase(state.submitted.begin());
         }
         state.submitted.push_back({.owner = producer.owner, .generation = producer.generation});
@@ -192,51 +192,6 @@ inline void Record(reshade::api::command_list* cmd_list, Producer producer) {
   } else {
     Publish({&producer, 1u});
   }
-}
-
-inline void CaptureScene(reshade::api::command_list* cmd_list) {
-  // Pair the native scene producer's depth (t2) with this scene's camera
-  // sample. Its b2 range qualifies the producer as the 480-byte scene layout.
-  if (cmd_list == nullptr || !enabled.load(std::memory_order_acquire)) return;
-  const auto selected = inputs::ReadSelection(cmd_list->get_device());
-  if (selected.device == nullptr) return;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  if (context == nullptr) return;
-  Microsoft::WRL::ComPtr<ID3D11Buffer> original;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth;
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context1;
-  Scene scene;
-  if (reconstruction::state::IsEnabled()) {
-    const auto camera = reconstruction::camera_state::GetForCapture();
-    scene.current_jitter_uv = {camera.jitter_uv_x, camera.jitter_uv_y};
-    scene.camera_publication = camera.publication_sequence;
-    scene.camera_generation = camera.reset_generation;
-    scene.camera_sample = camera.sample_index;
-    scene.jitter_valid = camera.valid && camera.camera_matrix_valid;
-  } else {
-    scene.jitter_valid = true;
-  }
-  UINT first_constant = 0u;
-  UINT constant_count = 0u;
-  context->PSGetShaderResources(2u, 1u, &depth);
-  if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context1)))) {
-    context1->PSGetConstantBuffers1(2u, 1u, &original, &first_constant, &constant_count);
-  } else {
-    context->PSGetConstantBuffers(2u, 1u, &original);
-  }
-  if (original != nullptr && depth != nullptr) {
-    D3D11_BUFFER_DESC description = {};
-    original->GetDesc(&description);
-    if (context1 == nullptr) constant_count = description.ByteWidth / 16u;
-    if (constant_count >= 30u && (static_cast<uint64_t>(first_constant) * 16u) + 480u <= description.ByteWidth) {
-      depth->GetResource(&scene.depth);
-    }
-  }
-  Record(cmd_list, {
-                       .device = selected.device,
-                       .generation = selected.generation,
-                       .scene = std::move(scene),
-                   });
 }
 
 // Finishing a recording is not submission. Keep the ordered records attached
@@ -316,6 +271,6 @@ inline void Reset() {
   state.device = nullptr;
 }
 
-}  // namespace mgsv::lighting::temporal_inputs
+}  // namespace mgsv::rendering::producer_records
 
 #endif  // RENODX_GAMES_MGSV_RENDERING_PRODUCER_RECORDS_HPP_

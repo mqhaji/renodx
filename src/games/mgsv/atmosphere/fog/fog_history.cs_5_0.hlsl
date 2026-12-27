@@ -28,7 +28,7 @@ RWTexture2D<float4> local_light : register(u2);
 static const float NEW_WEIGHT = 0.05;
 // A thread group takes a block of 8 x 8 cells through this many slices, so
 // each slice's estimates are read once for the slices before and after it
-// (HISTORY_BLOCK_CELLS and HISTORY_SLICES in volume.hpp).
+// (HISTORY_BLOCK_CELLS and HISTORY_SLICES in state.hpp).
 static const uint CHUNK_SLICES = 8u;
 
 // One slice's estimates in the block and the ring of cells around it: the

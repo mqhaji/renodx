@@ -27,7 +27,7 @@
 // light's horizontal direction (terrain_shadows.hlsli). The sun draws of that
 // pass read both levels and their record at t21 to t23. Running in the sun
 // draw's list keeps them in step with its light, in every replay of the list.
-namespace mgsv::shadows::terrain {
+namespace mgsv::lighting::shadows::terrain {
 
 // Present stores here whether Shadows is Enhanced.
 inline std::atomic<bool> enabled = false;
@@ -198,6 +198,6 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
   return {state.level_inputs[1], state.level_inputs[0], state.record_input};
 }
 
-}  // namespace mgsv::shadows::terrain
+}  // namespace mgsv::lighting::shadows::terrain
 
 #endif  // MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_

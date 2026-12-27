@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The structures' shadow on the sea past the game's shadow maps (water.hpp,
+// The structures' shadow on the sea past the game's shadow maps (ocean.hpp,
 // ocean.hlsli), in an ocean draw's command list with the draw's constants bound.
 // Every surface the panorama holds is moved along the sun's light into a map
 // across it, which keeps how far toward the sun the last one there is.

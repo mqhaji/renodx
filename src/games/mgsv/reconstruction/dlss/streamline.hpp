@@ -26,7 +26,7 @@
 
 #include <include/reshade.hpp>
 
-#include "../camera_state.hpp"
+#include "../../rendering/camera_state.hpp"
 #include "../fsr/runtime.hpp"
 #include "sdk/streamline/include/sl.h"
 
@@ -244,32 +244,32 @@ inline const sl::FrameToken& Frame(uint32_t frame) {
 // projection and the reprojection to the scene before, jitter in render
 // pixels, and motion in UV units without jitter. The history starts again at
 // `reset` or when the scene does not reproject to the one before.
-inline sl::Constants MakeConstants(const camera_state::CameraFrame& camera, uint32_t width, uint32_t height, bool reset) {
+inline sl::Constants MakeConstants(const rendering::camera_state::CameraFrame& camera, uint32_t width, uint32_t height, bool reset) {
   // Streamline multiplies a row vector by a matrix stored row by row; the
   // mod's matrices multiply a column vector, so each is transposed.
-  const auto transposed = [](const camera_state::Matrix4d& matrix) {
+  const auto transposed = [](const rendering::camera_state::Matrix4d& matrix) {
     sl::float4x4 result;
     for (uint32_t row = 0u; row < 4u; ++row) {
       result.setRow(row, sl::float4(static_cast<float>(matrix.m[0][row]), static_cast<float>(matrix.m[1][row]), static_cast<float>(matrix.m[2][row]), static_cast<float>(matrix.m[3][row])));
     }
     return result;
   };
-  camera_state::Matrix4d identity;
-  camera_state::Matrix4d clip_to_previous;
+  rendering::camera_state::Matrix4d identity;
+  rendering::camera_state::Matrix4d clip_to_previous;
   for (uint32_t row = 0u; row < 4u; ++row) {
     identity.m[row][row] = 1.;
     for (uint32_t column = 0u; column < 4u; ++column) {
       clip_to_previous.m[row][column] = static_cast<double>(camera.current_to_previous_clip[(row * 4u) + column]);
     }
   }
-  const auto view_to_clip = camera_state::LoadColumnMajorMatrix(camera.projection.data());
-  camera_state::Matrix4d clip_to_view;
-  camera_state::Matrix4d previous_to_clip;
-  if (!camera_state::Invert(view_to_clip, clip_to_view)) throw std::runtime_error("the camera's projection has no inverse");
+  const auto view_to_clip = rendering::camera_state::LoadColumnMajorMatrix(camera.projection.data());
+  rendering::camera_state::Matrix4d clip_to_view;
+  rendering::camera_state::Matrix4d previous_to_clip;
+  if (!rendering::camera_state::Invert(view_to_clip, clip_to_view)) throw std::runtime_error("the camera's projection has no inverse");
   // Without a camera before this one the record holds no matrix.
-  const bool reprojects = camera.camera_reprojection_valid && camera_state::Invert(clip_to_previous, previous_to_clip);
+  const bool reprojects = camera.camera_reprojection_valid && rendering::camera_state::Invert(clip_to_previous, previous_to_clip);
   const auto lens = fsr::GetLens(camera);
-  const auto pose = camera_state::GetPose(camera);
+  const auto pose = rendering::camera_state::GetPose(camera);
   sl::Constants constants;
   constants.cameraViewToClip = transposed(view_to_clip);
   constants.clipToCameraView = transposed(clip_to_view);

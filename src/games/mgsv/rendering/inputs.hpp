@@ -19,7 +19,7 @@
 // camera-velocity pass, and the albedo and specular views from deferred
 // composition. The generation changes whenever the swapchain or device retires,
 // so a capture that finishes after that is rejected.
-namespace mgsv::inputs {
+namespace mgsv::rendering::inputs {
 
 // Holds references to views and their resources, not their contents. A filled-in
 // Motion or Snapshot does not mean the contents are current or that the GPU has
@@ -402,4 +402,4 @@ inline void CaptureCompositeInputs(reshade::api::command_list* cmd_list) {
   }
 }
 
-}  // namespace mgsv::inputs
+}  // namespace mgsv::rendering::inputs
