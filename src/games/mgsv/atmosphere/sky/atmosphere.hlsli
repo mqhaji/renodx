@@ -201,6 +201,11 @@ float2 SkyEnvironmentUv(float3 direction) {
   return square * 0.5 + 0.5;
 }
 
+// The mip of the sky environment map as blurred as a GGX lobe's reflection.
+float SkyEnvironmentMip(float alpha) {
+  return clamp(log2(alpha) + 6.0, 0.0, 8.0);
+}
+
 // The physical sky's light over the game's along a direction, y up, from the
 // sky change map (sky_change.cs_5_0.hlsl, in the environment map's layout); 1
 // where the map holds nothing, or without it.

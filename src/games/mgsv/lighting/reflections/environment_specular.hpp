@@ -22,6 +22,7 @@
 #include <include/reshade.hpp>
 
 #include "../../../../utils/data.hpp"
+#include "../../atmosphere/sky/environment.hpp"
 #include "../../materials/capture.hpp"
 #include "../../rendering/inputs.hpp"
 #include "../../rendering/producer_records.hpp"
@@ -82,6 +83,12 @@ struct Target {
 // command stream (see OnClearRenderTarget).
 inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr<Target>, std::shared_mutex> targets;
 
+// The composition's added inputs (lighting/compose/specular_composition.hlsli):
+// the environment capture, four for materials that bake in a cube map, and for
+// rain the material palette and the sky environment map with its level texels.
+inline constexpr UINT COMPOSITE_INPUT_SLOT = 16u;
+inline constexpr UINT COMPOSITE_INPUTS = 8u;
+
 // Per-command-list state saved by a Begin callback and restored by the matching
 // End callback: the light-draw capture (BeginCapture/EndCapture) and the
 // deferred composition inputs (BeginComposite/EndComposite).
@@ -94,10 +101,9 @@ struct __declspec(uuid("E86B6354-AF43-4D25-9CDE-C72A331B8D91")) DrawState {
   std::array<float, 4> blend_factor = {};
   UINT sample_mask = UINT32_MAX;
   bool active = false;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 5> composite_inputs;
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, COMPOSITE_INPUTS> composite_inputs;
   bool composite_active = false;
   bool composite_replacement_safe = false;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> composite_readiness_input;
   uint64_t capture_generation = 0u;
   rendering::producer_records::MaterialPaletteBinding material_palette;
   bool composite_output_active = false;
@@ -497,7 +503,7 @@ inline reshade::api::pipeline GetShadowedCapturePipeline(reshade::api::command_l
 
 inline void BeginComposite(reshade::api::command_list* cmd_list) {
   // 4. Deferred composition. Find the capture that matches the specular (t10)
-  // and depth (t11) inputs, bind it with the material inputs at t16-t20, and add
+  // and depth (t11) inputs, bind it with the other added inputs, and add
   // the reflection result's environment image as target 1. The composite shader
   // writes its environment term there so the later GGX reflections can replace
   // it. EndComposite restores the render targets, blend state, and inputs.
@@ -507,14 +513,13 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
   UINT class_count = 0u;
   context->PSGetShader(&saved->original_shader, nullptr, &class_count);
   saved->composite_replacement_safe = saved->original_shader != nullptr && class_count == 0u;
-  std::array<ID3D11ShaderResourceView*, 6> previous = {};
-  context->PSGetShaderResources(16u, static_cast<UINT>(previous.size()), previous.data());
+  std::array<ID3D11ShaderResourceView*, COMPOSITE_INPUTS> previous = {};
+  context->PSGetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, previous.data());
   for (size_t index = 0u; index < saved->composite_inputs.size(); ++index) {
     saved->composite_inputs[index].Attach(previous[index]);
   }
-  saved->composite_readiness_input.Attach(previous.back());
   previous.fill(nullptr);
-  context->PSSetShaderResources(16u, static_cast<UINT>(previous.size()), previous.data());
+  context->PSSetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, previous.data());
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> specular;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth;
   Microsoft::WRL::ComPtr<ID3D11Resource> specular_resource;
@@ -530,9 +535,16 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
     depth->GetResource(&depth_resource);
   }
   const auto target = Read(cmd_list->get_device(), specular_resource.Get());
-  std::array<ID3D11ShaderResourceView*, 6> inputs = {};
+  std::array<ID3D11ShaderResourceView*, COMPOSITE_INPUTS> inputs = {};
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> palette;
+  atmosphere::sky::EnvironmentInputs sky;
   if (UsesEnhancedIndirectLighting() && target != nullptr && target->depth.Get() == depth_resource.Get()) {
     inputs[0] = target->srv.Get();
+    palette = rendering::producer_records::ReadMaterialPalette(specular_resource.Get(), target->generation);
+    sky = atmosphere::sky::GetEnvironmentInputs();
+    inputs[5] = palette.Get();
+    inputs[6] = sky.map.Get();
+    inputs[7] = sky.level.Get();
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> albedo;
     Microsoft::WRL::ComPtr<ID3D11Resource> albedo_resource;
     Microsoft::WRL::ComPtr<ID3D11Resource> material_resource;
@@ -628,9 +640,9 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
       reshade::log::message(reshade::log::level::info, "MgsvLighting: deferred environment inputs matched for late reflections");
     }
   }
-  // Without a matching capture, t16-t21 are bound as null rather than left
+  // Without a matching capture, the slots are bound as null rather than left
   // holding whatever game textures were there.
-  context->PSSetShaderResources(16u, static_cast<UINT>(inputs.size()), inputs.data());
+  context->PSSetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, inputs.data());
   saved->composite_active = true;
 }
 
@@ -638,11 +650,10 @@ inline void EndComposite(reshade::api::command_list* cmd_list) {
   auto* saved = cmd_list->get_private_data<DrawState>();
   if (saved == nullptr || !saved->composite_active) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  std::array<ID3D11ShaderResourceView*, 6> previous = {};
+  std::array<ID3D11ShaderResourceView*, COMPOSITE_INPUTS> previous = {};
   for (size_t index = 0u; index < saved->composite_inputs.size(); ++index) {
     previous[index] = saved->composite_inputs[index].Get();
   }
-  previous.back() = saved->composite_readiness_input.Get();
   if (saved->composite_output_active) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
     for (size_t index = 0u; index < targets.size(); ++index) targets[index] = saved->render_targets[index].Get();
@@ -650,7 +661,7 @@ inline void EndComposite(reshade::api::command_list* cmd_list) {
     context->OMSetBlendState(saved->blend.Get(), saved->blend_factor.data(), saved->sample_mask);
   }
   // Remove the extra render target before restoring any SRV that reads it.
-  context->PSSetShaderResources(16u, static_cast<UINT>(previous.size()), previous.data());
+  context->PSSetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, previous.data());
   if (saved->composite_replacement_safe) {
     // Restore the game's shader; the next draw may reuse it without rebinding.
     context->PSSetShader(saved->original_shader.Get(), nullptr, 0u);

@@ -4,7 +4,8 @@
 
 // Port of the game's DR_TonemapRainFilter_NoIR deferred composition: albedo *
 // diffuse plus specular, times AO, then volumetric fog and the game's TPP tone
-// curve (ApplyTppTonemap). Rain-wet surfaces add a wet cube map reflection.
+// curve (ApplyTppTonemap). Rain-wet surfaces add a wet cube map reflection,
+// which enhanced indirect lighting replaces.
 // Mod edits are marked below. With enhanced indirect lighting, AO applies
 // only to environment specular, and SV_Target1 exports the environment light
 // that enhanced reflections replace (specular_composition.hlsli).
@@ -193,6 +194,8 @@ void main(
   r1.w = -r1.w;
   r2.xyz = r2.xyz * r1.www;
   r2.xyz = r2.xyz + r3.xyz;
+  const float3 wet_mirror = r2.xyz;
+  const float wet_no_v = abs(r1.y);
   r2.xyzw = inReflectionCubeMap.SampleBias(g_samplerLinear_Clamp_s, r2.xyz, -2).xyzw;
   r3.xyz = r2.www;
   r0.w = r1.x * r0.w;
@@ -219,7 +222,10 @@ void main(
   r1.xyw = r3.xyz * r1.xyw;
   r1.xyw = max(float3(0, 0, 0), r1.xyw);
   r1.xyw = min(float3(1, 1, 1), r1.xyw);
-  r1.xyw = r1.xyw;
+  // Mod edit: with enhanced indirect lighting, wet surfaces mirror the sky in place of
+  // the cube, by the rain strength in m_materials[1].x.
+  r1.xyw = GetWetEnvironment(r1.xyw, wet_mirror, wet_no_v, inSpecular.SampleLevel(g_samplerPoint_Clamp_s, r0.xy, 0.0),
+                             r2.x * saturate(g_psMaterial.m_materials[1].x / RAIN_FULL_REFLECTION), g_samplerLinear_Clamp_s);
   r3.xyz = inLightSpecular.Sample(g_samplerPoint_Wrap_s, r0.xy).xyz;
   const float2 specular_uv = r0.xy;
   r3.xyz = r3.xyz;
@@ -239,7 +245,7 @@ void main(
   r3.xyz = r3.xyz;
   r0.xyz = inAlbedo.Sample(g_samplerLinear_Wrap_s, r0.xy).xyz;
   r0.xyz = r0.xyz;
-  // The wet cubemap is added below; include it in the environment replacement.
+  // The wet environment is added below; include it in the environment replacement.
   const float3 specular_correction = GetEnvironmentSpecularCorrection(specular_uv, inDepth, r2.x, r3.xyz, r0.xyz, r4.xyz, reflection_environment, r1.xyw);
   r0.xyz = r0.xyz * r4.xyz;
   // Mod edit: with enhanced indirect lighting, native AO darkens only the

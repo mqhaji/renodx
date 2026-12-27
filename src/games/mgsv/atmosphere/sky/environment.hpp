@@ -283,6 +283,20 @@ inline EnvironmentImages ReadEnvironment() {
   return {.map = environment.shared_map.image.resource, .level = environment.level.image.resource};
 }
 
+// The map and its level texels for D3D11 draws, once filled while the sky draws
+// show the physical sky; else null.
+struct EnvironmentInputs {
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> map;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> level;
+};
+
+inline EnvironmentInputs GetEnvironmentInputs() {
+  if (!engine::sky_state::physical_sky_drawn.load(std::memory_order_acquire)) return {};
+  const std::unique_lock lock(environment.mutex);
+  if (environment.fills == 0u) return {};
+  return {.map = environment.input, .level = environment.level_input};
+}
+
 struct SkyLight {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> level;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ground;

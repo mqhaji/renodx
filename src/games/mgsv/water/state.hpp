@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <utility>
 #include <vector>
 
 #include <d3d11.h>
@@ -20,7 +21,6 @@
 
 #include "../atmosphere/clouds/runtime.hpp"
 #include "../atmosphere/sky/environment.hpp"
-#include "../engine/sky_state.hpp"
 #include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
 
@@ -206,13 +206,9 @@ inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) {
 inline AddedInputs LightInputs() {
   AddedInputs inputs = {};
   inputs[CLOUD_SHADOW] = atmosphere::clouds::GetShadowMap();
-  if (engine::sky_state::physical_sky_drawn.load(std::memory_order_acquire)) {
-    const std::unique_lock lock(atmosphere::sky::environment.mutex);
-    if (atmosphere::sky::environment.fills != 0u) {
-      inputs[SKY_ENVIRONMENT] = atmosphere::sky::environment.input;
-      inputs[SKY_LEVEL] = atmosphere::sky::environment.level_input;
-    }
-  }
+  auto sky = atmosphere::sky::GetEnvironmentInputs();
+  inputs[SKY_ENVIRONMENT] = std::move(sky.map);
+  inputs[SKY_LEVEL] = std::move(sky.level);
   return inputs;
 }
 

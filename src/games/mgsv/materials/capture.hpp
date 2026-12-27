@@ -77,9 +77,12 @@ struct __declspec(uuid("BA690226-89E3-47D9-BF21-7521D7558E67")) DepthTargetLayou
 struct __declspec(uuid("45157F10-3393-4BC7-ADB1-197E2C1781AF")) DeviceState {
   std::shared_mutex mutex;
   std::vector<Blend> blends;
-  // The capture flag: a 1x1 texture holding 1, bound at t20. It lets a port
-  // record its clean color.
+  // The capture flag: a 1x1 texture bound at t20, 1 while Enhanced indirect
+  // lighting is on (SetEnabled) and else 0. It lets a port record its clean
+  // color, and makes surfaces wet by the mod's model.
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> parameters;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> parameter_view;
+  bool enabled = false;
 };
 
 struct __declspec(uuid("48FB7998-7A69-4399-98F5-429824095270")) DrawState {
@@ -116,15 +119,14 @@ inline void OnInitDevice(reshade::api::device* device) {
       .ArraySize = 1u,
       .Format = DXGI_FORMAT_R32_UINT,
       .SampleDesc = {.Count = 1u},
-      .Usage = D3D11_USAGE_IMMUTABLE,
+      .Usage = D3D11_USAGE_DEFAULT,
       .BindFlags = D3D11_BIND_SHADER_RESOURCE,
   };
   auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());  // NOLINT(performance-no-int-to-ptr)
-  const uint32_t value = 1u;
+  const uint32_t value = 0u;
   const D3D11_SUBRESOURCE_DATA data = {.pSysMem = &value, .SysMemPitch = sizeof(value)};
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-  if (FAILED(native->CreateTexture2D(&description, &data, &texture))
-      || FAILED(native->CreateShaderResourceView(texture.Get(), nullptr, &state->parameter_view))) {
+  if (FAILED(native->CreateTexture2D(&description, &data, &state->parameters))
+      || FAILED(native->CreateShaderResourceView(state->parameters.Get(), nullptr, &state->parameter_view))) {
     reshade::log::message(reshade::log::level::error, "MgsvMaterials: failed to create capture parameters; keeping native inputs");
   }
 }
@@ -148,6 +150,18 @@ inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
   if (state != nullptr) {
     *state = {};
   }
+}
+
+// Sets the capture flag at Present when the mode changes. The game replays its
+// lists while the view holds still, so a list recorded before the change has to
+// read the mode when it runs.
+inline void SetEnabled(reshade::api::command_list* immediate, bool enabled) {
+  auto* state = immediate->get_device()->get_private_data<DeviceState>();
+  if (state == nullptr || state->parameter_view == nullptr || state->enabled == enabled) return;
+  const uint32_t value = enabled ? 1u : 0u;
+  reinterpret_cast<ID3D11DeviceContext*>(immediate->get_native())  // NOLINT(performance-no-int-to-ptr)
+      ->UpdateSubresource(state->parameters.Get(), 0u, nullptr, &value, sizeof(value), 0u);
+  state->enabled = enabled;
 }
 
 // Draw callback of the cube-material ports and the two rain ports, called only
@@ -288,10 +302,9 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
   // the albedo its cube material wrote and that draw's depth, so a consumer can
   // tell a changed or covered surface from the one the record describes.
   auto target = Read(cmd_list->get_device(), resources[0]);
-  // The wet-surface pass only carries records forward. With none, wet albedo
-  // is already free of a baked cube and the native shader runs unchanged.
-  if (rain && target == nullptr) return true;
-  if (target == nullptr) {
+  // The rain port also makes surfaces wet, so it runs without records too. It
+  // then reads empty ones and its two extra outputs go nowhere.
+  if (target == nullptr && !rain) {
     auto created = std::make_shared<Target>();
     created->generation = selected.generation;
     created->width = width;
@@ -335,14 +348,14 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
       reshade::log::message(reshade::log::level::info, "MgsvMaterials: cube-material records created");
     }
   }
-  if (target->width != width || target->height != height) return true;
+  if (target != nullptr && (target->width != width || target->height != height)) return true;
 
   // The wet-surface pass rewrites albedo in place over the whole view, and its
   // port rewrites every record with it. The game reads a copy of albedo for
   // the same reason; give the port the records as they were before this draw.
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> color_before_rain;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> owner_before_rain;
-  if (rain) {
+  if (rain && target != nullptr) {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> color_copy;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> owner_copy;
     {
@@ -398,10 +411,12 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
   }
   state.active = true;
   *saved = std::move(state);
-  bound[native_count] = target->color_rtv.Get();
-  bound[native_count + 1u] = target->owner_rtv.Get();
-  context->OMSetRenderTargets(native_count + 2u, bound.data(), saved->depth.Get());
-  context->OMSetBlendState(blend.capture.Get(), saved->blend_factor.data(), saved->sample_mask);
+  if (target != nullptr) {
+    bound[native_count] = target->color_rtv.Get();
+    bound[native_count + 1u] = target->owner_rtv.Get();
+    context->OMSetRenderTargets(native_count + 2u, bound.data(), saved->depth.Get());
+    context->OMSetBlendState(blend.capture.Get(), saved->blend_factor.data(), saved->sample_mask);
+  }
   const std::array<ID3D11ShaderResourceView*, 3> inputs = {color_before_rain.Get(), owner_before_rain.Get(), parameters.Get()};
   context->PSSetShaderResources(18u, static_cast<UINT>(inputs.size()), inputs.data());
   return true;

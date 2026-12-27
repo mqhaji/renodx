@@ -269,6 +269,7 @@ void OnPresent(
       // lighting noise phase, so they are kept only while enhanced lighting is on.
       mgsv::rendering::producer_records::enabled.store(lighting_enabled, std::memory_order_release);
       mgsv::lighting::indirect_lighting_enhanced.store(lighting_enabled, std::memory_order_release);
+      mgsv::materials::capture::SetEnabled(queue->get_immediate_command_list(), lighting_enabled);
       mgsv::atmosphere::sky::main_block_enabled.store(lighting_enabled, std::memory_order_release);
       // Leaving Enhanced fog releases the fog passes' images and the game's
       // images they kept, and clears the history.

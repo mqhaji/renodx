@@ -190,7 +190,7 @@ void main(uint3 id: SV_DispatchThreadID) {
   const float4 sky_level = sky_environment_level.Load(int3(0, 0, 0));
   if ((reflection_flags & 8u) != 0u && sky_level.a > 0.5) {
     const float3 mirror = normalize(mul(view_to_world, float4(reflect(-view, normal), 0.0)));
-    const float3 expected = sky_level.rgb * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(mirror), clamp(log2(alpha) + 6.0, 0.0, 8.0)).rgb;
+    const float3 expected = sky_level.rgb * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(mirror), SkyEnvironmentMip(alpha)).rgb;
     openness = saturate(dot(fallback, 1.0) / max(dot(expected, 1.0), 1e-20));
     residual = max(fallback - openness * expected, 0.0);
   }

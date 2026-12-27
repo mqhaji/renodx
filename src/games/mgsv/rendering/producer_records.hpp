@@ -180,6 +180,18 @@ inline void Publish(std::span<const Producer> producers) {
   }
 }
 
+// The palette published beside the specular target it lit, or null when none was
+// in this generation.
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ReadMaterialPalette(ID3D11Resource* specular, uint64_t generation) {
+  uint64_t published = 0u;
+  auto bytes = static_cast<UINT>(sizeof(published));
+  if (FAILED(specular->GetPrivateData(MATERIAL_PALETTE_GENERATION_GUID, &bytes, &published)) || published != generation) return nullptr;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> palette;
+  bytes = sizeof(ID3D11ShaderResourceView*);
+  specular->GetPrivateData(MATERIAL_PALETTE_GUID, &bytes, palette.GetAddressOf());
+  return palette;
+}
+
 // Only known game draws are recorded here. A record made on a deferred context
 // takes effect when its command list is executed on the immediate context.
 inline void Record(reshade::api::command_list* cmd_list, Producer producer) {

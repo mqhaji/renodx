@@ -1075,8 +1075,8 @@ bool ProcessControl(const Json& command) {
           };
           match_signature(true, description.InputParameters);
           match_signature(false, description.OutputParameters);
-          if ((material_producer && description.OutputParameters != 6u)
-              || (rain_material && description.OutputParameters != 5u)) throw std::runtime_error("material output count changed");
+          if ((material_producer && description.OutputParameters != 5u)
+              || (rain_material && description.OutputParameters != 4u)) throw std::runtime_error("material output count changed");
           // Release bytecode intentionally strips RDEF. D3DReflect still reads
           // its signatures, but zero reflected resources does not mean it has
           // no bindings. Check the executable declarations for every candidate,

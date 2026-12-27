@@ -45,7 +45,7 @@ struct Target {
   std::array<Image, 2> images;
   Image ready;  // R8_UNORM: 0 is unavailable, 1 means the result is complete.
   // Deferred composition writes the exact environment term already in scene
-  // RGB, including the wet-ground cube map. Alpha is receiver fog transmission;
+  // RGB, including what wet surfaces mirror in rain. Alpha is receiver fog transmission;
   // -1 means unavailable. The reflection composite replaces this term without
   // changing direct light.
   Image environment;

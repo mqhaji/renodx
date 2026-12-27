@@ -28,7 +28,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
           .default_value = 1.f,
           .label = "Global Illumination",
           .section = "Indirect Lighting",
-          .tooltip = "Enhanced adds ambient occlusion and diffuse light bounced from surfaces on screen, and replaces the game's screen-space reflections with ones traced from the finished image, with sky, fog and forward lighting. Reflection rays that leave the screen keep the game's environment reflection. It runs in the main view only and needs the RenoDX tone mapper, NRD.dll and temporal reconstruction.",
+          .tooltip = "Enhanced adds ambient occlusion and diffuse light bounced from surfaces on screen, and replaces the game's screen-space reflections with ones traced from the finished image, with sky, fog and forward lighting. Reflection rays that leave the screen keep the game's environment reflection. In rain, wet surfaces darken and reflect the sky and the scene. It runs in the main view only and needs the RenoDX tone mapper, NRD.dll and temporal reconstruction.",
           .labels = {"Vanilla", "Enhanced"},
       },
       new renodx::utils::settings::Setting{

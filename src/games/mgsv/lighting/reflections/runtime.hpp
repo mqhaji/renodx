@@ -264,14 +264,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
   }
   Microsoft::WRL::ComPtr<ID3D11Resource> specular;
   scene.specular->GetResource(&specular);
-  uint64_t palette_generation = 0u;
-  UINT bytes = sizeof(palette_generation);
-  if (FAILED(specular->GetPrivateData(rendering::producer_records::MATERIAL_PALETTE_GENERATION_GUID, &bytes, &palette_generation))
-      || palette_generation != scene.environment->generation) {
-    return unavailable("MgsvReflections: material palette does not match the scene; retaining environment lighting");
-  }
-  bytes = sizeof(ID3D11ShaderResourceView*);
-  specular->GetPrivateData(rendering::producer_records::MATERIAL_PALETTE_GUID, &bytes, hand_off->palette.ReleaseAndGetAddressOf());
+  hand_off->palette = rendering::producer_records::ReadMaterialPalette(specular.Get(), scene.environment->generation);
   if (hand_off->palette == nullptr) {
     return unavailable("MgsvReflections: missing material palette; retaining environment lighting");
   }
