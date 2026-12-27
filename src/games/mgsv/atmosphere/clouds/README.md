@@ -27,13 +27,14 @@ Readers:
 - The five sun light ports (`SunLight_DL_CS`, `SunLight_DL_CS_ES`, `SSLighting2_Sun_LargestCascade`, and `SunLight_DL` and `SunLight_DL_ES`, which light what lies past the cascades) multiply their shadow term by it. The host binds the map at t24 for every sun draw of the main view and selects the port for that draw whatever Shadows is set to.
 - The fog's visibility pass (`atmosphere/fog/fog_visibility.cs_5_0.hlsl`) multiplies the sun's visibility in each cell by it. The fog stores that visibility in half floats, so the gaps brighten the fog as they brighten surfaces.
 - The sky environment map's pass (`sky/sky_environment.cs_5_0.hlsl`) takes it along its far fog as the fog does, and at the camera for the sun or moon light on the ground under the horizon.
+- Rivers and the sea (`water/river.hlsli`, `water/ocean.hlsli`) multiply the sun's or moon's light by it with Water on Enhanced.
 
-Readers take the map's second mip: the pass samples the game's noise more coarsely than its texels, and the average steadies the shadow as the clouds drift. The map stays in use for five seconds after its pass last ran, which outlasts a hitch; without it the readers see no cloud shadow.
+Readers take the map's second mip: the pass samples the game's noise more coarsely than its texels, and the average steadies the shadow as the clouds drift. Their view of the map starts there, since DLSS and FSR bias the sampler that some of them read it through toward a finer one. The map stays in use for five seconds after its pass last ran, which outlasts a hitch; without it the readers see no cloud shadow.
 
 ## Limits
 
 - The painted cloud layers cast no shadow: their pattern is tied to the camera, not the world, so the most it could give is an even dimming of the sun.
-- Forward-lit surfaces (particles, water, glass) take no cloud shadow.
+- Forward-lit surfaces other than water (particles, glass) take no cloud shadow.
 - A sun draw's list takes the shadow map when it is recorded, and the game replays recorded lists. Switching Clouds on, the shadows appear when the sun draw is next recorded. Switching it off, the next run of the shadow pass's job fills the map with 1, so the shadows go at once.
 - In the fog the cloud shadow applies together with the shadow maps' shadows, so it fades out with them around dawn and dusk, when the maps belong to another body than the one the game lights the fog from ([fog guide](../fog/README.md)).
 - The shadow pass and the sky environment map's fill run with the generative clouds' draw. The ACC draws only the painted layers, so it has neither.

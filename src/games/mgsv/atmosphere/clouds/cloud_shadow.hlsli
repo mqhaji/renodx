@@ -6,15 +6,15 @@
 // cloud_shadow.cs_5_0.hlsl). The map covers one repeat of the game's cloud
 // pattern on the level plane at the camera's height: a texel holds the share
 // of the sun's or moon's light that reaches the plane there through the
-// clouds. The pattern repeats, so the map needs no origin. The smallest mip
-// holds the map's mean.
+// clouds. The pattern repeats, so the map needs no origin.
+//
+// Readers get the map from its second mip on: the pass samples the game's noise
+// more coarsely than its texels, and the average steadies the shadow as it
+// drifts. As the first mip in their view, no sampler's mip bias can sharpen it.
 
 static const float CLOUD_SHADOW_TEXELS = 512.0;
-// The mip of one texel.
-static const int CLOUD_SHADOW_MEAN_MIP = 9;
-// Readers take the second mip: the pass samples the game's noise more
-// coarsely than its texels, and the average steadies the shadow as it drifts.
-static const float CLOUD_SHADOW_READ_MIP = 1.0;
+// The mip of one texel, the map's mean, in the readers' view.
+static const int CLOUD_SHADOW_MEAN_MIP = 8;
 // The pattern repeats every 40 km over the cloud material's noise scale,
 // which is 9 in the game's data. The pass writes no shadow for another scale.
 static const float CLOUD_SHADOW_NOISE_SCALE = 9.0;
@@ -30,7 +30,7 @@ float CloudShadowWorld(Texture2D<float> shadow_map, SamplerState linear_wrap, fl
   if (mean <= 0.0) return 1.0;
   // Where the light that reaches the place passed the camera's height.
   const float2 passed = eye.xz + from_eye.xz - toward_light.xz * (from_eye.y / max(toward_light.y, 0.05));
-  return shadow_map.SampleLevel(linear_wrap, passed / CLOUD_SHADOW_REPEAT, CLOUD_SHADOW_READ_MIP) / mean;
+  return shadow_map.SampleLevel(linear_wrap, passed / CLOUD_SHADOW_REPEAT, 0.0) / mean;
 }
 
 // The same with the place and the direction toward the light in view space;

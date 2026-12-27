@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -40,7 +41,7 @@
 // The clouds also shade the world. A compute pass in the draw's command list
 // runs the same march along the sun draw's light into a map
 // (cloud_shadow.cs_5_0.hlsl), with copies of both draws' constants. The sun
-// shaders and the fog's visibility pass read it (cloud_shadow.hlsli).
+// shaders, the fog's visibility pass and water read it (cloud_shadow.hlsli).
 //
 // The same list fills the sky environment map (sky/runtime.hpp). Fog and
 // sandstorm weather draw no clouds; the list of the fog-only sky draw fills
@@ -90,6 +91,9 @@ struct State {
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> shadow_output;
+  // The map with all its mips, which are made through it, and what readers get:
+  // the same from the second mip on (cloud_shadow.hlsli).
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_mips;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_input;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shadow_shader;
   uint32_t shader_revision = 0u;
@@ -120,6 +124,7 @@ inline void Destroy(bool keep_shadow_map = false) {
   state.linear_wrap.Reset();
   if (!keep_shadow_map) {
     state.shadow_output.Reset();
+    state.shadow_mips.Reset();
     state.shadow_input.Reset();
   }
   state.shadow_shader.Reset();
@@ -237,9 +242,11 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
           .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
           .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS,
       };
+      const D3D11_SHADER_RESOURCE_VIEW_DESC shadow_input = {.Format = shadow.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = 1u, .MipLevels = std::numeric_limits<UINT>::max()}};
       Microsoft::WRL::ComPtr<ID3D11Texture2D> shadow_image;
       if (FAILED(device->CreateTexture2D(&shadow, nullptr, &shadow_image))
-          || FAILED(device->CreateShaderResourceView(shadow_image.Get(), nullptr, state.shadow_input.ReleaseAndGetAddressOf()))
+          || FAILED(device->CreateShaderResourceView(shadow_image.Get(), nullptr, state.shadow_mips.ReleaseAndGetAddressOf()))
+          || FAILED(device->CreateShaderResourceView(shadow_image.Get(), &shadow_input, state.shadow_input.ReleaseAndGetAddressOf()))
           // Last, so its presence says the rest exists.
           || FAILED(device->CreateUnorderedAccessView(shadow_image.Get(), nullptr, state.shadow_output.ReleaseAndGetAddressOf()))) {
         static std::atomic_flag reported = {};
@@ -294,8 +301,9 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
       // still read the map, which is then let go.
       const std::array<float, 4> lit = {1.f, 1.f, 1.f, 1.f};
       context->ClearUnorderedAccessViewFloat(state.shadow_output.Get(), lit.data());
-      context->GenerateMips(state.shadow_input.Get());
+      context->GenerateMips(state.shadow_mips.Get());
       state.shadow_output.Reset();
+      state.shadow_mips.Reset();
       state.shadow_input.Reset();
       return;
     }
@@ -318,7 +326,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     context->Dispatch(SHADOW_TEXELS / 8u, SHADOW_TEXELS / 8u, 1u);
     const std::array<ID3D11UnorderedAccessView*, 1> no_output = {};
     context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
-    context->GenerateMips(state.shadow_input.Get());
+    context->GenerateMips(state.shadow_mips.Get());
     state.last_fill = std::chrono::steady_clock::now();
     sky::FillEnvironment(context, buffers, std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get(), state.shadow_input.Get()}, state.linear_wrap.Get());
     rendering::d3d11_compute_state::Restore(immediate, saved);
