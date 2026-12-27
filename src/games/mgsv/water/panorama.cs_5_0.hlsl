@@ -28,6 +28,11 @@ RWTexture2D<float4> center : register(u1);
 // which keeps the player out. What the camera comes close to was seen from
 // farther away first.
 static const float PANORAMA_NEAR = 7.0;
+// The same in an ocean draw's list, with or without that image. The sea reads
+// only the shadows past the game's shadow maps from the panorama, and what
+// stands near the camera would cut holes that move with it into the far
+// platforms.
+static const float PANORAMA_SEA_NEAR = 40.0;
 // Past this much camera movement since the last update, the few steps below
 // would misplace what is kept, and it starts again.
 static const float PANORAMA_RESET = 5.0;
@@ -88,28 +93,14 @@ void main(uint3 id: SV_DispatchThreadID) {
     uint motion_width, motion_height;
     object_motion.GetDimensions(motion_width, motion_height);
     const bool moving = object_motion.Load(int3(position, 0)).r > 0.5;
+    uint level_width, level_height;
+    sky_level.GetDimensions(level_width, level_height);
+    const float nearest = level_width > 0u ? PANORAMA_SEA_NEAR : (motion_width > 0u ? 0.0 : PANORAMA_NEAR);
     if (distance == PANORAMA_SKY) {
       kept = float4(0.0, 0.0, 0.0, PANORAMA_SKY);
-    } else if (!moving && (motion_width > 0u || distance >= PANORAMA_NEAR || held)) {
-      uint level_width, level_height;
-      sky_level.GetDimensions(level_width, level_height);
-      float3 light = renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(position, 0)).rgb));
-      if (level_width > 0u) {
-        light /= SeaPanoramaLight(sky_level);
-        // The sea never faces the top of a deck, and the light there says
-        // nothing of its underside, which counts as dark: how level the surface
-        // is shows in how much a second point, a little higher in the view,
-        // rises over the first.
-        if (direction.y < 0.0) {
-          const float3 higher = normalize(direction + float3(0.0, 0.004, 0.0));
-          float2 higher_position;
-          const float3 along = higher * ScreenDistance(higher, 0, higher_position) - direction * distance;
-          light *= abs(along.y) / max(length(along), 1e-3);
-        }
-      } else {
-        light /= PanoramaLight();
-      }
-      light = min(light, 1000.0);
+    } else if (!moving && (distance >= nearest || held)) {
+      const float3 upward_light = level_width > 0u ? SeaPanoramaLight(sky_level) : PanoramaLight();
+      const float3 light = min(renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(position, 0)).rgb)) / upward_light, 1000.0);
       // Part of what a surface the texel held shows now, which smooths the pixels
       // a texel spans over the frames' jitter.
       kept = held ? lerp(kept, float4(light, distance), float4(0.5, 0.5, 0.5, 0.1)) : float4(light, distance);

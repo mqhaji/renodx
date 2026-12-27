@@ -13,9 +13,6 @@
 // where the sky showed, 0 where nothing has shown yet.
 static const float PANORAMA_SKY = 60000.0;
 static const float PANORAMA_TEXELS_PER_RADIAN = 290.0;
-// The side of the panorama's cover (panorama_cover.cs_5_0.hlsl), with its
-// border, over the panorama's.
-static const float PANORAMA_COVER_SPAN = 1.5;
 
 // The structures' shadow on the sea (panorama_shadow.cs_5_0.hlsl): the texels
 // along its side, and what one spans across the sun's light, to the side and
@@ -48,10 +45,10 @@ float3 SkyLevelLight(Texture2D<float4> sky_level) {
   return max(light, 0.0) * g_psScene.m_exposure.z;
 }
 
-// The light the panorama's is kept over in place of PanoramaLight where the
-// sea updates it, whose draws' constants hold no ambient light.
+// PanoramaLight in an ocean draw's list, whose constants hold no ambient light
+// and keep the sun's or moon's color with the material.
 float3 SeaPanoramaLight(Texture2D<float4> sky_level) {
-  return max(SkyLevelLight(sky_level), 1e-3);
+  return max(SkyLevelLight(sky_level) + g_psMaterial.m_materials[7].xyz * saturate(g_psObject.m_localParam[0].y) * g_psScene.m_exposure.z, 1e-3);
 }
 
 // Where a point lies in the structures' shadow map: its place in texels, and how

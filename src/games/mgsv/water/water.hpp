@@ -94,10 +94,8 @@ enum AddedInput : uint8_t {
   RAIN_COVER,
   ADDED_INPUTS,
 };
-// The sea's inputs in slots that only the rivers use otherwise.
-inline constexpr AddedInput SEA_COVER_LIGHT = CUBE_SKY;
+// The sea's input in a slot that only the rivers use otherwise.
 inline constexpr AddedInput SEA_SHADOW = TERRAIN_SHADOW_NEAR;
-inline constexpr AddedInput SEA_COVER = PANORAMA;
 // The surface record's place among a river draw's outputs: after the two the
 // river shaders write (the draws bind one render target or two), as a pixel
 // shader's unordered-access views come after its render targets.
@@ -109,10 +107,6 @@ inline constexpr UINT DEPTH_PYRAMID_LEVELS = 7u;
 inline constexpr UINT CUBE_SKY_TEXELS = 64u;
 // Texels along a side of the panorama (panorama.hlsli): about 290 per radian.
 inline constexpr UINT PANORAMA_TEXELS = 1024u;
-// Texels along a side of the panorama's cover (panorama_cover.cs_5_0.hlsl), a
-// quarter of the panorama's over PANORAMA_COVER_SPAN (panorama.hlsli), so that
-// its texels are the sky environment map's size.
-inline constexpr UINT PANORAMA_COVER_TEXELS = 384u;
 // Texels along a side of the structures' shadow on the sea
 // (panorama_shadow.cs_5_0.hlsl): SEA_SHADOW_TEXELS in panorama.hlsli.
 inline constexpr UINT SEA_SHADOW_TEXELS = 1024u;
@@ -142,8 +136,8 @@ using AddedInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>,
 using DepthPyramidInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DEPTH_PYRAMID_LEVELS>;
 using DepthPyramidOutputs = std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, DEPTH_PYRAMID_LEVELS>;
 
-// An image of the panorama: what is kept, which its update, its cover and the
-// rivers read, and the update's output, copied over it in the same list. A list
+// An image of the panorama: what is kept, which its update, the sea's shadow and
+// the rivers read, and the update's output, copied over it in the same list. A list
 // the game executes again so carries on from what the last execution kept.
 struct PanoramaImage {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> kept;
@@ -180,16 +174,11 @@ struct State {
   PanoramaImage panorama_center;
   rendering::live_shaders::ComputeShader panorama_shader;
   bool panorama_failed = false;
-  // The panorama's cover and its light, which the sea reads, with their blurred
-  // levels.
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> cover_inputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> cover_outputs;
-  rendering::live_shaders::ComputeShader cover_shader;
-  bool cover_failed = false;
-  // The structures' shadow on the sea, made from the panorama with the cover.
+  // The structures' shadow on the sea, made from the panorama.
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sea_shadow_input;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> sea_shadow_output;
   rendering::live_shaders::ComputeShader sea_shadow_shader;
+  bool sea_shadow_failed = false;
 };
 inline State state;
 
@@ -217,8 +206,8 @@ struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> panorama_input;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> river_frame_input;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
-  // The ocean draws' added inputs, and the view builds they and the panorama's
-  // cover among them were found for.
+  // The ocean draws' added inputs, and the view builds they and the structures'
+  // shadow among them were found for.
   uint64_t ocean_scene = 0u;
   uint64_t ocean_panorama_scene = 0u;
   AddedInputs ocean_inputs;
@@ -231,7 +220,7 @@ inline thread_local std::optional<AddedInputs> displaced_inputs;
 inline thread_local bool record_bound = false;
 
 // Recorded lists and each context's ListState hold the pyramid, the panorama,
-// its cover and the surface record until recorded again.
+// the sea's shadow and the surface record until recorded again.
 inline void Destroy() {
   {
     const std::unique_lock lock(surface_record::state.mutex);
@@ -260,13 +249,10 @@ inline void Destroy() {
   state.panorama_center = {};
   state.panorama_shader = {};
   state.panorama_failed = false;
-  state.cover_inputs = {};
-  state.cover_outputs = {};
-  state.cover_shader = {};
-  state.cover_failed = false;
   state.sea_shadow_input.Reset();
   state.sea_shadow_output.Reset();
   state.sea_shadow_shader = {};
+  state.sea_shadow_failed = false;
 }
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -310,7 +296,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Water",
               .section = "Water",
-              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds, the weather and the shadows around it, far away too with Shadows on Enhanced, and in sunlit shallow water the ripples cast moving bright patches on the bed. Rain leaves rings on the water. Fog over water is as smooth as over land. With Sky on Enhanced, the sea takes its color from the sun, the moon and the sky, mirrors the sky and, softly, the platforms, and glitters in sunlight and moonlight.",
+              .tooltip = "Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. Water reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it; with Sky on Enhanced, it reflects the actual sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds, the weather and the shadows around it, far away too with Shadows on Enhanced, and in sunlit shallow water the ripples cast moving bright patches on the bed. Rain leaves rings on the water. Fog over water is as smooth as over land. With Sky on Enhanced, the sea takes its color from the sun, the moon and the sky, mirrors the sky, and glitters in sunlight and moonlight.",
               .labels = {"Vanilla", "Enhanced"},
               .is_enabled = is_enabled,
           },
@@ -412,7 +398,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
       if (state.panorama_failed) {
         state.panorama = {};
         state.panorama_center = {};
-        reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama; rivers reflect only what is on screen, and the sea also reflects sky that something hides.");
+        reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama; rivers reflect only what is on screen, and far platforms cast no shadow on the sea.");
       }
     }
     rendering::live_shaders::Update(device.Get(), "panorama", __panorama, &state.panorama_shader);
@@ -454,8 +440,8 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
 
 // On Enhanced the ocean ports read the added inputs in every view, so each
 // draw binds them: none outside the presented main view, which keeps the
-// game's sea there (ocean.hlsli), and in it the light's and the panorama's
-// cover, which a list's first ocean draws for a view build find for the
+// game's sea there (ocean.hlsli), and in it the light's and the structures'
+// shadow, which a list's first ocean draws for a view build find for the
 // hundreds that follow. reads_scene_depth: whether the draw's shader does; the
 // far sea's does not.
 inline bool OnOceanDraw(reshade::api::command_list* cmd_list, bool reads_scene_depth) {
@@ -471,7 +457,7 @@ inline bool OnOceanDraw(reshade::api::command_list* cmd_list, bool reads_scene_d
     list_state->ocean_scene = owner.scene;
     list_state->ocean_inputs = LightInputs();
   }
-  // The sea reads the cover only where it reflects the sky environment map.
+  // The sea reads the shadow only where it reflects the sky environment map.
   // The engine copied the scene before the reflections, so the copy holds it as
   // it is behind the sea.
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
@@ -484,9 +470,6 @@ inline bool OnOceanDraw(reshade::api::command_list* cmd_list, bool reads_scene_d
     list_state->ocean_panorama_scene = owner.scene;
     const auto compute_state = rendering::d3d11_compute_state::Capture(cmd_list);
     const auto panorama = UpdatePanorama(context, scene_depth.Get(), scene_copy.Get(), list_state->ocean_inputs[SKY_LEVEL].Get());
-    std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> cover_inputs;
-    std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> cover_outputs;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> cover_shader;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sea_shadow_input;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> sea_shadow_output;
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> sea_shadow_shader;
@@ -496,25 +479,7 @@ inline bool OnOceanDraw(reshade::api::command_list* cmd_list, bool reads_scene_d
       context->GetDevice(&device);
       // Setting Water to Vanilla since the check above has released the state.
       const bool keeps_state = enhanced.load(std::memory_order_acquire);
-      if (keeps_state && state.cover_inputs.front() == nullptr && !state.cover_failed) {
-        for (size_t index = 0u; index < state.cover_inputs.size(); ++index) {
-          const D3D11_TEXTURE2D_DESC description = {
-              .Width = PANORAMA_COVER_TEXELS,
-              .Height = PANORAMA_COVER_TEXELS,
-              .MipLevels = 0u,
-              .ArraySize = 1u,
-              .Format = index == 0u ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT,
-              .SampleDesc = {.Count = 1u},
-              .Usage = D3D11_USAGE_DEFAULT,
-              .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
-              .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS,
-          };
-          Microsoft::WRL::ComPtr<ID3D11Texture2D> cover;
-          state.cover_failed = state.cover_failed
-                               || FAILED(device->CreateTexture2D(&description, nullptr, &cover))
-                               || FAILED(device->CreateShaderResourceView(cover.Get(), nullptr, &state.cover_inputs[index]))
-                               || FAILED(device->CreateUnorderedAccessView(cover.Get(), nullptr, &state.cover_outputs[index]));
-        }
+      if (keeps_state && state.sea_shadow_input == nullptr && !state.sea_shadow_failed) {
         // Written as integers, which atomic writes need, and read as the floats
         // whose bits they are.
         const D3D11_TEXTURE2D_DESC sea_shadow_description = {
@@ -530,41 +495,21 @@ inline bool OnOceanDraw(reshade::api::command_list* cmd_list, bool reads_scene_d
         const D3D11_SHADER_RESOURCE_VIEW_DESC sea_shadow_input_description = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1u}};
         const D3D11_UNORDERED_ACCESS_VIEW_DESC sea_shadow_output_description = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
         Microsoft::WRL::ComPtr<ID3D11Texture2D> sea_shadow;
-        state.cover_failed = state.cover_failed
-                             || FAILED(device->CreateTexture2D(&sea_shadow_description, nullptr, &sea_shadow))
-                             || FAILED(device->CreateShaderResourceView(sea_shadow.Get(), &sea_shadow_input_description, &state.sea_shadow_input))
-                             || FAILED(device->CreateUnorderedAccessView(sea_shadow.Get(), &sea_shadow_output_description, &state.sea_shadow_output));
-        if (state.cover_failed) {
-          state.cover_inputs = {};
-          state.cover_outputs = {};
+        state.sea_shadow_failed = FAILED(device->CreateTexture2D(&sea_shadow_description, nullptr, &sea_shadow))
+                                  || FAILED(device->CreateShaderResourceView(sea_shadow.Get(), &sea_shadow_input_description, &state.sea_shadow_input))
+                                  || FAILED(device->CreateUnorderedAccessView(sea_shadow.Get(), &sea_shadow_output_description, &state.sea_shadow_output));
+        if (state.sea_shadow_failed) {
           state.sea_shadow_input.Reset();
           state.sea_shadow_output.Reset();
-          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama's cover; the sea reflects the sky and the sun where something stands in front of them.");
+          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the structures' shadow on the sea; far platforms cast none on it.");
         }
       }
       if (keeps_state) {
-        rendering::live_shaders::Update(device.Get(), "panorama_cover", __panorama_cover, &state.cover_shader);
         rendering::live_shaders::Update(device.Get(), "panorama_shadow", __panorama_shadow, &state.sea_shadow_shader);
       }
-      cover_inputs = state.cover_inputs;
-      cover_outputs = state.cover_outputs;
-      cover_shader = state.cover_shader.shader;
       sea_shadow_input = state.sea_shadow_input;
       sea_shadow_output = state.sea_shadow_output;
       sea_shadow_shader = state.sea_shadow_shader.shader;
-    }
-    if (cover_inputs.front() != nullptr && cover_shader != nullptr) {
-      const std::array<ID3D11UnorderedAccessView*, 2> outputs = {cover_outputs[0].Get(), cover_outputs[1].Get()};
-      context->CSSetShader(cover_shader.Get(), nullptr, 0u);
-      context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-      context->CSSetShaderResources(0u, 1u, panorama.GetAddressOf());
-      context->Dispatch(PANORAMA_COVER_TEXELS / 8u, PANORAMA_COVER_TEXELS / 8u, 1u);
-      const std::array<ID3D11UnorderedAccessView*, 2> no_outputs = {};
-      context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
-      context->GenerateMips(cover_inputs[0].Get());
-      context->GenerateMips(cover_inputs[1].Get());
-      list_state->ocean_inputs[SEA_COVER] = std::move(cover_inputs[0]);
-      list_state->ocean_inputs[SEA_COVER_LIGHT] = std::move(cover_inputs[1]);
     }
     if (sea_shadow_input != nullptr && sea_shadow_shader != nullptr) {
       const std::array<UINT, 4> nothing_in_the_way = {};
