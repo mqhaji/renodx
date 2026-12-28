@@ -7,14 +7,15 @@
 
 #include "../../atmosphere/fog/fog_read.hlsli"
 #include "../../rendering/game_shader_common.hlsli"
+#include "../../rendering/linear_light_blend.hlsli"
 #include "../../shared.h"
 
 Texture2D<float4> inTexture : register(t0);
 SamplerState inTextureSampler : register(s0);
 Texture2D<float4> g_tex_fog : register(t12);
 Texture2D<float4> inDepthTexture : register(t13);  // x, y: the scene's depth for each of the two targets.
-// Mod edit: the scene before the view's first self-lit particle, for flames. Black where
-// the host made no copy (effects/fire.hpp).
+// Mod edit: the scene before the list's first flame or glass, for flames. Black where the
+// host made no copy (effects/fire.hpp).
 Texture2D<float4> scene_behind : register(t28);
 
 struct ParticleOutput {
@@ -35,28 +36,6 @@ float3 GetPointLight(int index, float3 world_position, float nearest) {
 // The signs of a particle's base color choose how it is drawn.
 bool IsParticleAdditive() {
   return g_psObject.m_localParam[3].y < 0.0;
-}
-
-// Mod edit: which particles blend in linear light, and how.
-static const uint LINEAR_LIGHT_NONE = 0;
-static const uint LINEAR_LIGHT_COVER = 1;  // The game draws it over what is behind it.
-static const uint LINEAR_LIGHT_FLAME = 2;  // The game adds it, but it hides some of what is behind it.
-static const uint LINEAR_LIGHT_ADD = 3;    // It hides nothing.
-
-// The blend unit mixes the scene's sRGB-encoded values as they are. The color and alpha this
-// returns make it give the linear-light mix over the copied scene.
-float4 BlendInLinearLight(float3 light, float opacity, float3 behind, uint linear_light) {
-  const float passed = linear_light == LINEAR_LIGHT_ADD ? 1.0 : 1.0 - opacity;
-  const float3 blended = renodx::color::srgb::EncodeSafe(renodx::color::srgb::DecodeSafe(behind) * passed + light * opacity);
-  // Other sprites are not in the copy. What covers hides as much of them as in the game.
-  float alpha = 1.0 - renodx::color::srgb::Encode(passed);
-  if (linear_light == LINEAR_LIGHT_FLAME) {
-    // Flames in front of flames would add up to too much light on encoded values, so they
-    // hide as much of each other as of the scene's red, their strongest channel.
-    const float range = renodx::color::srgb::EncodeSafe(light.r) - behind.r;
-    if (abs(range) > 1e-4) alpha = saturate((blended.r - behind.r) / range);
-  }
-  return float4(blended - behind * (1.0 - alpha), alpha);
 }
 
 // particle: linear light and alpha. pixel: SV_Position less 0.5. additive: it adds

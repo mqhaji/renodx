@@ -20,6 +20,7 @@
 
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../atmosphere/rain_cover.hlsli"
+#include "../lighting/reflections/area_cube.hlsli"
 #include "../lighting/shadows/terrain_shadows.hlsli"
 #include "../rendering/motion.hlsli"
 #include "../rendering/random.hlsli"
@@ -40,12 +41,6 @@
 static const float WATER_DISC_REACH = 0.07;
 static const float WATER_DISC_LEVEL = 4.0;
 
-// Where the cube shows sky (river_cube_sky.cs_5_0.hlsl): the share in alpha,
-// the cube's color there times that share. Its last level holds each face's
-// mean. Bound with the sky environment map.
-TextureCube<float4> cube_sky : register(t20);
-static const float CUBE_SKY_LAST_LEVEL = 6.0;
-static const float CUBE_SKY_TEXELS_PER_RADIAN = 41.0;
 
 // RiverFrame in river.hpp: the count of scroll steps, 0 while no surface record
 // is kept, the rain's strength and a clock in seconds; the rain cover map's
@@ -114,8 +109,6 @@ float2 RainSlope(float2 place, float pixel_width, float strength, float seconds)
   return slope;
 }
 
-static const float3 CUBE_FACES[6] = { float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1) };
-
 static const float WATER_INDEX = 1.333;
 // The most a water column reflects of the light that enters it (Lee et al.
 // 1998, deep water with backscattering up to 1.5 times the absorption).
@@ -135,12 +128,6 @@ static const float WATER_MAX_DEPTH = 8.0;
 static const float WATER_RIPPLE_SLOPE = 0.12;
 static const float WATER_CAUSTIC_FOLD = 2.5;
 static const float WATER_CAUSTIC_SOFTNESS = 0.3;
-// The river cubes are captures of clear days with a high sun. The game's sun
-// times its height over its ambient light on an upward surface then, and the
-// physical sky's change of that ambient light (measured at 12:00 clear in
-// Afghanistan, the sun 49 degrees high).
-static const float3 CAPTURE_SUN_OVER_AMBIENT = float3(6.37, 3.28, 1.41);
-static const float3 CAPTURE_SKY_CHANGE = float3(0.569, 0.641, 0.770);
 // The widest a reflected point's footprint spreads, in screen heights.
 static const float WATER_MAX_FOOTPRINT = 0.03;
 
@@ -289,10 +276,7 @@ void main(
     // the bed in the trace and the ground in the cube.
     mirror = reflect(eye_direction, normal_in_view);
     mirror = normalize(mirror + surface_normal * max(0.0, 0.02 - dot(mirror, surface_normal)));
-    [unroll]
-    for (int face = 0; face < 6; ++face) {
-      cube_sky_mean += cube_sky.SampleLevel(g_samplerAnisotropic_Wrap, CUBE_FACES[face], CUBE_SKY_LAST_LEVEL) / 6.0;
-    }
+    cube_sky_mean = GetCubeSkyMean();
     if (vertex_color.w > 0.0) {
       meeting = FollowMirror(view_position.xyz, world_position - g_psScene.m_eyepos.xyz, mirror, surface_normal, 2.0 * sqrt(unresolved), view_rise, int2(position.xy), cube_sky_mean.a > 0.0);
     }
@@ -338,7 +322,7 @@ void main(
   // On Enhanced the sun's shadow stays, and the terrain's takes over past the
   // cascades, as on land.
   if (CUSTOM_MGSV_ENHANCED_WATER) {
-    shadow = CascadeShadow(shadow_position, base_position.z);
+    shadow = CascadeShadow(shadow_atlas, shadow_position, base_position.z);
     const float past_cascades = PastCascades(base_position.z);
     const float terrain_share = TerrainShadowShare(base_position.xyz);
     [branch]
@@ -456,15 +440,10 @@ void main(
     // The misses: the sky environment map where the cube shows sky, and the
     // rest of the cube relit. Without Sky on Enhanced, or with a cube that shows
     // no sky, the game's cube with its brightness rule.
-    const float sky = cube_sky.SampleLevel(g_samplerAnisotropic_Wrap, mirror, log2(mirror_width * CUBE_SKY_TEXELS_PER_RADIAN)).a;
-    const float3 open_sky = sky_environment.SampleLevel(g_samplerAnisotropic_Clamp, SkyEnvironmentUv(mirror), clamp(log2(mirror_width * SKY_TEXELS_PER_RADIAN), 0.0, 8.0)).rgb;
-    // The cube's surroundings were lit by the capture's sun and sky, and its
-    // own sky gives the sky's part: they take the live light on an upward
-    // surface over the capture's.
+    const float sky = GetCubeSkyShare(mirror, mirror_width);
+    const float3 open_sky = ReadSky(mirror, mirror_width);
     const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z;
-    const float3 capture_light = 1.0 + CAPTURE_SUN_OVER_AMBIENT / (ambient_follows_sky ? CAPTURE_SKY_CHANGE : float3(1.0, 1.0, 1.0));
-    const float3 surroundings = DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, mirror).xyz) * (upward_ambient + sun_light * saturate(sun_direction.y))
-                                * cube_sky_mean.a / (max(cube_sky_mean.rgb, 1e-4) * capture_light);
+    const float3 surroundings = RelightCube(DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, mirror).xyz), cube_sky_mean, upward_ambient + sun_light * saturate(sun_direction.y), ambient_follows_sky);
     const float3 miss = meeting.open ? open_sky : ((cube_sky_mean.a > 0.0) ? sky * open_sky + (1.0 - sky) * surroundings : cube * shadow_factor * reflection_rate);
     // The scene copy is under fog: without the fog's in-scattering it keeps the
     // fog's loss, and the surface's fog adds the in-scattering once.

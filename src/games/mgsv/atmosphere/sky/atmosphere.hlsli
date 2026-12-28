@@ -19,6 +19,11 @@ static const float SKY_TOP_RADIUS = 6420.0;
 static const float SKY_PI = 3.14159265;
 // The game's observer, about 10 m above the ground.
 static const float SKY_CAMERA_RADIUS = 6360.00977;
+// Angular radii, in radians, of the game's sprites: its quad is 0.04 across at
+// unit distance, 128 texels, and the sun's disc spans 29 texels from the
+// center, the moon's 52. The real ones are about 4.6e-3.
+static const float SKY_SUN_RADIUS = 29.0 * 0.02 / 64.0;
+static const float SKY_MOON_RADIUS = 52.0 * 0.02 / 64.0;
 
 static const uint2 SKY_TRANSMITTANCE_SIZE = uint2(256u, 64u);
 static const uint2 SKY_MULTIPLE_SCATTERING_SIZE = uint2(32u, 32u);

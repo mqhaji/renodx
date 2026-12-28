@@ -81,7 +81,7 @@ float3 AddRippleNormal(float3 normal, float2 pixel) {
 // NDistanceShadowCorrection: the sun's shadow faded out from 30 units and by the
 // material's shadow rate.
 float SunShadow(float4 shadow_position, float view_z, float shadow_rate) {
-  const float shadow = CascadeShadow(shadow_position, view_z);
+  const float shadow = CascadeShadow(shadow_atlas, shadow_position, view_z);
   const float correction = saturate((view_z - 30.0f) / 40.0f + (1.0 - shadow_rate));
   return shadow * (1.0 - correction) + correction;
 }

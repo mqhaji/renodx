@@ -18,7 +18,7 @@ Texture2D<float4> history_center : register(t3);
 Texture2D<float4> object_motion : register(t4);
 // The sky environment map's level texels, in an ocean draw's list only
 // (SeaPanoramaLight).
-Texture2D<float4> sky_level : register(t5);
+Texture2D<float4> sea_sky_level : register(t5);
 RWTexture2D<float4> panorama : register(u0);
 RWTexture2D<float4> center : register(u1);
 
@@ -94,12 +94,12 @@ void main(uint3 id: SV_DispatchThreadID) {
     object_motion.GetDimensions(motion_width, motion_height);
     const bool moving = object_motion.Load(int3(position, 0)).r > 0.5;
     uint level_width, level_height;
-    sky_level.GetDimensions(level_width, level_height);
+    sea_sky_level.GetDimensions(level_width, level_height);
     const float nearest = level_width > 0u ? PANORAMA_SEA_NEAR : (motion_width > 0u ? 0.0 : PANORAMA_NEAR);
     if (distance == PANORAMA_SKY) {
       kept = float4(0.0, 0.0, 0.0, PANORAMA_SKY);
     } else if (!moving && (distance >= nearest || held)) {
-      const float3 upward_light = level_width > 0u ? SeaPanoramaLight(sky_level) : PanoramaLight();
+      const float3 upward_light = level_width > 0u ? SeaPanoramaLight(sea_sky_level) : PanoramaLight();
       const float3 light = min(renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(position, 0)).rgb)) / upward_light, 1000.0);
       // Part of what a surface the texel held shows now, which smooths the pixels
       // a texel spans over the frames' jitter.

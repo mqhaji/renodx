@@ -50,7 +50,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceC
   if (view_description.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || view_description.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view_description.Texture2D.MipSlice != 0u) {
     static std::atomic_flag reported = {};
     if (!reported.test_and_set()) {
-      reshade::log::message(reshade::log::level::warning, "MgsvSceneCopy: the scene target is not a single-sample 16-bit float image; clouds and flames blend encoded values.");
+      reshade::log::message(reshade::log::level::warning, "MgsvSceneCopy: the scene target is not a single-sample 16-bit float image; clouds, flames and glass blend encoded values.");
     }
     return nullptr;
   }
@@ -83,7 +83,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceC
         state.image.Reset();
         static std::atomic_flag reported = {};
         if (!reported.test_and_set()) {
-          reshade::log::message(reshade::log::level::error, "MgsvSceneCopy: could not create the copy of the scene; clouds and flames blend encoded values.");
+          reshade::log::message(reshade::log::level::error, "MgsvSceneCopy: could not create the copy of the scene; clouds, flames and glass blend encoded values.");
         }
         return nullptr;
       }
@@ -93,6 +93,37 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceC
   }
   context->CopySubresourceRegion(image.Get(), 0u, 0u, 0u, 0u, target_texture.Get(), 0u, nullptr);
   return input;
+}
+
+// The copy that a list's flames and glass read: the scene before the first of them.
+struct __declspec(uuid("8E2B6D41-07C9-4F53-9A1E-64D3B85F20C7")) ListCopy {
+  bool copied = false;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene;
+};
+
+inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
+  cmd_list->create_private_data<ListCopy>();
+}
+
+inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
+  if (auto* list = cmd_list->get_private_data<ListCopy>()) {
+    *list = {};
+  }
+}
+
+inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) {
+  cmd_list->destroy_private_data<ListCopy>();
+}
+
+// CopyTarget at a list's first call, and that copy after.
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTargetOnce(reshade::api::command_list* cmd_list) {
+  auto* list = cmd_list->get_private_data<ListCopy>();
+  if (list == nullptr) return nullptr;
+  if (!list->copied) {
+    list->copied = true;
+    list->scene = CopyTarget(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));  // NOLINT(performance-no-int-to-ptr)
+  }
+  return list->scene;
 }
 
 }  // namespace mgsv::rendering::scene_copy

@@ -10,7 +10,6 @@
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
-#include <vector>
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -61,15 +60,6 @@ inline constexpr AddedInput SEA_SHADOW = TERRAIN_SHADOW_NEAR;
 inline constexpr UINT SURFACE_RECORD_SLOT = 2u;
 // Levels above the scene depth; a cell of the last is 128 pixels wide.
 inline constexpr UINT DEPTH_PYRAMID_LEVELS = 7u;
-// What a compute pass makes once from a texture of the river materials. It is
-// kept with the texture as private data, so it lives as long.
-enum TextureMap : uint8_t {
-  // Where a cube shows sky (river_cube_sky.cs_5_0.hlsl).
-  CUBE_SKY_MAP,
-  // What a normal map's levels lose (river_ripple_loss.cs_5_0.hlsl).
-  RIPPLE_LOSS_MAP,
-  TEXTURE_MAPS,
-};
 
 using AddedInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, ADDED_INPUTS>;
 using DepthPyramidInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DEPTH_PYRAMID_LEVELS>;
@@ -96,11 +86,6 @@ struct State {
   UINT depth_width = 0u;
   UINT depth_height = 0u;
   rendering::live_shaders::ComputeShader pyramid_shader;
-  // The textures the river draws found without their map, for the next Present.
-  std::array<std::vector<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>>, TEXTURE_MAPS> unmapped;
-  std::array<rendering::live_shaders::ComputeShader, TEXTURE_MAPS> map_shaders;
-  std::array<bool, TEXTURE_MAPS> maps_failed = {};
-  Microsoft::WRL::ComPtr<ID3D11SamplerState> point_clamp;
   Microsoft::WRL::ComPtr<ID3D11Buffer> river_frame;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> river_frame_input;
   bool river_frame_failed = false;
@@ -160,10 +145,6 @@ inline void Destroy() {
   state.depth_width = 0u;
   state.depth_height = 0u;
   state.pyramid_shader = {};
-  state.unmapped = {};
-  state.map_shaders = {};
-  state.maps_failed = {};
-  state.point_clamp.Reset();
   state.river_frame.Reset();
   state.river_frame_input.Reset();
   state.river_frame_failed = false;

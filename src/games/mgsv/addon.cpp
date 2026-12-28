@@ -120,10 +120,10 @@
 #include "rendering/submission.hpp"
 #include "rendering/surface_record.hpp"
 #include "rendering/terrain.hpp"
+#include "rendering/texture_maps.hpp"
 #include "settings.hpp"
 #include "shaders.hpp"
 #include "shared.h"
-#include "water/river.hpp"
 #include "water/settings.hpp"
 #include "water/state.hpp"
 
@@ -308,7 +308,7 @@ void OnPresent(
       if (mgsv::water::enhanced.exchange(water_enhanced, std::memory_order_acq_rel) && !water_enhanced) {
         mgsv::water::Destroy();
       }
-      mgsv::water::MakeTextureMaps(queue->get_immediate_command_list());
+      mgsv::rendering::texture_maps::MakeMissing(queue->get_immediate_command_list());
       mgsv::engine::river_scroll::AdvanceClock();
       // Flowing water's motion vectors and the rain on rivers need the engine's
       // scroll steps; the hook goes in the first time Water is Enhanced.
@@ -399,6 +399,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::atmosphere::fog::Destroy();
   mgsv::atmosphere::clouds::Destroy();
   mgsv::rendering::scene_copy::Destroy();
+  mgsv::rendering::texture_maps::Destroy();
   mgsv::lighting::shadows::terrain::Destroy();
   mgsv::rendering::terrain::Destroy();
   mgsv::water::Destroy();
@@ -677,9 +678,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   UseEvent<reshade::addon_event::clear_render_target_view>(fdw_reason, mgsv::lighting::indirect::ambient_diffuse::OnClearRenderTarget);
   UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::postprocess::bloom::OnDestroyCommandList);
   UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::postprocess::bloom::OnResetCommandList);
-  UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::effects::fire::OnInitCommandList);
-  UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::effects::fire::OnResetCommandList);
-  UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::effects::fire::OnDestroyCommandList);
+  UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::rendering::scene_copy::OnInitCommandList);
+  UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::rendering::scene_copy::OnResetCommandList);
+  UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::rendering::scene_copy::OnDestroyCommandList);
   UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::water::OnInitCommandList);
   UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::water::OnResetCommandList);
   UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::water::OnDestroyCommandList);

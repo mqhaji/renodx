@@ -20,7 +20,7 @@ The order follows what each item needs from the others; the map behind it is in 
 
 **Next, in this order (2026-12-28):**
 
-1. **[Reflections on glass and liquids](#fixes-for-forward-drawn-surfaces)**, the last of the fixes for forward-drawn surfaces.
+1. **[Reflections on liquids](#fixes-for-forward-drawn-surfaces)**, the last of the fixes for forward-drawn surfaces.
 2. **[Coverage](#coverage)**: the situations, settings and graphics cards nobody has run yet. The mod changes most of the frame and has been tested on one computer.
 3. **[Exposure and bloom](#exposure-and-bloom)**. They are visible in every frame, and stages 5 and 8 are simpler once the scene is stored without the exposure.
 4. **[Stage 7's trials](#stage-7-the-scene-on-d3d12)**, which run outside the game and decide whether the traced stages are affordable. Stage 5's offline study can run beside them.
@@ -38,7 +38,7 @@ The order follows what each item needs from the others; the map behind it is in 
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | Read-only census done | New engine entries |
 | 8. Ray-traced lighting | Ray-traced shadows, light sampling, SHaRC, diffuse rays, reflections on real rays, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
-| Fixes for forward-drawn surfaces | Daylight and sun shadows (built), reflections on glass and liquids | In progress | 2 |
+| Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on glass (built), reflections on liquids | In progress | 2 |
 | Exposure and bloom | Exposure applied after the scene, bloom by convolution | Not started | — |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
 | Lowest priority | XeSS, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | Not started | — |
@@ -69,7 +69,7 @@ Our lighting runs on the G-buffer: GI before skin scattering, reflections at the
 |---|---|---|---|
 | Sky | Baked sky, cloud layers, ray-marched clouds, cloud dome, stars, moon | no | Baked time-of-day tables and the engine's cloud model |
 | Emissive forward models | Lamps, signs, screens (`fox3dfw_constant_*`) | writes | Unlit: a texture times a material color and the exposure |
-| Lit forward models | Lambert and glass materials, rain on cabin glass | writes | The ambient pair, the sun with one shadow cascade, three point lights; glass adds the area's authored cube map |
+| Lit forward models | Lambert and glass materials, rain on cabin glass | writes | The ambient pair, the sun with one shadow cascade, three point lights; glass adds a cube map of the area. With Global Illumination and Sky set to Enhanced, glass reflects today's sky and lights instead |
 | Ocean | Fourier ocean (Mother Base, ACC) | writes | Constant colors in the shader scaled by the sun color; the sun's shadow in the high-detail rings; no reflection of the scene |
 | Rivers, ponds, marsh | River and marsh meshes | no | Rivers: the ambient pair and the sun; a cube map authored per river, faded by the sun's shadow; a refracted copy of the scene. Marsh: the sun without shadow, two point lights and a cube map set per marsh; no refraction |
 | Particles, unlit | Fire, glows, tracers, beams, rain streaks | no | Unlit; flames, sparks and glows divide by the exposure to hold their brightness on screen. With Fire set to Enhanced, flames and fireballs give off a real fire's light instead |
@@ -86,9 +86,9 @@ How each lighting method treats these surfaces is in the design: [raster](docs/D
 
 ## Fixes for forward-drawn surfaces
 
-The sky, the fog and the light on the ground are the mod's, but [surfaces the game draws forward](#surfaces-the-game-draws-forward) take some of the game's light, so the two can disagree in one picture. These fixes are for the raster method and need no traced scene. Daylight that matches the ground's and sun shadows on all lit particles are built ([design](docs/DESIGN.md#45-forward-drawn-surfaces)).
+The sky, the fog and the light on the ground are the mod's, but [surfaces the game draws forward](#surfaces-the-game-draws-forward) take some of the game's light, so the two can disagree in one picture. These fixes are for the raster method and need no traced scene. Daylight that matches the ground's, sun shadows on all lit particles and reflections on glass are built ([design](docs/DESIGN.md#45-forward-drawn-surfaces)).
 
-- **Reflections on glass and liquids.** Glass reflects a cube map authored for its area, which can show the outdoors inside a room, and liquids reflect one fixed cube map for the whole game. The cheap version comes first: the sky environment map in place of the cube's sky, by how open the sky is there, and the rest of the cube scaled to today's light, as rivers do. A screen trace is not planned for them, because stages 8 and 9 trace glass as a real surface. **Gate:** no sky reflected indoors, and glass agrees with the sky behind it in every weather.
+- **Reflections on liquids.** Splashes and spray, and some rain drops, reflect one fixed gray cube map for the whole game. The sky environment map takes its place, by how open the sky is there, as on glass. The glass that metallic archaea cover and the shards of broken glass also still mirror the game's cubes. A screen trace is not planned for them. **Gate:** no sky reflected indoors, and splashes agree with the sky in every weather.
 
 ## Coverage
 
@@ -99,7 +99,7 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 - **Frame generation.** A change of the game's resolution while a generator exists, the windowed modes, cutscenes, and SDR output with FSR.
 - **Reconstruction.** Death and reload, display changes, and transitions into thermography and other special views.
 - **Story missions.** The prologue is the only one tested. Its cutscenes, lights and fires differ from free roam, and others may too.
-- **Forward-drawn surfaces.** Glass, steam, the marsh, wind-blown sand under a closed sky, lit forward models, rain drops, candles, and story fires after the prologue.
+- **Forward-drawn surfaces.** Glass at Mother Base, in the helicopter and in the ACC, steam, the marsh, wind-blown sand under a closed sky, lit forward models, rain drops, candles, and story fires after the prologue.
 - **Water.** Three of the six river shaders have been seen drawing: the model with ripples, and the two-layer river with ripples and its overlay. The others log their first draw.
 - **Shadows.** The shadowed spotlight variants other than the one at Mother Base's lamps.
 - **Tunnels.** The terrain's shadow on the ground and in the fog takes the terrain as unbroken, and the engine cuts holes in it for tunnels. Whether a tunnel's mouth is shaded wrongly has not been looked at.
@@ -118,7 +118,7 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 
 - The painted cloud layers in the sky environment map, and a fill of the map where the game draws no generative clouds (the ACC).
 - The game's painted light shafts under the African canopy, dimmed by the fog's sun visibility as lit particles are. Their texture's path hash is known from one place ([design](docs/DESIGN.md#15-open-questions)).
-- The Enhanced clouds in reflections and other views, and cloud shadows on glass.
+- The Enhanced clouds in reflections and other views.
 
 **Water** ([guide](water/README.md)). The reflection weight, normal, roughness and hit distance join the surface record in stage 8. A sharp reflection of the platforms in the sea waits for the traced methods.
 

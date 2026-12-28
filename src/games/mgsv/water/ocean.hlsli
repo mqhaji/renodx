@@ -147,7 +147,7 @@ void main(
   if (follows_sky) sun_color *= CUSTOM_MGSV_SUN_BEAM_SHARE * CloudShadowWorld(cloud_shadow_map, g_samplerLinear_Wrap, g_psScene.m_eyepos.xyz, world_position.xyz - g_psScene.m_eyepos.xyz, sun_direction);
 
 #if OCEAN_KIND == OCEAN_HIGH_QUALITY
-  const float shadow_rate = CascadeShadow(shadow_position, view_z);
+  const float shadow_rate = CascadeShadow(shadow_atlas, shadow_position, view_z);
 #else
   const float shadow_rate = 1.0f;
 #endif

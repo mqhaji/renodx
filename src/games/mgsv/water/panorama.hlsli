@@ -2,7 +2,7 @@
 #ifndef SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
 #define SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
 
-#include "../atmosphere/sky/atmosphere.hlsli"
+#include "../atmosphere/sky/sky_light.hlsli"
 #include "../rendering/game_shader_common.hlsli"
 
 // The panorama (panorama.hpp): what the screen has shown around the
@@ -33,22 +33,10 @@ float3 PanoramaLight() {
   return max((g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz + g_psObject.m_localParam[1].xyz * saturate(g_psObject.m_localParam[0].y)) * g_psScene.m_exposure.z, 1e-3);
 }
 
-// The sky's light over pi on level ground, exposed, from the sky environment
-// map's level texels: their three matrices at the world's up
-// (atmosphere/sky/sky_environment.cs_5_0.hlsl).
-float3 SkyLevelLight(Texture2D<float4> sky_level) {
-  float3 light;
-  [unroll]
-  for (int channel = 0; channel < 3; ++channel) {
-    light[channel] = dot(sky_level.Load(int3(3 + 4 * channel, 0, 0)).zw + sky_level.Load(int3(4 + 4 * channel, 0, 0)).zw, 1.0);
-  }
-  return max(light, 0.0) * g_psScene.m_exposure.z;
-}
-
 // PanoramaLight in an ocean draw's list, whose constants hold no ambient light
 // and keep the sun's or moon's color with the material.
-float3 SeaPanoramaLight(Texture2D<float4> sky_level) {
-  return max(SkyLevelLight(sky_level) + g_psMaterial.m_materials[7].xyz * saturate(g_psObject.m_localParam[0].y) * g_psScene.m_exposure.z, 1e-3);
+float3 SeaPanoramaLight(Texture2D<float4> level) {
+  return max(SkyLevelLight(level) + g_psMaterial.m_materials[7].xyz * saturate(g_psObject.m_localParam[0].y) * g_psScene.m_exposure.z, 1e-3);
 }
 
 // Where a point lies in the structures' shadow map: its place in texels, and how

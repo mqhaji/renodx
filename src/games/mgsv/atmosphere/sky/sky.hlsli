@@ -28,11 +28,6 @@ Texture2D<float4> sky_values : register(t7);
 // The sky environment map (sky_environment.cs_5_0.hlsl), for the Sky Debug View.
 Texture2D<float4> sky_environment : register(t9);
 
-// Angular radii, in radians, of the game's sprites: its quad is 0.04 across at
-// unit distance, 128 texels, and the sun's disc spans 29 texels from the
-// center, the moon's 52. The real ones are about 4.6e-3.
-static const float SKY_SUN_RADIUS = 29.0 * 0.02 / 64.0;
-static const float SKY_MOON_RADIUS = 52.0 * 0.02 / 64.0;
 // Limb darkening, the cosine at the sun's surface to a power per channel
 // (Pierce and Slaughter, in Hestroffer and Magnan 1998, interpolated to the
 // channels' wavelengths).

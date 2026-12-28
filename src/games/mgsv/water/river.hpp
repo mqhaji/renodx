@@ -28,6 +28,7 @@
 #include "../rendering/d3d11_state.hpp"
 #include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
+#include "../rendering/texture_maps.hpp"
 #include "panorama.hpp"
 #include "state.hpp"
 
@@ -65,18 +66,11 @@ inline bool UsesRiverPort(reshade::api::command_list* /*cmd_list*/) {
 inline constexpr UINT NORMAL_MAP_SLOT = 1u;
 inline constexpr UINT CUBE_SLOT = 2u;
 inline constexpr UINT SCENE_COPY_SLOT = 3u;
-// Texels along a side of a cube's sky (river_cube_sky.cs_5_0.hlsl); its seven
-// levels end at one texel (CUBE_SKY_LAST_LEVEL in river.hlsli).
-inline constexpr UINT CUBE_SKY_TEXELS = 64u;
 // Where the game's fog draw binds the rain cover map, and its material, whose
 // fifth constant is the map's place (atmosphere/rain_cover.hlsli).
 inline constexpr UINT FOG_RAIN_COVER_SLOT = 0u;
 inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 1> FOG_MATERIAL_RANGE = {{{.slot = 4u, .bytes = 80u}}};
 inline constexpr UINT FOG_RAIN_COVER_PLACE = 64u;
-inline constexpr std::array<GUID, TEXTURE_MAPS> TEXTURE_MAP_GUIDS = {
-    GUID{.Data1 = 0x7c2e9b14, .Data2 = 0x5a3d, .Data3 = 0x4e61, .Data4 = {0x8f, 0x07, 0xb2, 0x4c, 0x91, 0xd6, 0x3a, 0x58}},
-    GUID{.Data1 = 0x2f61d0a8, .Data2 = 0x93c7, .Data3 = 0x4b1f, .Data4 = {0xa5, 0x3e, 0x6d, 0x08, 0xf4, 0x7b, 0x21, 0xc9}},
-};
 
 // river_frame in river.hlsli: what a frame brings to the river draws. The rain
 // cover's place is copied in on the GPU, from the frame's fog draw. The
@@ -129,26 +123,12 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
     const std::shared_lock lock(state.mutex);
     inputs[RAIN_COVER] = state.rain_cover_input;
   }
-  for (size_t map = 0u; map < TEXTURE_MAPS && traces; ++map) {
+  if (traces) {
     // A cube's sky goes with the sky environment map.
-    if (map == CUBE_SKY_MAP && inputs[SKY_ENVIRONMENT] == nullptr) continue;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> source;
-    context->PSGetShaderResources(map == CUBE_SKY_MAP ? CUBE_SLOT : NORMAL_MAP_SLOT, 1u, &source);
-    if (source == nullptr) continue;
-    Microsoft::WRL::ComPtr<ID3D11Resource> texture;
-    source->GetResource(&texture);
-    Microsoft::WRL::ComPtr<IUnknown> made;
-    UINT bytes = sizeof(IUnknown*);
-    if (SUCCEEDED(texture->GetPrivateData(TEXTURE_MAP_GUIDS[map], &bytes, made.ReleaseAndGetAddressOf()))) {
-      made.As(&inputs[map == CUBE_SKY_MAP ? CUBE_SKY : RIPPLE_LOSS]);
-    } else {
-      const std::unique_lock lock(state.mutex);
-      auto& unmapped = state.unmapped[map];
-      // Setting Water to Vanilla since the check above has released the state.
-      if (enhanced.load(std::memory_order_acquire) && !state.maps_failed[map] && std::ranges::find(unmapped, source) == unmapped.end()) {
-        unmapped.push_back(source);
-      }
+    if (inputs[SKY_ENVIRONMENT] != nullptr) {
+      inputs[CUBE_SKY] = rendering::texture_maps::Find(context, CUBE_SLOT, rendering::texture_maps::CUBE_SKY);
     }
+    inputs[RIPPLE_LOSS] = rendering::texture_maps::Find(context, NORMAL_MAP_SLOT, rendering::texture_maps::RIPPLE_LOSS);
   }
   BindAddedInputs(context, inputs);
 
@@ -334,84 +314,6 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   context->PSSetShaderResources(ADDED_INPUT_SLOT + DEPTH_PYRAMID, 1u, list_state->pyramid_input.GetAddressOf());
   context->PSSetShaderResources(ADDED_INPUT_SLOT + PANORAMA, 1u, list_state->panorama_input.GetAddressOf());
   context->PSSetShaderResources(ADDED_INPUT_SLOT + RIVER_FRAME, 1u, list_state->river_frame_input.GetAddressOf());
-}
-
-// Makes the maps of the textures the river draws found without one, once per
-// texture, in the immediate context at Present: a list the game executes again
-// would make them again.
-inline void MakeTextureMaps(reshade::api::command_list* cmd_list) {
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  Microsoft::WRL::ComPtr<ID3D11Device> device;
-  context->GetDevice(&device);
-  const std::unique_lock lock(state.mutex);
-  if (std::ranges::all_of(state.unmapped, [](const auto& sources) { return sources.empty(); })) return;
-  if (state.point_clamp == nullptr) {
-    state.maps_failed[CUBE_SKY_MAP] = !rendering::d3d11_resources::CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, &state.point_clamp);
-  }
-  rendering::live_shaders::Update(device.Get(), "river_cube_sky", __river_cube_sky, &state.map_shaders[CUBE_SKY_MAP]);
-  rendering::live_shaders::Update(device.Get(), "river_ripple_loss", __river_ripple_loss, &state.map_shaders[RIPPLE_LOSS_MAP]);
-  const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
-  context->CSSetSamplers(0u, 1u, state.point_clamp.GetAddressOf());
-  for (size_t map = 0u; map < TEXTURE_MAPS; ++map) {
-    const auto sources = std::exchange(state.unmapped[map], {});
-    state.maps_failed[map] = state.maps_failed[map] || state.map_shaders[map].shader == nullptr;
-    context->CSSetShader(state.map_shaders[map].shader.Get(), nullptr, 0u);
-    for (const auto& source : sources) {
-      if (state.maps_failed[map]) break;
-      Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-      source->GetResource(&resource);
-      // A draw recorded before the texture's map was made asked for it again.
-      UINT bytes = 0u;
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-      if (SUCCEEDED(resource->GetPrivateData(TEXTURE_MAP_GUIDS[map], &bytes, nullptr)) && bytes != 0u) continue;
-      if (FAILED(resource.As(&texture))) continue;
-      D3D11_TEXTURE2D_DESC source_description;
-      texture->GetDesc(&source_description);
-      D3D11_TEXTURE2D_DESC description = {
-          .Width = source_description.MipLevels,
-          .Height = 1u,
-          .MipLevels = 1u,
-          .ArraySize = 1u,
-          .Format = DXGI_FORMAT_R32_FLOAT,
-          .SampleDesc = {.Count = 1u},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-      };
-      std::array<UINT, 3> groups = {source_description.MipLevels, 1u, 1u};
-      if (map == CUBE_SKY_MAP) {
-        description.Width = CUBE_SKY_TEXELS;
-        description.Height = CUBE_SKY_TEXELS;
-        description.MipLevels = 0u;
-        description.ArraySize = 6u;
-        description.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        description.BindFlags |= D3D11_BIND_RENDER_TARGET;
-        description.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE | D3D11_RESOURCE_MISC_GENERATE_MIPS;
-        groups = {CUBE_SKY_TEXELS / 8u, CUBE_SKY_TEXELS / 8u, 6u};
-      }
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> made;
-      Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
-      Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
-      state.maps_failed[map] = FAILED(device->CreateTexture2D(&description, nullptr, &made))
-                               || FAILED(device->CreateShaderResourceView(made.Get(), nullptr, &input))
-                               || FAILED(device->CreateUnorderedAccessView(made.Get(), nullptr, &output));
-      if (state.maps_failed[map]) break;
-      context->CSSetShaderResources(0u, 1u, source.GetAddressOf());
-      context->CSSetUnorderedAccessViews(0u, 1u, output.GetAddressOf(), nullptr);
-      context->Dispatch(groups[0], groups[1], groups[2]);
-      ID3D11UnorderedAccessView* const no_output = nullptr;
-      context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
-      if (map == CUBE_SKY_MAP) {
-        context->GenerateMips(input.Get());
-      }
-      resource->SetPrivateDataInterface(TEXTURE_MAP_GUIDS[map], input.Get());
-    }
-    if (state.maps_failed[map] && !sources.empty()) {
-      reshade::log::message(reshade::log::level::error, map == CUBE_SKY_MAP
-                                                            ? "MgsvWater: could not mark where a river's cube shows sky; rivers keep the game's cube where rays miss."
-                                                            : "MgsvWater: could not measure a river's normal map; far ripples do not blur its reflections.");
-    }
-  }
-  rendering::d3d11_compute_state::Restore(cmd_list, saved);
 }
 
 }  // namespace mgsv::water

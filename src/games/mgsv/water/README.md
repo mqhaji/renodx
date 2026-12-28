@@ -8,7 +8,7 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 |---|---|
 | `settings.hpp` | The Water controls |
 | `state.hpp` | What the water draws share: the inputs the mod adds to them, the images kept between them, and each command list's record |
-| `river.hpp` | The river ports' hashes, their inputs, the depth pyramid, the maps made once per texture, the river frame and the surface record's image |
+| `river.hpp` | The river ports' hashes, their inputs, the depth pyramid, the river frame and the surface record's image |
 | `ocean.hpp` | The ocean ports' hashes, their inputs, and the platforms' shadow on the sea |
 | `panorama.hpp`, `panorama.hlsli`, `panorama.cs_5_0.hlsl` | The panorama: its images and update, and its layout, lookup and march |
 | `panorama_shadow.cs_5_0.hlsl` | The platforms' shadow on the sea past the game's shadow maps, made from the panorama |
@@ -16,14 +16,13 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 | `river_native.hlsli` | The game's river math, one function per node |
 | `river_mirror.hlsli` | What a river's mirror ray meets, on screen and in the panorama |
 | `river_depth_mips.cs_5_0.hlsl` | A level of the depth pyramid the mirror trace reads |
-| `river_cube_sky.cs_5_0.hlsl` | Where the game's river cube shows sky, once per cube |
-| `river_ripple_loss.cs_5_0.hlsl` | How much of a normal map's ripples each level loses, once per map |
+| `river_ripple_loss.cs_5_0.hlsl` | How much of a normal map's ripples each level loses, once per map ([texture_maps.hpp](../rendering/texture_maps.hpp)) |
 | `ocean.hlsli` | The Fourier ocean's shader |
 | `ocean_24h.hlsli` | The shader of another sea in the game's code, TwentyFourHourOcean |
 | `water_common.hlsli` | What the rivers and the sea have in common |
 | `native/` | A file per port that sets its variant |
 
-[The surface record](../rendering/surface_record.hpp) is in `rendering/`, because reconstruction reads it.
+[The surface record](../rendering/surface_record.hpp) is in `rendering/`, because reconstruction reads it. What rivers share with glass is in the folders of its subject: how a cube map takes today's sky and light in [area_cube.hlsli](../lighting/reflections/area_cube.hlsli), the sky's light in [sky_light.hlsli](../atmosphere/sky/sky_light.hlsli) and the game's sun shadow in [cascade_shadow.hlsli](../lighting/shadows/cascade_shadow.hlsli).
 
 ## Rivers, ponds and puddles
 

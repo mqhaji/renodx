@@ -26,6 +26,7 @@
 #include "atmosphere/sky/game_light.hpp"
 #include "atmosphere/sky/runtime.hpp"
 #include "effects/fire.hpp"
+#include "lighting/forward/glass.hpp"
 #include "lighting/indirect/ambient_diffuse.hpp"
 #include "lighting/indirect/chain.hpp"
 #include "lighting/indirect/runtime.hpp"
@@ -544,6 +545,15 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                               .on_draw = &mgsv::effects::fire::OnParticleDraw,
                               .on_drawn = &mgsv::effects::fire::OnParticleDrawn,
                           });
+  }
+  // Windows, windshields, lamps and lenses.
+  for (const auto& shader : mgsv::lighting::forward::GLASS_SHADERS) {
+    shaders.emplace(shader.hash, renodx::mods::shader::CustomShader{
+                                     .crc32 = shader.hash,
+                                     .code = shader.code,
+                                     .on_draw = [cube_slot = shader.cube_slot](auto* cmd_list) { return mgsv::lighting::forward::OnGlassDraw(cmd_list, cube_slot); },
+                                     .on_drawn = &mgsv::lighting::forward::OnGlassDrawn,
+                                 });
   }
   // Rivers, ponds, puddles and downwash on water.
   for (size_t shader = 0; shader < mgsv::water::RIVER_SHADERS.size(); ++shader) {
