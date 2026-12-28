@@ -27,22 +27,33 @@ bool IsParticleAdditive() {
   return g_psObject.m_localParam[3].y < 0.0;
 }
 
+// Mod edit: which particles blend in linear light, and how.
+static const uint LINEAR_LIGHT_NONE = 0;
+static const uint LINEAR_LIGHT_COVER = 1;  // The game draws it over what is behind it.
+static const uint LINEAR_LIGHT_FLAME = 2;  // The game adds it, but it hides some of what is behind it.
+static const uint LINEAR_LIGHT_ADD = 3;    // It hides nothing.
+
 // The blend unit mixes the scene's sRGB-encoded values as they are. The color and alpha this
-// returns make it give the linear-light mix over the copied scene. Other sprites are not in
-// the copy: the alpha hides as much of them as of the scene's red, a flame's strongest channel.
-float4 BlendInLinearLight(float3 light, float opacity, float3 behind, bool additive) {
-  const float3 blended = renodx::color::srgb::EncodeSafe(lerp(renodx::color::srgb::DecodeSafe(behind), light, opacity));
-  const float range = renodx::color::srgb::EncodeSafe(light.r) - behind.r;
-  float alpha = abs(range) > 1e-4 ? saturate((blended.r - behind.r) / range) : opacity;
-  if (additive) alpha = 0.0;
+// returns make it give the linear-light mix over the copied scene.
+float4 BlendInLinearLight(float3 light, float opacity, float3 behind, uint linear_light) {
+  const float passed = linear_light == LINEAR_LIGHT_ADD ? 1.0 : 1.0 - opacity;
+  const float3 blended = renodx::color::srgb::EncodeSafe(renodx::color::srgb::DecodeSafe(behind) * passed + light * opacity);
+  // Other sprites are not in the copy. What covers hides as much of them as in the game.
+  float alpha = 1.0 - renodx::color::srgb::Encode(passed);
+  if (linear_light == LINEAR_LIGHT_FLAME) {
+    // Flames in front of flames would add up to too much light on encoded values, so they
+    // hide as much of each other as of the scene's red, their strongest channel.
+    const float range = renodx::color::srgb::EncodeSafe(light.r) - behind.r;
+    if (abs(range) > 1e-4) alpha = saturate((blended.r - behind.r) / range);
+  }
   return float4(blended - behind * (1.0 - alpha), alpha);
 }
 
 // particle: linear light and alpha. pixel: SV_Position less 0.5. additive: it adds
 // to what is behind it. fogged: seen through the fog volume. can_be_opaque: the
 // particle can be cut out by its alpha. soft: it fades out where it meets the scene.
-// linear_light: it blends in linear light.
-ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool additive, bool fogged, bool can_be_opaque, bool soft, bool linear_light) {
+// linear_light: one of the constants above.
+ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool additive, bool fogged, bool can_be_opaque, bool soft, uint linear_light) {
   const bool opaque = g_psObject.m_localParam[3].z < 0.0;
 
   if (fogged) {
@@ -62,11 +73,11 @@ ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool ad
   float2 fade = float2(1.0, view_z <= scene_view_z.y ? 1.0 : 0.0);  // The depth test covers the first target.
   if (soft) fade = saturate((scene_view_z - view_z) * g_psObject.m_localParam[2].x);
   ParticleOutput output;
-  if (linear_light) {
-    // The authored alpha is a share of encoded values.
+  if (linear_light != LINEAR_LIGHT_NONE) {
+    // The alpha and the fade are shares of encoded values.
     const float2 opacity = renodx::color::srgb::Decode(particle.a * fade);
-    output.color = BlendInLinearLight(light, opacity.x, scene_behind.Load(int3(pixel, 0)).rgb, additive);
-    output.color_sub = BlendInLinearLight(light, opacity.y, 0.0, additive);
+    output.color = BlendInLinearLight(light, opacity.x, scene_behind.Load(int3(pixel, 0)).rgb, linear_light);
+    output.color_sub = BlendInLinearLight(light, opacity.y, 0.0, linear_light);
     return output;
   }
   // The game's additive blending does not read alpha. Mod edit: flames that add draw

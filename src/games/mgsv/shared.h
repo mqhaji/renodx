@@ -12,6 +12,7 @@ static const int MGSV_REFLECTION_ENHANCED = 255;
 // below zero where the game states the flame's light in cd/m2.
 // The game has no such value, so without the hook no particle passes for a flame.
 #define FLAME_MATERIAL_MARK 1650.f
+#define EMBER_MATERIAL_MARK 1343.f  // Likewise of an ember.
 
 struct ShaderInjectData {
   float tone_map_type;

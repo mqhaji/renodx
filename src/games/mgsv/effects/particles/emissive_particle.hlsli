@@ -13,8 +13,8 @@
 //   VIEW_ANGLE_ALPHA       a surface whose alpha depends on the angle it is seen at
 //
 // The game gives them a brightness on the screen, whatever the exposure: the vertex
-// shader divides by it. Mod edit: flames and fireballs give off the light of real ones
-// instead (effects/fire.hlsli). engine/fire_materials.hpp tells which particles they are,
+// shader divides by it. Mod edit: flames, fireballs and embers give off the light of real
+// ones instead (effects/fire.hlsli). engine/fire_materials.hpp tells which particles they are,
 // and draws the flames whose light the game states in cd/m2 with these shaders too.
 
 #include "../../shared.h"
@@ -63,41 +63,60 @@ ParticleOutput main(ParticleInput input) {
   particle.rgb *= input.params.x * input.params.y;
 
   bool additive = IsParticleAdditive();
-  // Mod edit. x: one over the luminance of the texture's brightest texels. y: the flame's
-  // depth over the texture's size where the game adds the flame to what is behind it, or 0.
-  // z: how many times as red as blue a fire's tint is at least. w: the mark, below zero
-  // where the game states the light in cd/m2.
+  // Mod edit. x: one over the luminance of the texture's brightest texels. y: where the game
+  // adds a flame to what is behind it, the flame's depth over the texture's size; where it
+  // covers, minus how much it hides at most. z: how many times as red as blue a fire's tint
+  // is at least, or as green an ember's. w: whether it is a flame or an ember, below zero for
+  // a flame whose light the game states in cd/m2.
 #ifdef VIEW_ANGLE_ALPHA
   // One effect uses this shader, a flame around the Man on Fire (fire/fx_firuv01_mk_alp).
-  const float4 flame = float4(1.0 / 0.590, additive ? 0.389 : 0.0, 0.2, FLAME_MATERIAL_MARK);
+  const float4 fire = float4(1.0 / 0.590, additive ? 0.495 : -1.0, 0.2, FLAME_MATERIAL_MARK);
 #else
-  const float4 flame = g_psMaterial.m_materials[2];
+  const float4 fire = g_psMaterial.m_materials[2];
 #endif
+  const bool ember = fire.w == EMBER_MATERIAL_MARK;
+  const bool is_fire = ember || abs(fire.w) == FLAME_MATERIAL_MARK;
+  const bool enhanced = CUSTOM_ENHANCED_FIRE && is_fire && input.color.r >= (ember ? input.color.g : input.color.b) * fire.z;
   const float texture_size = ComputeTextureSize(input.base_uv, input.params.z);
-  bool linear_light = false;
-  if (abs(flame.w) == FLAME_MATERIAL_MARK) {
-    additive = flame.y > 0.0;
-    if (CUSTOM_ENHANCED_FIRE && input.color.r >= input.color.b * flame.z) {
-      if (additive) {
-        // The game states no opacity; the flame's depth and soot give one. Only the tint's
-        // strongest channel counts, since a red tint is not less soot.
-        const float soot = saturate(renodx::color::y::from::BT709(texture_color) * flame.x)
-                           * renodx::math::Max(input.color.rgb) * particle.a;
+  uint linear_light = LINEAR_LIGHT_NONE;
+  if (is_fire) {
+    additive = fire.y > 0.0;
+    if (enhanced) {
+      if (ember) {
+        // An ember also reflects light, which these shaders do not know, so it only adds its
+        // glow. If it hid what is behind it, it would turn dark in daylight.
+        additive = true;
+        linear_light = LINEAR_LIGHT_ADD;
+        particle.rgb = ComputeCharLight(texture_color * (fire.x * renodx::math::Max(input.color.rgb)));
+      } else if (additive) {
+        // The game states no opacity. The brightest texels hide what the flame's whole depth of
+        // soot does. Soot gives off as much light as it hides, so darker ones hide less by as
+        // much. Only the tint's strongest channel counts, since a red tint is not less soot.
+        const float level = saturate(renodx::color::y::from::BT709(texture_color) * fire.x)
+                            * renodx::math::Max(input.color.rgb) * particle.a;
+        linear_light = LINEAR_LIGHT_FLAME;
         particle.rgb = FLAME_LIGHT;
-        particle.a = renodx::color::srgb::Encode(1.0 - exp(-SOOT_ABSORPTION * flame.y * texture_size * soot));
+        particle.a = renodx::color::srgb::Encode(saturate(level) * (1.0 - exp(-SOOT_ABSORPTION * fire.y * texture_size)));
+#ifndef VIEW_ANGLE_ALPHA
+        additive = false;
+#endif
       } else {
-        particle.rgb = ComputeFlameLight(saturate(renodx::color::y::from::BT709(texture_color * input.color.rgb) * flame.x));
+        // The game blends encoded values, where an alpha hides more of what is behind than it
+        // shows of the flame.
+        linear_light = LINEAR_LIGHT_COVER;
+        const float shown = renodx::color::srgb::Decode(particle.a);
+        const float hidden = 1.0 - renodx::color::srgb::Decode(1.0 - particle.a);
+        particle.rgb = ComputeFlameLight(saturate(renodx::color::y::from::BT709(texture_color * input.color.rgb) * fire.x))
+                       * (shown / max(hidden, 1e-4));
+        particle.a = renodx::color::srgb::Encode(hidden * -fire.y);
       }
       particle.rgb *= GetFireExposure();
-      linear_light = true;
-#ifndef VIEW_ANGLE_ALPHA
-      additive = false;
-#endif
-    } else if (flame.w < 0.0) {
+    } else if (fire.w < 0.0) {
       // The vertex shader gave it a brightness of 1. The base color's x is the cd/m2.
       particle.rgb *= abs(g_psObject.m_localParam[3].x) * g_psScene.m_exposure.z;
     }
   }
+  if (CUSTOM_ENHANCED_FIRE && !enhanced) particle.rgb = LimitBlueToBlackBody(particle.rgb);
 
 #ifdef VIEW_ANGLE_ALPHA
   // NComputeNormalAlphaBlend. angle_alpha: from the back, the front and the edge, and the exponent.

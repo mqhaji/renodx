@@ -274,7 +274,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Fire",
               .section = "Effects",
-              .tooltip = "Vanilla flames are much dimmer than the light they cast. Enhanced gives flames, fireballs and glowing char the color and brightness of real fire. Enhanced needs the RenoDX tone mapper.",
+              .tooltip = "Vanilla flames are much dimmer than the light they cast. Enhanced gives flames, fireballs and embers the color and brightness of real fire. Enhanced needs the RenoDX tone mapper.",
               .labels = {"Vanilla", "Enhanced"},
               .is_enabled = [shader_injection]() { return shader_injection->tone_map_type != 0.f; },
           },

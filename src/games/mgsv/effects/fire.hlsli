@@ -16,7 +16,8 @@
 
 // A flame's light is the glow of its soot. Soot in pool, jet and wood fires is mostly 1500
 // to 1800 K (osti.gov/servlets/purl/1399500, osti.gov/servlets/purl/1078917), so the
-// brightest texels are 1650 K.
+// brightest texels are 1650 K. With that, the game's footage of a fireball radiates 330
+// kW/m2 at first. Real ones average 340 to 370 (icheme.org/media/10225/xv-paper-10.pdf).
 static const float3 FLAME_LIGHT = float3(92500.0, 20400.0, 0.0);  // Where soot hides all behind it.
 static const float3 FLAME_COOLING = float3(0.946, 1.101, 1.0);
 
@@ -48,6 +49,17 @@ float3 ComputeFlameLight(float level) {
 // color: the authored linear color, which is white where the char is hottest.
 float3 ComputeCharLight(float3 color) {
   return CHAR_LIGHT * pow(saturate(renodx::color::y::from::BT709(color)), CHAR_COOLING);
+}
+
+// Hot smoke, sparks and the glow around a fire shine with the light of hot bodies, so they
+// have no more blue than a black body with the same share of green to red. The game tints
+// many of them pink, which its clipping hides where they are bright. Its brown dust and smoke
+// are already below the limit. Fitted to Planck's law up to 7000 K, within 0.007 of the red.
+float3 LimitBlueToBlackBody(float3 light) {
+  if (light.r >= light.g && light.g >= light.b && light.r > 0.0) {
+    light.b = min(light.b, light.r * (1.7 * pow(max(light.g / light.r - 0.175, 0.0), 2.08)));
+  }
+  return light;
 }
 
 #endif  // SRC_GAMES_MGSV_EFFECTS_FIRE_HLSLI_
