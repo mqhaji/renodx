@@ -7,8 +7,9 @@
 // lighting and fog have drawn and before the reflections are added. The
 // reflections were traced earlier in the frame, on D3D12, from the previous
 // frame's scene. This pass:
-//   u0 records this frame's scene for the next frame's rays: linear light,
-//      with the G-buffer's view depth in alpha (0: no usable color);
+//   u0 records this frame's scene for the next frame's rays: linear light
+//      without the sun's and moon's discs, with the G-buffer's view depth in
+//      alpha (0: no usable color);
 //   u1 marks the pixels that take the traced result (bound only when this
 //      frame was traced).
 
@@ -30,10 +31,16 @@ RWTexture2D<float> ready_output : register(u1);
   // The late scene is an FP16 target holding extended sRGB. Decode it once here
   // so tracing works in linear light. It already contains sky, direct light,
   // fog and forward-drawn light.
-  float3 radiance = late_scene.Load(int3(pixel, 0)).rgb;
+  const float4 late = late_scene.Load(int3(pixel, 0));
+  float3 radiance = late.rgb;
 #if FIX_UNORM_SRGB
   radiance = renodx::color::srgb::Decode(max(radiance, 0.0));
 #endif
+  // Surfaces already reflect the sun and moon in the game's light draws. Where
+  // the physical sky drew their discs, alpha is minus the discs' share of the
+  // pixel's light, and below -1 where a disc is brighter than the pixel shows
+  // (atmosphere/sky/sky.hlsli).
+  if (depth <= 0.0) radiance *= 1.0 - saturate(-late.a);
   scene_output[pixel] = all(isfinite(radiance)) ? float4(min(radiance, 65504.0), min(GetReflectionDepth(depth), MAX_STORED_DEPTH)) : 0.0;
   // Every forward draw that wrote depth (forward models, glass, the Fulton
   // wormhole) is nearer in the scene depth than the G-buffer. Such a pixel
