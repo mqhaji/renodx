@@ -132,11 +132,10 @@ float4 FogAt(float2 pixel, float view_z, bool cubic) {
   return ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position, view_z, g_psScene.m_fogParam[1].xy, cubic);
 }
 
-// On Vanilla, the game's sRGB encode (GammaCorrection).
+// On Vanilla, the game's sRGB encode.
 float3 EncodeSrgb(float3 linear_color) {
   if (CUSTOM_MGSV_ENHANCED_WATER) return renodx::color::srgb::Encode(linear_color);
-  const float3 below_knee = step(linear_color, 0.0031308);
-  return below_knee * (linear_color * 12.92) + (1 - below_knee) * (1.055 * pow(max(linear_color, 0.00001), (1.0 / 2.4)) - 0.055);
+  return GammaCorrection(linear_color);
 }
 
 #endif  // SRC_GAMES_MGSV_WATER_WATER_COMMON_HLSLI_
