@@ -85,7 +85,7 @@ void main(ParticleInput input, out float4 color : SV_Target0, out float4 color_s
   particle.rgb *= input.color.rgb;
   particle.rgb *= GetParticleLight(input);
 
-  const float2 clip_position = pixel / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(pixel);
   const float4 fog = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, input.view_position.z, g_psScene.m_fogParam[1].xy, true);
   particle = ApplyVolumetricFog(particle, fog, additive);
 

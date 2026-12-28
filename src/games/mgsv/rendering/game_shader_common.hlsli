@@ -97,6 +97,17 @@ float3 DecodeNormalTexture(float4 color) {
   return normal;
 }
 
+// A pixel's coordinate in a render target, just short of the pixel's center. pixel:
+// SV_Position less 0.5.
+float2 ScreenToTextureCoordinate(float2 pixel) {
+  return (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+}
+
+// A pixel's place in clip space. The game's shaders pass SV_Position less 0.5.
+float2 ScreenToClipCoordinate(float2 pixel) {
+  return pixel / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+}
+
 // From clip space to 0 to 1 across the view, y down.
 float2 ClipToTextureCoordinate(float2 clip) {
   return 0.5 * float2(clip.x, -clip.y) + 0.5;

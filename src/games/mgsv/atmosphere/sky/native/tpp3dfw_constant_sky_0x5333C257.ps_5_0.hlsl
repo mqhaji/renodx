@@ -43,7 +43,7 @@ void main(
     float4 position : SV_Position,
     out float4 output : SV_Target0) {
   const float4 materials[8] = g_psMaterial.m_materials;
-  const float2 clip_position = (position.xy - 0.5) / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(position.xy - 0.5);
   const float3 ray = world_position.xyz - 0.001 * g_psScene.m_eyepos.xyz;
   float3 view = normalize(ray);
   view.y = max(view.y, 0.0);

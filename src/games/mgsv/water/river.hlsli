@@ -350,7 +350,7 @@ void main(
 
   // The scene's depth at the pixel: the G-buffer depth in x and the depth the
   // soft edge reads in y.
-  const float2 screen_uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+  const float2 screen_uv = ScreenToTextureCoordinate(pixel);
   const float2 scene_depth = depth_texture.Sample(g_samplerPoint_Clamp, screen_uv).xy;
   const float scene_z = g_psScene.m_projectionParam.z / (scene_depth.x - g_psScene.m_projectionParam.w);
   const float scene_z_second = g_psScene.m_projectionParam.z / (scene_depth.y - g_psScene.m_projectionParam.w);
@@ -497,7 +497,7 @@ void main(
         float3 tap_light = renodx::color::srgb::Decode(max(0.0, scene_copy.Load(tap_pixel).xyz));
         if (cube_sky_mean.a > 0.0 && !(depth_texture.Load(tap_pixel).x > 0.0)) {
           // The disc (WATER_DISC_REACH), by the tap's direction in view space.
-          const float2 tap_clip = (float2(tap_pixel.xy) + 0.5) / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+          const float2 tap_clip = ScreenToClipCoordinate(float2(tap_pixel.xy) + 0.5);
           const float3 tap_view = normalize(float3(tap_clip / float2(g_psScene.m_projection[0][0], g_psScene.m_projection[1][1]), 1.0 / g_psScene.m_projection[2][3]));
           const float near_light = 1.0 - smoothstep(WATER_DISC_REACH, 2.0 * WATER_DISC_REACH, length(tap_view - light_view));
           tap_light = lerp(tap_light, sky_seen, near_light * saturate(tap_light / (WATER_DISC_LEVEL * sky_seen) - 1.0));

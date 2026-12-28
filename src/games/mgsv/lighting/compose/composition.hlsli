@@ -84,8 +84,7 @@ void main(float4 position : SV_Position0,
 #endif
           out float4 color : SV_Target0, out float4 reflection_environment : SV_Target1) {
   const float2 pixel = position.xy - 0.5;
-  // The game reads just short of the pixel's center.
-  const float2 uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+  const float2 uv = ScreenToTextureCoordinate(pixel);
   const float3 view_position = ReconstructViewPos2(clip_position.xy - g_psScene.m_cameraCenterOffset.xy,
                                                    scene_depth.SampleLevel(g_samplerPoint_Clamp, uv, 0.0).x, g_psScene.m_projectionParam);
   const float3 specular = light_specular.Sample(g_samplerPoint_Wrap, uv).xyz;

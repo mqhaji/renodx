@@ -58,7 +58,7 @@ void main(
   const float luminance = g_psMaterial.m_materials[0].x * (1.0 + info.y) * g_psScene.m_exposure.z;
   float3 color = sky_color.rgb * (1.0 - cover) + cloud.rgb * luminance * cover;
 
-  const float2 clip_position = (position.xy - 0.5) / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(position.xy - 0.5);
   float4 fog = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, info.z, g_psScene.m_fogParam[1].xy, true);
 #ifdef GAMMA_SPACE
   fog.rgb = GammaCorrection(fog.rgb);

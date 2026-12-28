@@ -30,7 +30,7 @@ void main(
 
 #ifdef VOLUMETRIC_FOG
   const float4 primitive_color = g_psObject.m_localParam[3];  // As in lit_particle.hlsli, its signs choose how it is drawn.
-  const float2 clip_position = (position.xy - 0.5) / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(position.xy - 0.5);
   float4 fog = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, params.z, g_psScene.m_fogParam[1].xy, true);
   fog.rgb *= fog_gain;
   fog.a = 1.0 - (1.0 - fog.a) * fog_gain;

@@ -87,7 +87,7 @@ void main(
   }
 #endif
   const float2 pixel = position.xy - 0.5;
-  const float2 clip_position = pixel / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(pixel);
 
   // NViewRay: lifted, so that the horizon meets the ground.
   float3 view = normalize(normalize(ray) + 1.0 / materials[2].y * float3(0.0, materials[2].w * g_psScene.m_eyepos.y - materials[6].z, 0.0));

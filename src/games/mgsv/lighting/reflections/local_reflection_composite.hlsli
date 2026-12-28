@@ -20,8 +20,7 @@ Texture2D<float4> inMaterialImage : register(t2);
 
 void main(float4 position : SV_Position0, out float4 color : SV_Target0) {
   const float2 pixel = position.xy - 0.5;
-  // The game reads just short of the pixel's center.
-  const float2 uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+  const float2 uv = ScreenToTextureCoordinate(pixel);
   color.a = 1.0;
 
   // Mod edit: the enhanced result, for general surfaces and the sortie floor

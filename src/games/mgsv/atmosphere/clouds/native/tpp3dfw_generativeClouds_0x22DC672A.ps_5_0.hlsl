@@ -31,7 +31,7 @@ void main(
   ray.y = max(0.0, ray.y);
   const float2 marched = CloudMarch(inLowEnergyTexture, inPotentialTexture, g_samplerLinear_Wrap, g_psMaterial.m_materials, world_position.xyz, ray, opacity.x);
   const float cover = opacity.x * (1.0 - marched.y);
-  const float2 clip_position = (position.xy - 0.5) / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(position.xy - 0.5);
   const float4 fog = ReadFurthestFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, false);
   const float3 sky_change = SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray);
   output = CloudBlendOutput(position, CloudColor(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz, g_psScene.m_exposure.z, ray, marched.x, fog, sky_change), cover);

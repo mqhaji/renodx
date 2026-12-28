@@ -118,9 +118,7 @@ float CascadeShadow(float4 shadow_position, float view_z) {
 
 // The fog at a pixel's view depth.
 float4 FogAt(float2 pixel, float view_z, bool cubic) {
-  float2 clip_position = pixel / g_psSystem.m_renderInfo.xy;
-  clip_position = clip_position * float2(2.0, -2.0) + float2(-1.0, 1.0);
-  return ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position, view_z, g_psScene.m_fogParam[1].xy, cubic);
+  return ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, ScreenToClipCoordinate(pixel), view_z, g_psScene.m_fogParam[1].xy, cubic);
 }
 
 // On Vanilla, the game's sRGB encode.

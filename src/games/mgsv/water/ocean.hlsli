@@ -152,7 +152,7 @@ void main(
   const float shadow_rate = 1.0f;
 #endif
 #if OCEAN_KIND != OCEAN_FILL
-  const float2 screen_uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+  const float2 screen_uv = ScreenToTextureCoordinate(pixel);
 #endif
 
   // How much of the patch's gradient shows: all of it up close looking across

@@ -48,9 +48,9 @@ void main(
 
   // The ground at this pixel.
   const float2 pixel = position.xy - 0.5;
-  const float2 uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
+  const float2 uv = ScreenToTextureCoordinate(pixel);
   const float depth = g_psScene.m_projectionParam.z / (inHalfDepthTexture.SampleLevel(g_samplerPoint_Clamp, uv, 0).x - g_psScene.m_projectionParam.w);
-  const float2 clip_position = pixel / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 clip_position = ScreenToClipCoordinate(pixel);
   const float3 view_position = float3(clip_position * g_psScene.m_projectionParam.xy * depth, depth);
   const float3 world_position = RotateToWorld(-g_psScene.m_view[3].xyz + view_position);
   const float3 normal = RotateToWorld(DecodeViewSpaceNormal(inNormalTexture.SampleLevel(g_samplerPoint_Clamp, uv, 0)));

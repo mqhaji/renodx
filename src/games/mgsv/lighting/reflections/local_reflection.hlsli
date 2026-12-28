@@ -129,9 +129,8 @@ float4 TraceReflection(float2 clip_position, float2 uv, float fog_transmittance)
 
 void main(float4 position : SV_Position0, float2 clip_position : TEXCOORD0, out float4 color : SV_Target0) {
   const float2 pixel = position.xy - 0.5;
-  // The game reads just short of the pixel's center.
-  const float2 uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psSystem.m_renderBuffer.zw;
-  const float2 pixel_clip = pixel / g_psSystem.m_renderInfo.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  const float2 uv = ScreenToTextureCoordinate(pixel);
+  const float2 pixel_clip = ScreenToClipCoordinate(pixel);
   const float view_z = g_psScene.m_projectionParam.z / (ReadDepth(uv) - g_psScene.m_projectionParam.w);
   // Mod edit: a cubic read, where the mod has enlarged the volume (fog_read.hlsli).
   const float fog_transmittance = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, pixel_clip, view_z, g_psScene.m_fogParam[1].xy, true).w;

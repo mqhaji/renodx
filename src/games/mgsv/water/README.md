@@ -19,6 +19,7 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 | `river_cube_sky.cs_5_0.hlsl` | Where the game's river cube shows sky, once per cube |
 | `river_ripple_loss.cs_5_0.hlsl` | How much of a normal map's ripples each level loses, once per map |
 | `ocean.hlsli` | The Fourier ocean's shader |
+| `ocean_24h.hlsli` | The shader of another sea in the game's code, TwentyFourHourOcean |
 | `water_common.hlsli` | What the rivers and the sea have in common |
 | `native/` | A file per port that sets its variant |
 
@@ -35,6 +36,8 @@ The model and two-layer ports force the depth test before the shader (`[earlydep
 ## The sea
 
 The three Fourier ocean ports share one shader and replace the game's in every view, apart from the fog volume's read and the tone curve equal to it. On Enhanced each ocean draw in the presented main view gets the sky environment map, its level texels, the clouds' shadow and the platforms' shadow from the panorama. The sea then takes the sun's and the sky's light and reflects the map; without the map (Sky on Vanilla) and in other views it stays the game's. It reflects only the sky, the sun and the moon.
+
+The game's code holds a second sea, TwentyFourHourOcean, whose waves come from a table and which lies on a level board. No capture has shown it. Its two ports equal the game's shaders apart from the same two edits, and Enhanced does not change them.
 
 The platforms darken the sea only through the sun's shadow, which takes a quarter of the sky's light too, as the game's does. Past the cascades that shadow comes from the panorama, which on the sea leaves out what is near the camera.
 
