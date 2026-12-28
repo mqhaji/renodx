@@ -599,6 +599,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       {0x9E5DECF7, __0xE847AD2B},  // tpp3dfw_WormholeMovingEffect
       {0xB26F03DB, __0xB4AF3A07},  // Prim_Poly_FastDraw_SSky
       {0x5617D364, __0x60A50F81},  // Prim_Poly_FastDraw_SSky_VF
+      {0x5102BECC, __0x3C0926F2},  // Primitive_TppFxFire
   });
   for (const auto& [twin, code] : TWINS) {
     shaders.emplace(twin, renodx::mods::shader::CreateCustomShader(twin, code));

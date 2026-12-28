@@ -171,6 +171,13 @@ enum class Entry : uint8_t {
   // (engine/river_scroll.hpp).
   RIVER_SCROLL_UPDATE,
   WEATHER_RAIN_STRENGTH,
+  // The materials of particles that give off light (engine/fire_materials.hpp).
+  FX_SELF_LIT_SETUP_MATERIAL,
+  FX_CONSTANT_SETUP_MATERIAL,
+  FX_GET_SHADER_POOL,
+  FX_CREATE_TEXTURE_OBJECT,
+  FX_MATERIAL_BIND_SHADER,
+  FX_MATERIAL_BIND_PARAMETER,
   // The 2D object being drawn and the screen fade's object (engine/draw_2d.hpp).
   DRAW_2D_RENDERER_DRAW_OBJECT,
   FADE_IO_GET_INSTANCE,
@@ -189,6 +196,7 @@ enum class Entry : uint8_t {
   LIGHT_SET_CLIPPING_BOUND,
   SEND_LOCATION_AND_MISSION_CODE,
   FADE_IO_DESTRUCTOR,
+  FX_SET_NODE_DATA,
 
   COUNT,
 };
@@ -347,6 +355,13 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob: return from SetInputBuildParameters", .rva = 0x2755CAu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
     {.entry = Entry::RIVER_SCROLL_UPDATE, .name = "tpp::ef::PrimRiverModelUvScrollParam::Update", .rva = 0x6E9110u, .bytes = "40 53 48 83 EC 40 0F 28 C1 0F 29 74 24 30 F3 0F 10 35 ?? ?? ?? ?? 48 8B D9 F3 0F 59 41 10"},
     {.entry = Entry::WEATHER_RAIN_STRENGTH, .name = "tpp::ef::Utility::GetWeatherRainStrength", .rva = 0x6ADD80u, .bytes = "48 83 EC 28 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 35 F3 0F 10 88 D8 0E 00 00 0F 57 D2 F3 0F 5C 0D"},
+    // The materials of particles that give off light (engine/fire_materials.hpp).
+    {.entry = Entry::FX_SELF_LIT_SETUP_MATERIAL, .name = "fox::fx::DynamicLuminanceMaterial: the material node's set-up", .rva = 0x1B519C0u, .bytes = "48 8B C4 55 57 41 54 41 56 41 57 48 8D 68 A1 48 81 EC 00 01 00 00 48 C7 45 B7 FE FF FF FF 48 89 58 18"},
+    {.entry = Entry::FX_CONSTANT_SETUP_MATERIAL, .name = "fox::fx::ConstantMaterial: the material node's set-up", .rva = 0x1B4E1C0u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 A0 48 81 EC 60 01 00 00 48 C7 45 B0 FE FF FF FF 48 89 58 18"},
+    {.entry = Entry::FX_GET_SHADER_POOL, .name = "fox::fx::ShaderPoolManager::GetInstance", .rva = 0x1B1FA30u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
+    {.entry = Entry::FX_CREATE_TEXTURE_OBJECT, .name = "fox::fx::TextureManager::CreateTextureObject", .rva = 0x1B203B0u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 70 4D 8B E8"},
+    {.entry = Entry::FX_MATERIAL_BIND_SHADER, .name = "fox::fx::MaterialObjectBase::BindShader", .rva = 0x1B20A30u, .bytes = "0F B7 44 24 28 48 89 51 18 0F B6 51 3E 80 E2 01 4C 89 41 20 48 C7 41 28 00 00 00 00 66 44 89 49 3A 66 89 41 3C E9"},
+    {.entry = Entry::FX_MATERIAL_BIND_PARAMETER, .name = "fox::fx::MaterialObjectBase::BindParameter", .rva = 0x1B209E0u, .bytes = "48 8B 41 10 48 85 C0 74 0F 48 83 79 30 00 74 08 48 8B C8 E9"},
     {.entry = Entry::DRAW_2D_RENDERER_DRAW_OBJECT, .name = "fox::gr::dg::plugins::Draw2DRenderer::DrawObject", .rva = 0x2E6BE0u, .bytes = "48 89 5C 24 10 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ?? ?? ?? ?? 48 8B CF E8 ?? ?? ?? ?? 48 8B 5B 40 48 8B 5B 10"},
     {.entry = Entry::FADE_IO_GET_INSTANCE, .name = "fox::gk::FadeIo::GetInstance", .rva = 0x458570u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
     {.entry = Entry::FADE_IO_SINGLETON, .name = "fox::gk::FadeIo::m_singleton", .rva = 0x2BA33A0u},
@@ -364,6 +379,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::LIGHT_SET_CLIPPING_BOUND, .name = "fox::gr::LightSource::SetClippingBound", .rva = 0x261D90u, .bytes = "0F 28 02 48 8B 41 40 0F 29 00 0F 28 4A 10 0F 29 48 10 0F 28 42 20 0F 29 40 20 C3"},
     {.entry = Entry::SEND_LOCATION_AND_MISSION_CODE, .name = "tpp::gm::GameSequenceSendLocationAndMissionCode", .rva = 0x993F60u, .bytes = "40 53 48 83 EC 20 48 8B 1D ?? ?? ?? ?? 48 85 DB 74 19 E8 ?? ?? ?? ?? 0F B7 48 12 0F B7 40 10"},
     {.entry = Entry::FADE_IO_DESTRUCTOR, .name = "fox::gk::FadeIo::~FadeIo", .rva = 0x457A00u, .bytes = "48 89 4C 24 08 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 50 48 89 74 24 58 48 8B F9 48 8D 05 ?? ?? ?? ?? 48 89 01 48 8D 71 38"},
+    {.entry = Entry::FX_SET_NODE_DATA, .name = "fox::fx::NodeSetupInfoBase::SetNodeLocalPropertyData", .rva = 0x1B1D5A0u, .bytes = "48 89 6C 24 18 48 89 74 24 20 41 56 48 83 EC 20 41 8B F0 4C 8B F2 48 8B E9 48 85 D2 74 5B"},
 }};
 
 // An instruction in one entry's code that refers to another entry: a call
@@ -415,6 +431,16 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::SPOT_LIGHT_DRAW, .instruction = 0x93, .displacement = 1u, .length = 5u, .target = Entry::LIGHT_HAS_CLIPPING_BOUND},
     Reference{.source = Entry::WEATHER_CLIMATE_UPDATE, .instruction = 0x900, .displacement = 1u, .length = 5u, .target = Entry::SHADOW_SET_RANGE_LIMIT},
     Reference{.source = Entry::FADE_IO_GET_INSTANCE, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::FADE_IO_SINGLETON},
+    Reference{.source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x173, .displacement = 1u, .length = 5u, .target = Entry::FX_CREATE_TEXTURE_OBJECT},
+    Reference{.source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x47C, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_SHADER},
+    Reference{.source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x54E, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_PARAMETER},
+    Reference{.source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x5A6, .displacement = 1u, .length = 5u, .target = Entry::FX_SET_NODE_DATA},
+    Reference{.source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x363, .displacement = 1u, .length = 5u, .target = Entry::FX_GET_SHADER_POOL},
+    Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x342, .displacement = 1u, .length = 5u, .target = Entry::FX_CREATE_TEXTURE_OBJECT},
+    Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x4D3, .displacement = 1u, .length = 5u, .target = Entry::FX_GET_SHADER_POOL},
+    Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x625, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_SHADER},
+    Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x70F, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_PARAMETER},
+    Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x765, .displacement = 1u, .length = 5u, .target = Entry::FX_SET_NODE_DATA},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight
@@ -560,6 +586,28 @@ enum class Field : uint8_t {
   // fox::gk::FadeIo.
   FADE_IO_DRAW_OBJECT,
 
+  // The data of an effect node, in its fox::fx::NodeSetupInfoBase.
+  FX_SETUP_INFO_NODE,
+  FX_NODE_DATA,
+  FX_NODE_FLAGS,
+  FX_NODE_FLAG_STORES_DATA,
+  FX_CONSTANT_BLEND_TYPE,
+
+  // fox::fx::ShaderPoolManager.
+  FX_SHADER_POOL_TABLE,
+  FX_SHADER_FAST_DRAW,
+  FX_SHADER_SOFTBLEND,
+  FX_SHADER_TEXTURE_BLEND,
+  FX_SHADER_TRAIL,
+  FX_SHADER_FAST_DRAW_DL,
+  FX_SHADER_SOFTBLEND_DL,
+  FX_SHADER_TEXTURE_BLEND_DL,
+  FX_SHADER_TRAIL_DL,
+  FX_SHADER_FAST_DRAW_DL_VF,
+  FX_SHADER_SOFTBLEND_DL_VF,
+  FX_SHADER_TEXTURE_BLEND_DL_VF,
+  FX_SHADER_TRAIL_DL_VF,
+
   COUNT,
 };
 inline constexpr size_t FIELD_COUNT = static_cast<size_t>(Field::COUNT);
@@ -691,6 +739,28 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
 
     // fox::gk::FadeIo.
     {.field = Field::FADE_IO_DRAW_OBJECT, .name = "fox::gk::FadeIo: the Draw2D object that draws the fade", .value = 0x38u, .source = Entry::FADE_IO_DESTRUCTOR, .instruction = 0x2Au, .position = 3u, .size = 1u},
+
+    // fox::fx::NodeSetupInfoBase, the part of a node's set-up that holds its data.
+    {.field = Field::FX_SETUP_INFO_NODE, .name = "effect node set-up: its fox::fx::NodeSetupInfoBase", .value = 0x20u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x5A2u, .position = 3u, .size = 1u},
+    {.field = Field::FX_NODE_DATA, .name = "fox::fx::NodeSetupInfoBase: the stored copy of the node's data", .value = 0x8u, .source = Entry::FX_SET_NODE_DATA, .instruction = 0x5Bu, .position = 3u, .size = 1u},
+    {.field = Field::FX_NODE_FLAGS, .name = "fox::fx::NodeSetupInfoBase: flags", .value = 0x19u, .source = Entry::FX_SET_NODE_DATA, .instruction = 0x23u, .position = 2u, .size = 1u},
+    {.field = Field::FX_NODE_FLAG_STORES_DATA, .name = "fox::fx::NodeSetupInfoBase flags: this set-up stores the node's data", .value = 0x4u, .source = Entry::FX_SET_NODE_DATA, .instruction = 0x23u, .position = 3u, .size = 1u},
+    {.field = Field::FX_CONSTANT_BLEND_TYPE, .name = "the data of an FxConstantMaterialNode: its blend type", .value = 0xCu, .source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0xA9u, .position = 4u, .size = 1u},
+
+    // fox::fx::ShaderPoolManager, and where its table has the shaders the particles that give off light use.
+    {.field = Field::FX_SHADER_POOL_TABLE, .name = "fox::fx::ShaderPoolManager: table of shaders", .value = 0x28u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x374u, .position = 3u, .size = 1u},
+    {.field = Field::FX_SHADER_FAST_DRAW, .name = "effect shader table: Prim_Poly_FastDraw", .value = 0x28u, .source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x611u, .position = 3u, .size = 1u},
+    {.field = Field::FX_SHADER_SOFTBLEND, .name = "effect shader table: Prim_Poly_Softblend", .value = 0x48u, .source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x5DAu, .position = 3u, .size = 1u},
+    {.field = Field::FX_SHADER_TEXTURE_BLEND, .name = "effect shader table: Prim_Poly_TexAnmSoftBlend", .value = 0x58u, .source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x5A0u, .position = 3u, .size = 1u},
+    {.field = Field::FX_SHADER_TRAIL, .name = "effect shader table: Prim_Trail_Softblend", .value = 0x118u, .source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x507u, .position = 3u, .size = 4u},
+    {.field = Field::FX_SHADER_FAST_DRAW_DL, .name = "effect shader table: Prim_Poly_FastDraw_DL", .value = 0x70u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x462u, .position = 3u, .size = 1u},
+    {.field = Field::FX_SHADER_SOFTBLEND_DL, .name = "effect shader table: Prim_Poly_Softblend_DL", .value = 0x78u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x42Bu, .position = 3u, .size = 1u},
+    {.field = Field::FX_SHADER_TEXTURE_BLEND_DL, .name = "effect shader table: Prim_Poly_TexAnmSoftBlend_DL", .value = 0x80u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x3EBu, .position = 3u, .size = 4u},
+    {.field = Field::FX_SHADER_TRAIL_DL, .name = "effect shader table: Prim_Trail_Softblend_DL", .value = 0x120u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x397u, .position = 3u, .size = 4u},
+    {.field = Field::FX_SHADER_FAST_DRAW_DL_VF, .name = "effect shader table: Prim_Poly_FastDraw_DL_VF", .value = 0x1A8u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x446u, .position = 3u, .size = 4u},
+    {.field = Field::FX_SHADER_SOFTBLEND_DL_VF, .name = "effect shader table: Prim_Poly_Softblend_DL_VF", .value = 0x1B0u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x40Fu, .position = 3u, .size = 4u},
+    {.field = Field::FX_SHADER_TEXTURE_BLEND_DL_VF, .name = "effect shader table: Prim_Poly_TexAnmSoftBlend_DL_VF", .value = 0x1B8u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x3CFu, .position = 3u, .size = 4u},
+    {.field = Field::FX_SHADER_TRAIL_DL_VF, .name = "effect shader table: Prim_Trail_Softblend_DL_VF", .value = 0x258u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x378u, .position = 3u, .size = 4u},
 }};
 
 inline constexpr bool FIELDS_WELL_FORMED = [] {

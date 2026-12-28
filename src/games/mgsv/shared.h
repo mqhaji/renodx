@@ -8,6 +8,10 @@
 static const int MGSV_REFLECTION_UNAVAILABLE = 0;
 static const int MGSV_REFLECTION_ENHANCED = 255;
 
+// What engine/fire_materials.hpp puts in w of a flame's third material constant.
+// The game has no such value, so without the hook no particle passes for a flame.
+#define FLAME_MATERIAL_MARK 1650.f
+
 struct ShaderInjectData {
   float tone_map_type;
   float peak_white_nits;
@@ -34,6 +38,7 @@ struct ShaderInjectData {
   float film_grain_random;
   float film_grain_strength;
   float motion_blur_strength;
+  float fire_mode;         // 0 = Vanilla, 1 = Enhanced.
   float frame_generation;  // 1 while frame generation shows generated frames.
 
   // Temporal Anti-Aliasing.
@@ -121,6 +126,9 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_FRAME_GENERATION     shader_injection.frame_generation
 #define CUSTOM_RECONSTRUCTION_MODE  shader_injection.reconstruction_mode
 #define CUSTOM_SKY_DEBUG_VIEW       shader_injection.sky_debug_view
+
+// Under the Vanilla tone mapper particles draw over an image with the game's tone curve.
+#define CUSTOM_ENHANCED_FIRE (shader_injection.fire_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0)
 
 #define CUSTOM_MGSV_ENHANCED_SHADOWS          (shader_injection.shadows_mode >= 0.5)
 #define CUSTOM_SHADOW_SOFTNESS                shader_injection.shadow_softness

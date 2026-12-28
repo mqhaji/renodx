@@ -44,7 +44,7 @@ Our lighting runs on the G-buffer: GI before skin scattering, reflections at the
 | Lit forward models | Lambert and glass materials, rain on cabin glass | writes | The ambient pair, the sun with one shadow cascade, three point lights; glass adds the area's authored cube map |
 | Ocean | Fourier ocean (Mother Base, ACC) | writes | Constant colors in the shader scaled by the sun color; the sun's shadow in the high-detail rings; no reflection of the scene |
 | Rivers, ponds, marsh | River and marsh meshes | no | Rivers: the ambient pair and the sun; a cube map authored per river, faded by the sun's shadow; a refracted copy of the scene. Marsh: the sun without shadow, two point lights and a cube map set per marsh; no refraction |
-| Particles, unlit | Fire, glows, tracers, beams, rain streaks | no | Unlit; glows divide by the exposure to hold their brightness on screen |
+| Particles, unlit | Fire, glows, tracers, beams, rain streaks | no | Unlit; flames, sparks and glows divide by the exposure to hold their brightness on screen. With Fire set to Enhanced, flames and fireballs give off a real fire's light instead |
 | Particles, lit | Smoke, dust, debris | some | The up color of the ambient pair, the sun without a facing term, zero to three point lights |
 | Liquids and rain drops | Splashes, spray, rain | no | Varies by shader: the simplest take one point light and no sun shadow; some variants add the sun's shadow, more point lights, a fixed cube map or a refracted scene copy |
 | Screen-space effects | Heat haze, optical camouflage, footprints, sand wind, scorch marks and embers around fires | no | They bend or tint the finished scene; the scorch marks read the G-buffer |

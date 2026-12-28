@@ -14,17 +14,11 @@
 // at the particle does, so smoke and dust in shade lose the sun as the fog does.
 
 #include "../../atmosphere/fog/fog_particle.hlsli"
-#include "../../atmosphere/fog/fog_read.hlsli"
-#include "../../rendering/game_shader_common.hlsli"
+#include "./particle.hlsli"
 
 #ifndef POINT_LIGHT_COUNT
 #define POINT_LIGHT_COUNT 0
 #endif
-
-Texture2D<float4> inTexture : register(t0);
-SamplerState inTextureSampler : register(s0);
-Texture2D<float4> g_tex_fog : register(t12);
-Texture2D<float4> inDepthTexture : register(t13);  // x, y: the scene's depth for each of the two targets.
 
 struct ParticleInput {
   float4 position : SV_Position;
@@ -67,14 +61,7 @@ float3 GetParticleLight(ParticleInput input) {
   return sun * rates.y * sun_visibility + lamps * rates.z + ambient * g_psScene.m_exposure.z * rates.x;
 }
 
-void main(ParticleInput input, out float4 color : SV_Target0, out float4 color_sub : SV_Target1) {
-  // The signs of a particle's base color choose how it is drawn.
-  const float4 base_color = g_psObject.m_localParam[3];
-  const bool additive = base_color.y < 0.0;
-  const bool opaque = base_color.z < 0.0;
-
-  const float2 pixel = input.position.xy - 0.5;
-
+ParticleOutput main(ParticleInput input) {
   // NCalcPrimitiveAlbedo_LitOmni
   float4 particle = inTexture.Sample(inTextureSampler, input.base_uv);
 #ifdef TEXTURE_BLEND
@@ -84,22 +71,7 @@ void main(ParticleInput input, out float4 color : SV_Target0, out float4 color_s
   particle.a *= input.color.a;
   particle.rgb *= input.color.rgb;
   particle.rgb *= GetParticleLight(input);
-
-  const float2 clip_position = ScreenToClipCoordinate(pixel);
-  const float4 fog = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, input.view_position.z, g_psScene.m_fogParam[1].xy, true);
-  particle = ApplyVolumetricFog(particle, fog, additive);
-
-  if (opaque) clip(particle.a - (0.5 - 1.0 / 255.0));
-  particle.rgb = GammaCorrection(particle.rgb);
-
-  // The particle fades out where it meets the scene. m_localParam[2].x: how fast.
-  // zw: one over the targets' size.
-  const float2 uv = (pixel + (0.5 - 1.0 / 256.0)) * g_psObject.m_localParam[2].zw;
-  const float2 scene_depth = inDepthTexture.Sample(g_samplerPoint_Clamp, uv).xy;
-  const float2 scene_view_z = g_psScene.m_projectionParam.z / (scene_depth - g_psScene.m_projectionParam.w);
-  const float2 fade = saturate((scene_view_z - input.view_position.z) * g_psObject.m_localParam[2].x);
-  color = float4(particle.rgb * (particle.a * fade.x), particle.a * fade.x);
-  color_sub = float4(particle.rgb * (particle.a * fade.y), particle.a * fade.y);
+  return DrawParticle(particle, input.position.xy - 0.5, input.view_position.z, IsParticleAdditive(), true, true, true);
 }
 
 #endif  // SRC_GAMES_MGSV_EFFECTS_PARTICLES_LIT_PARTICLE_HLSLI_
