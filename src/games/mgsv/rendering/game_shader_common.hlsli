@@ -97,6 +97,22 @@ float3 DecodeNormalTexture(float4 color) {
   return normal;
 }
 
+// From clip space to 0 to 1 across the view, y down.
+float2 ClipToTextureCoordinate(float2 clip) {
+  return 0.5 * float2(clip.x, -clip.y) + 0.5;
+}
+
+// From 0 to 1 across the view to a render target's coordinate: the target can be
+// larger than the view.
+float2 ViewToTextureCoordinate(float2 texcoord) {
+  return texcoord * g_psSystem.m_renderInfo.xy * g_psSystem.m_renderBuffer.zw;
+}
+
+// The view-space depth of a depth buffer value. inProjectionParam: m_projectionParam.
+float ReconstructViewZ(float inDepth, float4 inProjectionParam) {
+  return inProjectionParam.z / (inDepth - inProjectionParam.w);
+}
+
 // The view-space position of a depth buffer value. inScreenSpacePos: in clip
 // space, less m_cameraCenterOffset. inProjectionParam: m_projectionParam.
 float3 ReconstructViewPos2(float2 inScreenSpacePos, float inDepth, float4 inProjectionParam) {

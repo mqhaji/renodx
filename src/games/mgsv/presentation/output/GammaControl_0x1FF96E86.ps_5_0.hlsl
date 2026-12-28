@@ -3,25 +3,10 @@
 // to two more outputs, its color and the share of the scene it leaves, which the blend at Present
 // puts over the scene after ReShade's effects
 // (presentation/output/ui_compose.hpp).
+#include "../../rendering/game_shader_common.hlsli"
 #include "../../tonemap/tonemap.hlsli"
 #include "swap_chain_encoding.hlsli"
 
-// ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:22 2026
-
-// clang-format off
-cbuffer cPSSystem : register(b0)
-{
-  struct
-  {
-    float4 m_param;
-    float4 m_renderInfo;
-    float4 m_renderBuffer;
-    float4 m_dominantLightDir;
-  } g_psSystem : packoffset(c0);
-}
-// clang-format on
-
-SamplerState g_samplerLinear_Clamp_s : register(s11);
 Texture2D<float4> inImage : register(t0);
 // The UI layer (presentation/output/ui_layer.hpp): the UI's color, and in alpha
 // how much of the scene shows through it. Without UI it holds color 0 and alpha
@@ -32,13 +17,13 @@ Texture2D<float4> ui_layer : register(t1);
 Texture2D<float4> ui_tint : register(t2);
 
 void main(
-    float4 position: SV_Position0,
-    float2 texcoord: TEXCOORD0,
-    out float4 image: SV_Target0,
-    out float4 ui_color: SV_Target1,
-    out float4 ui_share: SV_Target2) {
-  const float2 uv = g_psSystem.m_renderBuffer.zw * (g_psSystem.m_renderInfo.xy * texcoord);
-  float4 scene = inImage.Sample(g_samplerLinear_Clamp_s, uv);
+    float4 position : SV_Position,
+    float2 texcoord : TEXCOORD0,
+    out float4 image : SV_Target0,
+    out float4 ui_color : SV_Target1,
+    out float4 ui_share : SV_Target2) {
+  const float2 uv = ViewToTextureCoordinate(texcoord);
+  float4 scene = inImage.Sample(g_samplerLinear_Clamp, uv);
 
   // The image holds the scene sRGB-encoded and not yet tone mapped, with what the game draws into it
   // after post-processing (target markers, overlay models), so those are tone mapped with it.
@@ -66,8 +51,8 @@ void main(
   float2 ui_size;
   ui_layer.GetDimensions(ui_size.x, ui_size.y);
   if (ui_size.x != 0.f) {
-    const float4 ui = ui_layer.SampleLevel(g_samplerLinear_Clamp_s, uv, 0.f);
+    const float4 ui = ui_layer.SampleLevel(g_samplerLinear_Clamp, uv, 0.f);
     ui_color.rgb = ui.rgb;
-    ui_share.rgb = ui.a * ui_tint.SampleLevel(g_samplerLinear_Clamp_s, uv, 0.f).rgb;
+    ui_share.rgb = ui.a * ui_tint.SampleLevel(g_samplerLinear_Clamp, uv, 0.f).rgb;
   }
 }

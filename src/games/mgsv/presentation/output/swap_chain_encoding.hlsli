@@ -4,21 +4,11 @@
 #ifndef SRC_GAMES_MGSV_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
 #define SRC_GAMES_MGSV_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
 
+#include "../../rendering/game_shader_common.hlsli"
 #include "../../shared.h"
 
-// clang-format off
-// The GammaControl draw's constants. The blend at Present binds a copy of them taken where the draw runs.
-cbuffer cPSObject : register(b5)
-{
-  struct
-  {
-    float4x4 m_viewWorld;
-    float4x4 m_world;
-    float4 m_useWeightCount;
-    float4 m_localParam[4];
-  } g_psObject : packoffset(c0);
-}
-// clang-format on
+// m_localParam holds the constants of the game's gamma curve, set for the
+// GammaControl draw. The blend at Present binds a copy taken where the draw runs.
 
 // The game's gamma curve with the Vanilla tone mapper, then gamma 2.2 for SDR or BT.2020 PQ for HDR.
 float3 EncodeForSwapChain(float3 color) {

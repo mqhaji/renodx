@@ -8,6 +8,8 @@
 #ifndef RENODX_GAMES_MGSV_BLOOM_HLSLI_
 #define RENODX_GAMES_MGSV_BLOOM_HLSLI_
 
+#include "../../shared.h"
+
 static const uint2 BLOOM_WORK_SIZE = uint2(246u, 138u);
 
 // Integral of a cubic B-spline. Its spread stays consistent between grid cells.
@@ -46,6 +48,16 @@ float3 SampleEnhancedBloom(Texture2D<float4> source, SamplerState linear_sampler
   const float3 c = source.SampleLevel(linear_sampler, float2(lower_uv.x, upper_uv.y), 0.f).rgb;
   const float3 d = source.SampleLevel(linear_sampler, upper_uv, 0.f).rgb;
   return lerp(lerp(a, b, upper_weight.x), lerp(c, d, upper_weight.x), upper_weight.y);
+}
+
+// Blends the Enhanced bloom into the encoded scene, in linear light.
+float3 BlendEnhancedBloom(float3 scene, Texture2D<float4> bloom, SamplerState linear_sampler, float2 uv) {
+  [branch]  // Zero strength also skips the four reconstruction samples.
+  if (CUSTOM_BLOOM_STRENGTH != 0.f) {
+    const float3 filtered_light = SampleEnhancedBloom(bloom, linear_sampler, uv);
+    scene = renodx::color::srgb::EncodeSafe(lerp(renodx::color::srgb::DecodeSafe(scene), filtered_light, CUSTOM_BLOOM_STRENGTH * 0.1f));
+  }
+  return scene;
 }
 
 #endif

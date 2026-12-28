@@ -3,9 +3,9 @@
 #include "bloom_native.hlsli"
 
 void main(
-    float4 v0: SV_Position0,
-    float2 v1: TEXCOORD0,
-    out float4 o0: SV_Target0) {
+    float4 position : SV_Position,
+    float2 clip_position : TEXCOORD0,
+    out float4 output : SV_Target0) {
   if (CUSTOM_BLOOM_TYPE >= 0.5f) {
     uint width, height;
     inImage.GetDimensions(width, height);
@@ -20,8 +20,8 @@ void main(
       // thousands of times diffuse white, into a wide saturated block, so each
       // channel is clipped first.
       const float ceiling = 100.f;
-      const float2 begin = floor(v0.xy) * scale;
-      const float2 end = (floor(v0.xy) + 1.f) * scale;
+      const float2 begin = floor(position.xy) * scale;
+      const float2 end = (floor(position.xy) + 1.f) * scale;
       [loop]  // Include partly covered source pixels at odd-resolution edges.
       for (int y = int(floor(begin.y)); y < int(ceil(end.y)); ++y) {
         const float row_weight = max(0.f, min(end.y, float(y + 1)) - max(begin.y, float(y)));
@@ -35,13 +35,13 @@ void main(
           weight_sum += weight;
         }
       }
-      o0 = sum / weight_sum;
+      output = sum / weight_sum;
       return;
     }
 
     // Later reductions integrate a cubic B-spline over each source pixel, so small
     // moving lights spread smoothly across the working grid.
-    const float2 center = (floor(v0.xy) + 0.5f) * scale;
+    const float2 center = (floor(position.xy) + 0.5f) * scale;
     const float2 begin = center - 2.f * scale;
     const float2 end = center + 2.f * scale;
     [loop]  // Keep the variable-size filter from being unrolled.
@@ -58,29 +58,15 @@ void main(
         weight_sum += weight;
       }
     }
-    o0 = sum / weight_sum;
+    output = sum / weight_sum;
     return;
   }
 
-  float4 r0, r1, r2;
-
-  r0.xy = v1.xy;
-  r0.z = -r0.y;
-  r0.xy = float2(0.5, 0.5) * r0.xz;
-  r0.xy = float2(0.5, 0.5) + r0.xy;
-  r0.zw = g_psObject.m_localParam[3].xy;
-  r1.xy = g_psObject.m_localParam[3].zw;
-  r0.xy = r1.xy * r0.xy;
-  r0.xy = r0.zw + r0.xy;
-  // The decompiler lost the four offsets; the DXBC uses (-1,-1), (1,-1), (-1,1), (1,1).
-  r1.xyzw = inImage.Sample(g_samplerLinear_Clamp_s, r0.xy, int2(-1, -1)).xyzw;
-  r2.xyzw = inImage.Sample(g_samplerLinear_Clamp_s, r0.xy, int2(1, -1)).xyzw;
-  r1.xyzw = r2.xyzw + r1.xyzw;
-  r2.xyzw = inImage.Sample(g_samplerLinear_Clamp_s, r0.xy, int2(-1, 1)).xyzw;
-  r1.xyzw = r2.xyzw + r1.xyzw;
-  r0.xyzw = inImage.Sample(g_samplerLinear_Clamp_s, r0.xy, int2(1, 1)).xyzw;
-  r0.xyzw = r1.xyzw + r0.xyzw;
-  r0.xyzw = r0.xyzw / float4(4, 4, 4, 4);
-  o0.xyzw = saturate(r0);
-  return;
+  // m_localParam[3]: the part of the image to read, its corner in xy and its size in zw.
+  const float2 uv = g_psObject.m_localParam[3].xy + ClipToTextureCoordinate(clip_position) * g_psObject.m_localParam[3].zw;
+  output = inImage.Sample(g_samplerLinear_Clamp, uv, int2(-1, -1));
+  output += inImage.Sample(g_samplerLinear_Clamp, uv, int2(1, -1));
+  output += inImage.Sample(g_samplerLinear_Clamp, uv, int2(-1, 1));
+  output += inImage.Sample(g_samplerLinear_Clamp, uv, int2(1, 1));
+  output = saturate(output / 4.0);
 }
