@@ -351,6 +351,8 @@ void OnPresent(
       mgsv::engine::motion_vectors::wanted.store(lighting_enabled || mgsv::reconstruction::state::IsEnabled(), std::memory_order_release);
       shadow_noise_frame = mgsv::lighting::shadows::noise_frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
       sun_beam_share = mgsv::engine::sky_state::Get().beam_share;
+      mgsv::engine::sky_state::forward_beam_share.store(sun_beam_share, std::memory_order_relaxed);
+      mgsv::atmosphere::sky::UpdateForwardAmbientLight(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));  // NOLINT(performance-no-int-to-ptr)
       selected_present = true;
     }
   }

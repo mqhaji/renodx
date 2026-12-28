@@ -147,10 +147,12 @@ enum class Entry : uint8_t {
   // The sky's state (engine/sky_state.hpp): the context hook, the getter whose
   // read of the context checks the cloudiness offset, the three setter hooks,
   // the hook that reads the sun's and moon's light color, the hook that gives
-  // the light's deferred pass its share of that color, and the hook that
-  // reads the fog's exposure. The last two setters' bytes run to their
-  // stores, which tell them from their siblings; the light color update's run
-  // to its store of the color at the controller's start, which the hook reads.
+  // the light's deferred pass its share of that color, the two that give it to
+  // models and particles drawn forward, the hook on the ambient light found
+  // for those, and the hook that reads the fog's exposure. The last two weather
+  // setters' bytes run to their stores, which tell them from their siblings;
+  // the light color update's run to its store of the color at the controller's
+  // start, which the hook reads.
   SKY_DRAW_CONTEXT_PARAMETERS,
   SKY_DRAW_CONTEXT_PARAMETERS_RETURN,
   SKY_RAYLEIGH_HEIGHT,
@@ -159,6 +161,9 @@ enum class Entry : uint8_t {
   SKY_LIGHT_SUN_SCALE_SET,
   DIRECTIONAL_LIGHT_UPDATE_COLOR,
   DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS,
+  DIRECTIONAL_LIGHT_FORWARD_PARAMETERS,
+  DIRECTIONAL_LIGHT_PRIMITIVE_PARAMETERS,
+  APPROXIMATED_LIGHT_SET_SEARCH_RESULT,
   FOG_EXTERNAL_PARAMETERS,
   // The loaded location, for the sky's aerosols: the script variables'
   // getter, whose load leads to the variables.
@@ -347,6 +352,9 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::SKY_LIGHT_SUN_SCALE_SET, .name = "tpp::ef::atmosphere::TppAtmosphereJob::SetSkyLightSunScale", .rva = 0x6B4990u, .bytes = "48 8B C4 56 57 41 56 48 83 EC 50 48 C7 40 B8 FE FF FF FF 48 89 58 10 48 89 68 18 0F 29 70 D8 49 8B D8 0F 28 F1 48 8B F9 48 81 C1 88 00 00 00 48 89 48 C0 48 8D 50 C8 E8 ?? ?? ?? ?? 90 48 8B D3 48 8D 8C 24 88 00 00 00 E8 ?? ?? ?? ?? 90 48 8D 8C 24 88 00 00 00 E8 ?? ?? ?? ?? 84 C0 74 1D E8 ?? ?? ?? ?? 48 8B C8 E8 ?? ?? ?? ?? 48 8B D0 48 8D 8C 24 88 00 00 00 E8 ?? ?? ?? ?? 33 DB 39 9F D8 00 00 00 76 69 49 BE FF FF FF FF FF FF 00 00 48 8B 87 E0 00 00 00 48 8B 34 D8 48 8D 54 24 70 48 8D 8C 24 88 00 00 00 E8 ?? ?? ?? ?? 48 8B 86 B0 01 00 00 48 33 44 24 70 49 85 C6 75 27 F3 0F 10 86 C0 01 00 00 0F 2E C6 74 1A F3 0F 11 B6 C0 01 00 00"},
     {.entry = Entry::DIRECTIONAL_LIGHT_UPDATE_COLOR, .name = "tpp::ef::atmosphere::impl::DirectionalLightController::UpdateGrDirectionalLightColor", .rva = 0x79CE70u, .bytes = "4C 8B DC 49 89 5B 20 57 48 81 EC E0 00 00 00 41 0F 29 73 E8 41 0F 29 7B D8 45 0F 29 43 C8 45 0F 29 5B 98 45 0F 29 63 88 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 60 0F 28 8A 80 00 00 00 F3 0F 10 3D ?? ?? ?? ?? F3 44 0F 10 A2 00 01 00 00 45 0F 29 4B B8 45 0F 29 53 A8 45 0F 57 C0 0F 59 0D ?? ?? ?? ?? 48 8B DA 48 8B F9 44 0F 28 D1 0F 28 C1 44 0F 29 44 24 30 0F C6 C1 55 44 0F C6 D1 AA 0F C6 C9 00 44 0F 58 D0 0F 28 C7 44 0F 58 D1 F3 0F 59 81 90 00 00 00 E8 ?? ?? ?? ?? F3 0F 10 B7 94 00 00 00 44 0F 28 D8 0F 28 C6 F3 0F 59 C7 E8 ?? ?? ?? ?? F3 0F 5C 35 ?? ?? ?? ?? 44 0F 28 C8 F3 0F 59 F7 0F 28 C6 E8 ?? ?? ?? ?? 45 0F 2F D3 F3 0F 10 3D ?? ?? ?? ?? 41 0F 28 CB 0F 57 D2 0F 28 F7 0F 28 E8 F3 0F 10 9B B0 00 00 00 F3 0F 10 25 ?? ?? ?? ?? F3 41 0F 5C C9 73 2D 0F 2F CC 76 28 41 0F 28 C3 F3 41 0F 5C C2 F3 0F 5E C1 F3 0F 5C F0 0F 2F F2 73 03 0F 28 F2 0F 28 C7 F3 0F 5C C6 0F 2F C2 73 03 0F 28 F7 45 0F 2F D1 41 0F 28 C1 0F 28 CF F3 0F 5C C5 73 2B 0F 2F C4 76 26 F3 45 0F 5C CA F3 44 0F 5E C8 F3 41 0F 5C C9 0F 2F CA 73 03 0F 28 CA 0F 28 C7 F3 0F 5C C1 0F 2F C2 73 03 0F 28 CF F3 0F 10 25 ?? ?? ?? ?? 44 0F 28 94 24 90 00 00 00 44 0F 28 8C 24 A0 00 00 00 0F 2F F4 0F 28 C7 F3 0F 5C C1 F3 0F 59 D8 77 22 0F 2F F3 77 1D 0F 2F DC 76 0C C7 87 C8 00 00 00 02 00 00 00 EB 16 C7 87 C8 00 00 00 00 00 00 00 EB 0A C7 87 C8 00 00 00 01 00 00 00 F7 83 2C 01 00 00 00 02 00 00 74 7A 4C 8B 93 F8 00 00 00 48 8B 83 D0 00 00 00 4C 8B 8B D8 00 00 00 48 8B 8B C0 00 00 00 48 8B 93 C8 00 00 00 48 89 44 24 50 4D 85 D2 0F 84 32 01 00 00 4D 85 C9 0F 84 29 01 00 00 F3 41 0F 10 99 E0 01 00 00 0F B7 C2 48 C1 E9 30 44 8B C1 48 C1 EA 10 49 8B CA 45 6B C0 3C 44 03 C0 0F B7 C2 48 8D 54 24 30 45 6B C0 3C 44 03 C0 E8 ?? ?? ?? ?? 44 0F 28 44 24 30 E9 ?? ?? ?? ?? 8B 87 C8 00 00 00 83 F8 02 75 13 44 0F 28 C3 45 0F C6 C0 00 44 0F 59 43 70 E9 ?? ?? ?? ?? 83 F8 01 0F 85 C2 00 00 00 48 89 B4 24 00 01 00 00 48 8B B3 D8 00 00 00 0F 57 C9 0F 28 86 10 01 00 00 0F C6 C0 55 0F 5C C8 41 0F 28 C3 F3 0F 5C C1 0F 2F C2 73 04 44 0F 28 D9 F3 0F 10 93 90 00 00 00 4C 8D 4B 50 48 8D 4C 24 40 41 0F 28 CB 48 89 74 24 20 E8 ?? ?? ?? ?? F3 0F 10 9E E0 01 00 00 48 8B B4 24 00 01 00 00 F3 0F 10 E6 F3 0F 5C FB 0F C6 E4 00 0F 59 64 24 40 0F 28 D4 0F 59 D4 0F 28 CA 0F 28 C2 0F C6 C2 55 0F C6 CA AA 0F C6 D2 00 0F 58 C8 0F 58 CA 0F 51 C1 F3 44 0F 10 C0 F3 0F 10 C3 0F C6 C0 00 45 0F C6 C0 00 44 0F 59 43 60 44 0F 59 C0 F3 0F 10 C7 0F C6 C0 00 0F 59 C4 44 0F 58 C0 44 0F 29 44 24 30 48 8B 8F 80 00 00 00 F3 41 0F 10 C4 48 8D 54 24 40 0F C6 C0 00 41 0F 59 C0 0F 29 44 24 40 E8 ?? ?? ?? ?? 0F 28 44 24 30 B0 01 0F 29 07"},
     {.entry = Entry::DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS, .name = "fox::gr::dg::DirectionalLightSource::SetShaderParametersForDeferred", .rva = 0x26D6A0u, .bytes = "48 8B C4 48 89 58 10 48 89 78 20 55 48 8D 68 98 48 81 EC 60 01 00 00 0F 29 70 E8 0F 29 78 D8 44 0F 29 40 C8 44 0F 29 48 B8 44 0F 29 50 A8 44 0F 29 58 98 44 0F 29 60 88 44 0F 29 A8 78 FF FF FF 44 0F 29 B0 68 FF FF FF 44 0F 29 B8 58 FF FF FF 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 B0 0F 57 C9 C7 44 24 2C FF FF FF FF 33 C0 41 F7 40 54 00 04 00 00 48 89 44 24 20 89 44 24 28 41 0F 5C 48 60 49 8B D8 48 8B F9 0F 28 D1 0F 28 C1 0F C6 D1 55 0F C6 C1 00 0F C6 C9 AA 0F 59 92 D0 02 00 00 0F 59 8A E0 02 00 00 0F 59 82 C0 02 00 00 0F 58 D0 0F 58 D1 0F 28 4C 24 20 0F 55 CA 0F 57 C0 0F 54 44 24 20 48 89 44 24 20 89 44 24 28 C7 44 24 2C FF FF FF FF 0F 28 54 24 20 0F 56 C8 0F 28 05 ?? ?? ?? ?? 0F 29 4C 24 60 41 0F 59 40 30 F3 41 0F 10 88 C0 00 00 00 0F 55 D0 0F C6 C9 00 0F 57 C0 0F 54 4C 24 20 0F 56 D1 0F 57 C9 0F 29 54 24 20 F3 41 0F 10 90 C4 00 00 00 0F 14 D0 0F 14 D1 0F 29 54 24 40 74 0B F3 41 0F 10 90 D4 00 00 00 EB 03 0F 57 D2"},
+    {.entry = Entry::DIRECTIONAL_LIGHT_FORWARD_PARAMETERS, .name = "fox::gr::dg::DirectionalLightSource::SetShaderParametersForForward", .rva = 0x26E7B0u, .bytes = "40 53 48 83 EC 60 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 50 F3 0F 10 8A D0 00 00 00 33 C0 F7 42 54 00 04 00 00 C7 44 24 2C FF FF FF FF 48 89 44 24 20 89 44 24 28 0F C6 C9 00 0F 28 44 24 20 48 8B D9 0F 54 C8 0F 55 42 60 0F 56 C8 0F 29 4C 24 30 74 0A F3 0F 10 8A D4 00 00 00 EB 03 0F 57 C9 0F 28 05 ?? ?? ?? ?? 48 89 44 24 20 89 44 24 28 C7 44 24 2C FF FF FF FF 0F C6 C9 00 45 33 C9 0F 59 42 30"},
+    {.entry = Entry::DIRECTIONAL_LIGHT_PRIMITIVE_PARAMETERS, .name = "fox::gr::dg::DirectionalLightSource::SetShaderParametersForPrimitive", .rva = 0x26E8E0u, .bytes = "40 53 48 83 EC 60 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 50 F3 0F 10 8A D0 00 00 00 33 C0 F7 42 54 00 04 00 00 C7 44 24 2C FF FF FF FF 48 89 44 24 20 89 44 24 28 0F 57 C0 0F C6 C9 00 0F 5C 42 60 0F 28 54 24 20 0F 54 4C 24 20 48 8B D9 0F 55 D0 0F 56 D1 0F 29 54 24 30 74 0A F3 0F 10 8A D4 00 00 00 EB 03 0F 57 C9 0F 28 05 ?? ?? ?? ?? 48 89 44 24 20 89 44 24 28 C7 44 24 2C FF FF FF FF 0F C6 C9 00 45 33 C9 0F 59 42 30"},
+    {.entry = Entry::APPROXIMATED_LIGHT_SET_SEARCH_RESULT, .name = "fox::gr::dg::ApproximatedLight::SetLightSearchResult", .rva = 0x2DF000u, .bytes = "4C 8B DC 49 89 73 20 55 48 8B EC 48 81 EC 80 00 00 00 0F 29 74 24 70 0F 29 7C 24 60 45 0F 29 43 C8 45 0F 29 4B B8 45 0F 29 53 A8 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 A0 0F 28 A2 C0 00 00 00 0F 28 AA D0 00 00 00"},
     {.entry = Entry::FOG_EXTERNAL_PARAMETERS, .name = "tpp::ef::impl::GetExternalParameters", .rva = 0x6BA860u, .bytes = "48 8B C4 55 57 41 56 48 8D A8 98 FE FF FF 48 81 EC 50 02 00 00"},
     {.entry = Entry::SCRIPT_VARS_GET, .name = "tpp::gm::GetScriptVars", .rva = 0x9AA930u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
     {.entry = Entry::SCRIPT_VARS, .name = "tpp::gm::impl::g_scriptVars", .rva = 0x2C16920u},
@@ -571,9 +579,12 @@ enum class Field : uint8_t {
   DIRECTIONAL_LIGHT_MOON_HOLD_ANGLE,
   DIRECTIONAL_LIGHT_SOURCE,
 
-  // A directional light's parameter block as its deferred pass reads it.
+  // A directional light's parameter block as its passes read it.
   LIGHT_COLOR,
   LIGHT_DIRECTIONAL_LAST_READ,
+
+  // The light found for an object drawn forward.
+  APPROXIMATED_LIGHT_AMBIENT_MEAN,
 
   SKY_DRAW_CONTEXT_LIGHT_DIRECTION,
   SKY_DRAW_CONTEXT_CLOUDINESS,
@@ -724,7 +735,10 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
 
     // A directional light's parameter block (fox::gr::dg::DirectionalLightSource).
     {.field = Field::LIGHT_COLOR, .name = "light parameter block: color", .value = 0x30u, .source = Entry::DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS, .instruction = 0xE9u, .position = 4u, .size = 1u},
-    {.field = Field::LIGHT_DIRECTIONAL_LAST_READ, .name = "light parameter block: last value a directional light's deferred pass reads", .value = 0xD4u, .source = Entry::DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS, .instruction = 0x127u, .position = 5u, .size = 4u},
+    {.field = Field::LIGHT_DIRECTIONAL_LAST_READ, .name = "light parameter block: last value a directional light's passes read", .value = 0xD4u, .source = Entry::DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS, .instruction = 0x127u, .position = 5u, .size = 4u},
+
+    // The light found for an object drawn forward (fox::gr::dg::ApproximatedLight).
+    {.field = Field::APPROXIMATED_LIGHT_AMBIENT_MEAN, .name = "approximated light: mean of the ambient light from above and below, after half their difference at its start", .value = 0x10u, .source = Entry::APPROXIMATED_LIGHT_SET_SEARCH_RESULT, .instruction = 0xBDu, .position = 3u, .size = 1u},
 
     // fox::gr::SkyDrawContext.
     {.field = Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, .name = "sky draw context: direction the sun's light travels, or the moon's while the sun is down", .value = 0x100u, .source = Entry::SKY_DRAW_CONTEXT_PARAMETERS, .instruction = 0x2Fu, .position = 4u, .size = 4u},

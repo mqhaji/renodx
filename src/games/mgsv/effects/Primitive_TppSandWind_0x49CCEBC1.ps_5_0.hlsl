@@ -3,7 +3,9 @@
 // The game's sand that the wind blows along the ground (Primitive_TppSandWind.shdr),
 // drawn over the screen where the G-buffer has the sand material.
 //
-// Mod edit: ApplyTppTonemap skips the game's curve when RenoDX tone mapping is on.
+// Mod edits: ApplyTppTonemap skips the game's curve when RenoDX tone mapping is on,
+// and the sand gets the whole sun, not the share the closed sky leaves
+// (engine/sky_state.hpp): its ambient light is a constant.
 
 #include "../rendering/game_shader_common.hlsli"
 #include "../tonemap/tonemap.hlsli"
@@ -87,7 +89,7 @@ void main(
 
   const float ln = saturate(dot(g_psObject.m_localParam[0].xyz, normal));
   const float3 ambient = g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz;
-  float3 color = intensity * float3(1, 0.5, 0.15) * (ln * (g_psObject.m_localParam[1].xyz * g_psScene.m_exposure.z) + ambient);
+  float3 color = intensity * float3(1, 0.5, 0.15) * (ln * (g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE * g_psScene.m_exposure.z) + ambient);
 
   const float far_sand = wind_pattern * facing;
   const float low_sand = 0.5 * flow.x * (flow.y - flow.y * facing);

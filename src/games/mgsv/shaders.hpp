@@ -250,7 +250,6 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x5333C257,
               .code = __0x5333C257,
               .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
-              .on_inject = [](auto*) { return false; },
               .on_draw = [](auto* cmd_list) {
                 mgsv::atmosphere::clouds::BindSceneCopy(cmd_list);
                 return true; },
@@ -263,7 +262,6 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .crc32 = 0x22DC672A,
               .code = __0x22DC672A,
               .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
-              .on_inject = [](auto*) { return false; },
               .on_draw = [](auto* cmd_list) {
                 mgsv::atmosphere::clouds::OnCloudDraw(cmd_list);
                 return true; },
@@ -614,6 +612,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       {0x51BA0392, __0x52398872},  // Primitive_Tpp24hOcean
       {0x0092C258, __0xC15B18F4},  // Primitive_TppBaseOcean
       {0xCC05FAFC, __0x49CCEBC1},  // Primitive_TppSandWind
+      {0x5F1C8F6B, __0xA23B6204},  // Primitive_TppFxSmoke_Sandstorm
       {0x91C4A87A, __0xC4B7795C},  // tpp3dfw_Wormhole
       {0xC4BE6ECB, __0x2B7E283E},  // tpp3dfw_WormholeForBigThings
       {0xE9351D6A, __0x2B479DA0},  // tpp3dfw_WormholeBigThingsMoving

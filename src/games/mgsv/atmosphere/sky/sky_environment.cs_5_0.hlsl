@@ -36,7 +36,10 @@
 // light its surfaces get. Texel 13: that ground's unexposed light, which the
 // next fill draws under the horizon. Texel 14: the unexposed light of the sea
 // under Mother Base's platforms, which takes the ground's place there; alpha is
-// the world height below which it does.
+// the world height below which it does. Texels 15 and 16: per channel, the map's
+// light over the game's sky light on a surface that faces up and on one that
+// faces down, which the engine's ambient light for what it draws forward takes
+// (UpdateForwardAmbientLight in environment.hpp); 1 until the game's is known.
 
 #include "../clouds/cloud_march.hlsli"
 #include "../clouds/cloud_shadow.hlsli"
@@ -120,6 +123,8 @@ cbuffer EnvironmentPass : register(b11) {
   // Texel 14's alpha (SEA_LIGHT_HEIGHT in environment.hpp), or below
   // every surface on maps without platforms over the sea.
   float environment_sea_light_height;
+  // The share of the sun's or moon's light in the cloud draw's object constants.
+  float cloud_sun_share;
 }
 
 // The cloud draw's inLowEnergyTexture, inPotentialTexture and g_tex_fog.
@@ -177,6 +182,12 @@ void ShBasis(float3 d, out float basis[9]) {
   basis[6] = 0.315392 * (3.0 * d.z * d.z - 1.0);
   basis[7] = 1.092548 * d.x * d.z;
   basis[8] = 0.546274 * (d.x * d.x - d.y * d.y);
+}
+
+// One channel of a light in the game's sky light form, from the last two rows of
+// its matrix, on a surface that faces up (x) and on one that faces down (y).
+float2 GetLevelLight(float4 row_up, float4 row_constant) {
+  return row_up.z + row_constant.w + float2(1.0, -1.0) * (row_up.w + row_constant.z);
 }
 
 // The fog's light (rgb, at the engine's fog exposure) and transmittance (a) along a
@@ -241,7 +252,7 @@ float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_l
     // mesh, at 11.25 degree steps from 11.25 degrees (1 at 56.25).
     const float dome_alpha = saturate((asin(saturate(to_dome.y / dome.y)) - 0.19634954) / 0.78539816);
     const float2 marched = CloudMarch(low_energy_noise, potential_noise, linear_wrap, cloud_materials, m_eyepos.xyz + to_dome, direction, dome_alpha);
-    const float3 clouds = CloudColor(cloud_materials, object_rows[10].xyz, m_exposure.z, direction, marched.x, fog, SkyChange(sky_change, linear_clamp, direction));
+    const float3 clouds = CloudColor(cloud_materials, object_rows[10].xyz / cloud_sun_share, m_exposure.z, direction, marched.x, fog, SkyChange(sky_change, linear_clamp, direction));
     color = lerp(color, clouds, dome_alpha * (1.0 - marched.y));
   }
   return color;
@@ -305,15 +316,22 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
                      + (SEA_ALBEDO + 0.02 + 0.33 * pow(1.0 - sun_height, 3.0)) * (1.0 - 0.8 * sun_height) * sun_level;
   environment_level[uint2(14, 0)] = float4(sea / max(m_exposure.z, 1e-20), environment_sea_light_height);
 
-  // v = (0, 0, 1, 1): rows 2 and 3, columns 2 and 3. Exposed like the map.
-  const float3 game_level = float3(dot(game_sky_light[2].zw + game_sky_light[3].zw, 1.0),
-                                   dot(game_sky_light[6].zw + game_sky_light[7].zw, 1.0),
-                                   dot(game_sky_light[10].zw + game_sky_light[11].zw, 1.0))
-                            * m_exposure.z;
-  environment_level[uint2(0, 0)] = float4(game_level / max(drawn_level, 1e-20), any(game_level > 0.0) ? 1.0 : 0.0);
+  // The game's sky light on level surfaces; exposed like the map in the first.
+  float3 game_up;
+  float3 game_down;
+  [unroll]
+  for (uint game_channel = 0u; game_channel < 3u; ++game_channel) {
+    const float2 level = GetLevelLight(game_sky_light[4u * game_channel + 2u], game_sky_light[4u * game_channel + 3u]);
+    game_up[game_channel] = level.x;
+    game_down[game_channel] = level.y;
+  }
+  const bool game_known = any(game_up > 0.0);
+  environment_level[uint2(0, 0)] = float4(game_up * m_exposure.z / max(drawn_level, 1e-20), game_known ? 1.0 : 0.0);
   // The irradiance's quadratic form (Ramamoorthi and Hanrahan 2001), over pi
   // and unexposed like the game's.
   const float scale = 1.0 / (SKY_PI * max(m_exposure.z, 1e-20));
+  float3 light_up;
+  float3 light_down;
   [unroll]
   for (uint channel = 0u; channel < 3u; ++channel) {
     const float4 l00_l1 = float4(light[0][channel], light[1][channel], light[2][channel], light[3][channel]) * scale;
@@ -321,7 +339,19 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
     const uint row = 1u + channel * 4u;
     environment_level[uint2(row, 0)] = float4(0.429043 * l2[4], 0.429043 * l2[0], 0.429043 * l2[3], 0.511664 * l00_l1.w);
     environment_level[uint2(row + 1u, 0)] = float4(0.429043 * l2[0], -0.429043 * l2[4], 0.429043 * l2[1], 0.511664 * l00_l1.y);
-    environment_level[uint2(row + 2u, 0)] = float4(0.429043 * l2[3], 0.429043 * l2[1], 0.743125 * l2[2], 0.511664 * l00_l1.z);
-    environment_level[uint2(row + 3u, 0)] = float4(0.511664 * l00_l1.w, 0.511664 * l00_l1.y, 0.511664 * l00_l1.z, 0.886227 * l00_l1.x - 0.247708 * l2[2]);
+    const float4 row_up = float4(0.429043 * l2[3], 0.429043 * l2[1], 0.743125 * l2[2], 0.511664 * l00_l1.z);
+    const float4 row_constant = float4(0.511664 * l00_l1.w, 0.511664 * l00_l1.y, 0.511664 * l00_l1.z, 0.886227 * l00_l1.x - 0.247708 * l2[2]);
+    environment_level[uint2(row + 2u, 0)] = row_up;
+    environment_level[uint2(row + 3u, 0)] = row_constant;
+    const float2 level = GetLevelLight(row_up, row_constant);
+    light_up[channel] = level.x;
+    light_down[channel] = level.y;
   }
+  // At most 16 times, for a channel the game's sky leaves dark, and from below
+  // within a quarter and four times the change from above, as the ambient light
+  // on the ground is (lighting/indirect/compose/gtvbgi_add.cs_5_0.hlsl).
+  const float3 change_up = game_known ? min(max(light_up, 0.0) / max(game_up, 1e-20), 16.0) : 1.0;
+  const float3 change_down = game_known ? clamp(max(light_down, 0.0) / max(game_down, 1e-20), 0.25 * change_up, 4.0 * change_up) : 1.0;
+  environment_level[uint2(15, 0)] = float4(change_up, 1.0);
+  environment_level[uint2(16, 0)] = float4(change_down, 1.0);
 }

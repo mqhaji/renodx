@@ -31,9 +31,11 @@
 // pi and the body's lux. A third keeps the exposure the engine gives the fog,
 // for the fog's passes and the sky environment map. Two more keep the
 // weather's cloudiness as it is set and, while the physical sky is drawn, the
-// share of the sun's and moon's light it leaves on surfaces. A sixth gives
-// the light's deferred pass that share, and a seventh keeps the light and
-// its color, so the sky can pass on what was taken (WithheldLight).
+// share of the sun's and moon's light it leaves on surfaces. Three give
+// the light's deferred pass and the draws lit forward that share, and one
+// keeps the light and its color, so the sky can pass on what was taken
+// (WithheldLight). The last makes the ambient light the engine finds for
+// each object drawn forward follow the physical sky (AmbientChange).
 namespace mgsv::engine::sky_state {
 
 inline constexpr std::array REQUIRED_ENTRIES = {
@@ -45,13 +47,16 @@ inline constexpr std::array REQUIRED_ENTRIES = {
     Entry::SKY_LIGHT_SUN_SCALE_SET,
     Entry::DIRECTIONAL_LIGHT_UPDATE_COLOR,
     Entry::DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS,
+    Entry::DIRECTIONAL_LIGHT_FORWARD_PARAMETERS,
+    Entry::DIRECTIONAL_LIGHT_PRIMITIVE_PARAMETERS,
+    Entry::APPROXIMATED_LIGHT_SET_SEARCH_RESULT,
     Entry::FOG_EXTERNAL_PARAMETERS,
     Entry::SCRIPT_VARS_GET,
     Entry::SCRIPT_VARS,
     Entry::SEND_LOCATION_AND_MISSION_CODE,
 };
 inline constexpr std::array REQUIRED_FIELDS = {Field::SKY_DRAW_CONTEXT_LIGHT_DIRECTION, Field::SKY_DRAW_CONTEXT_CLOUDINESS, Field::SKY_DRAW_CONTEXT_INTENSITY,
-                                               Field::DIRECTIONAL_LIGHT_SOURCE, Field::LIGHT_PARAMETERS, Field::LIGHT_COLOR, Field::LIGHT_DIRECTIONAL_LAST_READ,
+                                               Field::DIRECTIONAL_LIGHT_SOURCE, Field::LIGHT_PARAMETERS, Field::LIGHT_COLOR, Field::LIGHT_DIRECTIONAL_LAST_READ, Field::APPROXIMATED_LIGHT_AMBIENT_MEAN,
                                                Field::FOG_EXTERNAL_PARAMETERS_EXPOSURE, Field::SCRIPT_VARS_LOCATION, Field::VIEWPORT_VIEW};
 inline constexpr Requirement REQUIREMENT = {.feature = "Sky", .entries = REQUIRED_ENTRIES, .fields = REQUIRED_FIELDS};
 
@@ -100,6 +105,20 @@ inline constexpr float DECK_BEAM_SHARE = 1.f / 256.f;
 // being drawn does not snap the light on surfaces.
 inline constexpr float BEAM_SHARE_STEP = 1.0625f;
 
+// The share of the sun's or moon's light in the draws lit forward, set once
+// per Present with shader_injection.sun_beam_share, so the ports that need the
+// whole light (clouds, river reflections) can undo it.
+inline std::atomic<float> forward_beam_share = 1.f;
+
+// Per channel, the physical sky's light over the game's sky light on a surface
+// that faces up and on one that faces down.
+struct AmbientChange {
+  std::array<float, 3> up = {1.f, 1.f, 1.f};
+  std::array<float, 3> down = {1.f, 1.f, 1.f};
+
+  bool operator==(const AmbientChange&) const = default;
+};
+
 // Small enough not to show, large enough that walking does not recompute the
 // sky's tables every frame.
 inline constexpr float CAMERA_HEIGHT_STEP = 25.f;
@@ -110,6 +129,8 @@ using SkyDrawParameters = uint32_t*(__fastcall*)(void* plugin, uint32_t* result,
 using WeatherSetter = void(__fastcall*)(void* job, float value, void* name, void* extra);
 using UpdateLightColor = bool(__fastcall*)(void* controller, void* context);
 using LightParameters = void(__fastcall*)(void* dg, void* viewport, const uint8_t* light);
+using ForwardLightParameters = void(__fastcall*)(void* dg, const uint8_t* light, void* viewport);
+using SetLightSearchResult = void(__fastcall*)(float* approximated_light, const void* found);
 using FogParameters = void(__fastcall*)(void* viewport, void* fog, float light_scale, uint8_t* external);
 
 // The hooked functions.
@@ -120,6 +141,9 @@ struct Originals {
   WeatherSetter set_sky_light_sun_scale = nullptr;
   UpdateLightColor update_light_color = nullptr;
   LightParameters deferred_light_parameters = nullptr;
+  ForwardLightParameters forward_light_parameters = nullptr;
+  ForwardLightParameters primitive_light_parameters = nullptr;
+  SetLightSearchResult set_light_search_result = nullptr;
   FogParameters fog_parameters = nullptr;
 };
 
@@ -137,6 +161,7 @@ static std::atomic<uint32_t> calls_in_flight = 0u;
 
 static std::mutex state_mutex;
 static State state;
+static AmbientChange ambient_change;
 static std::atomic<float> sky_color_sun_scale = 1.f;
 static std::atomic<float> fog_exposure = 0.f;
 static std::atomic<float> weather_cloudiness = 0.f;
@@ -179,27 +204,78 @@ static void __fastcall HookSetSkyLightSunScale(void* job, float scale, void* nam
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
-// Called ahead of each directional light's deferred pass. The sun's and
-// moon's gets a copy of its parameter block with the share left; draws lit
-// forward (particles, clouds, water) read the block itself and keep it whole.
+// As much of a directional light's parameter block as the engine reads, with
+// aligned loads.
+struct alignas(16) LightBlock {
+  std::array<uint8_t, Value(Field::LIGHT_DIRECTIONAL_LAST_READ) + sizeof(float)> bytes;
+};
+
+// The sun's and moon's light with a share of its color, copied to scaled; any
+// other light as it is.
+static const uint8_t* ScaleWeatherLight(const uint8_t* light, float share, LightBlock* scaled) {
+  if (light != weather_light.load(std::memory_order_relaxed)) return light;
+  std::memcpy(scaled->bytes.data(), light, scaled->bytes.size());
+  std::array<float, 3> color;
+  std::memcpy(color.data(), light + Value(Field::LIGHT_COLOR), sizeof(color));
+  for (float& channel : color) {
+    channel *= share;
+  }
+  std::memcpy(scaled->bytes.data() + Value(Field::LIGHT_COLOR), color.data(), sizeof(color));
+  return scaled->bytes.data();
+}
+
+// Called ahead of each directional light's deferred pass.
 static void __fastcall HookDeferredLightParameters(void* dg, void* viewport, const uint8_t* light) {
   calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
-  // The engine reads this much of the block, with aligned loads.
-  alignas(16) std::array<uint8_t, Value(Field::LIGHT_DIRECTIONAL_LAST_READ) + sizeof(float)> scaled;
-  const bool is_weather_light = light == weather_light.load(std::memory_order_relaxed);
-  if (is_weather_light) {
-    std::memcpy(scaled.data(), light, scaled.size());
-    std::array<float, 3> color;
-    std::memcpy(color.data(), light + Value(Field::LIGHT_COLOR), sizeof(color));
-    {
-      const std::scoped_lock lock(state_mutex);
-      for (float& channel : color) {
-        channel *= state.beam_share;
-      }
-    }
-    std::memcpy(scaled.data() + Value(Field::LIGHT_COLOR), color.data(), sizeof(color));
+  float share;
+  {
+    const std::scoped_lock lock(state_mutex);
+    share = state.beam_share;
   }
-  hooks.originals.deferred_light_parameters(dg, viewport, is_weather_light ? scaled.data() : light);
+  LightBlock scaled;
+  hooks.originals.deferred_light_parameters(dg, viewport, ScaleWeatherLight(light, share, &scaled));
+  calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+}
+
+// Called once per view ahead of the models drawn forward (glass, clouds).
+static void __fastcall HookForwardLightParameters(void* dg, const uint8_t* light, void* viewport) {
+  calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+  LightBlock scaled;
+  hooks.originals.forward_light_parameters(dg, ScaleWeatherLight(light, forward_beam_share.load(std::memory_order_relaxed), &scaled), viewport);
+  calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+}
+
+// Likewise ahead of the particles, liquids and rivers.
+static void __fastcall HookPrimitiveLightParameters(void* dg, const uint8_t* light, void* viewport) {
+  calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+  LightBlock scaled;
+  hooks.originals.primitive_light_parameters(dg, ScaleWeatherLight(light, forward_beam_share.load(std::memory_order_relaxed), &scaled), viewport);
+  calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+}
+
+// Called from jobs for each object drawn forward, with the light found where it
+// is. Its ambient light is two colors, from above and from below, stored as
+// half their difference and their mean. The game takes them from its light
+// probes there, or from its sky; both follow the sky's change.
+static void __fastcall HookSetLightSearchResult(float* approximated_light, const void* found) {
+  calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+  hooks.originals.set_light_search_result(approximated_light, found);
+  AmbientChange change;
+  {
+    const std::scoped_lock lock(state_mutex);
+    change = ambient_change;
+  }
+  // Without a change the game's values stay as they are, unrounded.
+  if (change != AmbientChange{}) {
+    float* const half_difference = approximated_light;
+    float* const mean = approximated_light + (Value(Field::APPROXIMATED_LIGHT_AMBIENT_MEAN) / sizeof(float));
+    for (size_t channel = 0u; channel < 3u; ++channel) {
+      const float up = (mean[channel] + half_difference[channel]) * change.up[channel];
+      const float down = (mean[channel] - half_difference[channel]) * change.down[channel];
+      half_difference[channel] = (up - down) * 0.5f;
+      mean[channel] = (up + down) * 0.5f;
+    }
+  }
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
@@ -310,6 +386,9 @@ static auto Detours() {
                     renodx::utils::detour::Function(&hooks.originals.set_sky_light_sun_scale, HookSetSkyLightSunScale),
                     renodx::utils::detour::Function(&hooks.originals.update_light_color, HookUpdateLightColor),
                     renodx::utils::detour::Function(&hooks.originals.deferred_light_parameters, HookDeferredLightParameters),
+                    renodx::utils::detour::Function(&hooks.originals.forward_light_parameters, HookForwardLightParameters),
+                    renodx::utils::detour::Function(&hooks.originals.primitive_light_parameters, HookPrimitiveLightParameters),
+                    renodx::utils::detour::Function(&hooks.originals.set_light_search_result, HookSetLightSearchResult),
                     renodx::utils::detour::Function(&hooks.originals.fog_parameters, HookFogParameters)};
 }
 
@@ -335,6 +414,12 @@ inline void ReadCameraHeight(uintptr_t viewport) {
 inline State Get() {
   const std::scoped_lock lock(internal::state_mutex);
   return internal::state;
+}
+
+// For the objects drawn forward from now on.
+inline void SetAmbientChange(const AmbientChange& change) {
+  const std::scoped_lock lock(internal::state_mutex);
+  internal::ambient_change = change;
 }
 
 // What the engine multiplies the fog's light by where it multiplies a
@@ -371,6 +456,9 @@ inline bool Install() {
       .set_sky_light_sun_scale = reinterpret_cast<internal::WeatherSetter>(Address(Entry::SKY_LIGHT_SUN_SCALE_SET)),
       .update_light_color = reinterpret_cast<internal::UpdateLightColor>(Address(Entry::DIRECTIONAL_LIGHT_UPDATE_COLOR)),
       .deferred_light_parameters = reinterpret_cast<internal::LightParameters>(Address(Entry::DIRECTIONAL_LIGHT_DEFERRED_PARAMETERS)),
+      .forward_light_parameters = reinterpret_cast<internal::ForwardLightParameters>(Address(Entry::DIRECTIONAL_LIGHT_FORWARD_PARAMETERS)),
+      .primitive_light_parameters = reinterpret_cast<internal::ForwardLightParameters>(Address(Entry::DIRECTIONAL_LIGHT_PRIMITIVE_PARAMETERS)),
+      .set_light_search_result = reinterpret_cast<internal::SetLightSearchResult>(Address(Entry::APPROXIMATED_LIGHT_SET_SEARCH_RESULT)),
       .fog_parameters = reinterpret_cast<internal::FogParameters>(Address(Entry::FOG_EXTERNAL_PARAMETERS)),
   };
   internal::hooks.main_return = Address(Entry::SKY_DRAW_CONTEXT_PARAMETERS_RETURN);
@@ -383,7 +471,7 @@ inline bool Install() {
     return false;
   }
   internal::hooks.installed = true;
-  reshade::log::message(reshade::log::level::info, "MgsvSky: installed the sky draw context, sky color sun scale, cloudiness, sky light sun scale, light color, deferred light and fog exposure hooks.");
+  reshade::log::message(reshade::log::level::info, "MgsvSky: installed the sky draw context, sky color sun scale, cloudiness, sky light sun scale, light color, deferred and forward light, forward ambient light and fog exposure hooks.");
   return true;
 }
 

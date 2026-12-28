@@ -12,6 +12,8 @@
 //
 // The game does not shadow the sun on them. Mod edit: the fog volume's visibility
 // at the particle does, so smoke and dust in shade lose the sun as the fog does.
+// It replaces AMBIENT_SUN_SHADOW, which the physical sky's darker ambient light
+// would trip in the open.
 
 #include "../../atmosphere/fog/fog_particle.hlsli"
 #include "./particle.hlsli"
@@ -34,31 +36,18 @@ struct ParticleInput {
 #endif
 };
 
-// CalculatePointLightDist: a lamp's light by distance alone.
-float3 GetPointLight(int index, float3 world_position) {
-  const float4 lamp = g_psLight.m_lightParams[2 + 2 * index];  // xyz: position. w: attenuation.
-  const float3 color = g_psLight.m_lightParams[3 + 2 * index].xyz * g_psScene.m_exposure.z;
-  const float dist = max(length(lamp.xyz - world_position), 0.01);
-  const float d2 = dist * dist;
-  return color * max(1.0 / d2 - lamp.w * d2, 0.0);
-}
-
 // NAmbientAndLight_LitOmni
 float3 GetParticleLight(ParticleInput input) {
   const float3 ambient = g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz;
   const float3 sun_color = g_psObject.m_localParam[1].xyz;
   const float4 rates = g_psMaterial.m_materials[0];  // x: of the ambient light. y: of the sun. z: of the lamps.
-  float sun_visibility = 1.0;
-#ifdef AMBIENT_SUN_SHADOW
-  if (length(g_psLight.m_lightParams[1].xyz) < length(sun_color) * 0.1) sun_visibility = 0.0;
-#endif
   float3 sun = sun_color * g_psScene.m_exposure.z;
   // Mod edit.
   sun *= FogParticleSunVisibility(input.position.xy, input.view_position.z, g_psSystem.m_renderInfo.xy, g_psScene.m_fogParam[1].x, g_samplerLinear_Clamp);
   float3 lamps = 0.0;
   [unroll]
-  for (int i = 0; i < POINT_LIGHT_COUNT; ++i) lamps += GetPointLight(i, input.world_position);
-  return sun * rates.y * sun_visibility + lamps * rates.z + ambient * g_psScene.m_exposure.z * rates.x;
+  for (int i = 0; i < POINT_LIGHT_COUNT; ++i) lamps += GetPointLight(i, input.world_position, 0.01);
+  return sun * rates.y + lamps * rates.z + ambient * g_psScene.m_exposure.z * rates.x;
 }
 
 ParticleOutput main(ParticleInput input) {

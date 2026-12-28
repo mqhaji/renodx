@@ -22,6 +22,16 @@ struct ParticleOutput {
   float4 color_sub : SV_Target1;
 };
 
+// CalculatePointLightDist, CalculatePointLightDist2: a lamp's light by distance alone,
+// which stops rising nearer than nearest, in meters.
+float3 GetPointLight(int index, float3 world_position, float nearest) {
+  const float4 lamp = g_psLight.m_lightParams[2 + 2 * index];  // xyz: position. w: attenuation.
+  const float3 color = g_psLight.m_lightParams[3 + 2 * index].xyz * g_psScene.m_exposure.z;
+  const float dist = max(length(lamp.xyz - world_position), nearest);
+  const float d2 = dist * dist;
+  return color * max(1.0 / d2 - lamp.w * d2, 0.0);
+}
+
 // The signs of a particle's base color choose how it is drawn.
 bool IsParticleAdditive() {
   return g_psObject.m_localParam[3].y < 0.0;

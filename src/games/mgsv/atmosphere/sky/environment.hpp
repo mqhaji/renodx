@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <format>
 #include <limits>
@@ -49,8 +50,10 @@ namespace compute = rendering::d3d12_compute;
 inline constexpr UINT ENVIRONMENT_TEXELS = 256u;
 inline constexpr UINT ENVIRONMENT_MIPS = 9u;
 // The level texel, the map's light, one 4x4 matrix per channel by rows, the
-// ground's light, and the light of the sea under Mother Base's platforms.
-inline constexpr UINT ENVIRONMENT_LEVEL_TEXELS = 15u;
+// ground's light, the light of the sea under Mother Base's platforms, and the
+// change of the light on surfaces that face up and down.
+inline constexpr UINT ENVIRONMENT_LEVEL_TEXELS = 17u;
+inline constexpr UINT AMBIENT_CHANGE_TEXEL = 15u;
 // The location ID of Mother Base, and the height below which its surfaces take
 // the sea's light from below in place of the ground's: its main decks'.
 inline constexpr uint16_t MOTHER_BASE_LOCATION = 50u;
@@ -86,10 +89,13 @@ struct Environment {
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> change_output;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> change_shader;
   uint32_t change_revision = 0u;
-  // Fills so far, and per reader (the reflections, the ambient light) the
-  // count at each of its last two reads.
+  // A CPU copy of the ambient change's two texels, and whether one is on its way.
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> change_readback;
+  bool change_pending = false;
+  // Fills so far, and per reader (the reflections, the ambient light, the CPU)
+  // the count at each of its last two reads.
   uint64_t fills = 0u;
-  std::array<std::array<uint64_t, 2>, 2> read_fills = {};
+  std::array<std::array<uint64_t, 2>, 3> read_fills = {};
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   uint32_t shader_revision = 0u;
@@ -113,6 +119,8 @@ inline void DestroyEnvironment() {
   environment.change_input.Reset();
   environment.change_output.Reset();
   environment.change_shader.Reset();
+  environment.change_readback.Reset();
+  environment.change_pending = false;
   environment.shader.Reset();
 }
 
@@ -136,11 +144,12 @@ inline void CreateLinearClamp(ID3D11Device* device) {
 // draw's (scene, light), the fog's and the cloud draw's inputs (two noise
 // textures, the fog volume and the clouds' shadow map) and the sky change map.
 // The fog-only sky draw's list fills it from that draw's scene and fog volume,
-// with the clouds' constants, noise textures and shadow map null. The caller
-// saves and restores the compute state. Without the tables or the sky draw's
-// material the map keeps what it holds.
+// with the clouds' constants, noise textures and shadow map null.
+// cloud_sun_share is the share of the sun's or moon's light in the cloud draw's
+// constants. The caller saves and restores the compute state. Without the
+// tables or the sky draw's material the map keeps what it holds.
 inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer* const, 5> draw_constants,
-                            std::span<ID3D11ShaderResourceView* const, 4> cloud_inputs, ID3D11SamplerState* linear_wrap) {
+                            std::span<ID3D11ShaderResourceView* const, 4> cloud_inputs, ID3D11SamplerState* linear_wrap, float cloud_sun_share) {
   BoundViews tables;
   {
     const std::shared_lock lock(published.mutex);
@@ -223,6 +232,7 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
   const std::array<float, 4> pass_constants = {
       engine::sky_state::FogExposure(),
       engine::sky_state::Get().location == MOTHER_BASE_LOCATION ? SEA_LIGHT_HEIGHT : std::numeric_limits<float>::lowest(),
+      cloud_sun_share,
   };
   context->UpdateSubresource(environment.pass_constants.Get(), 0u, nullptr, pass_constants.data(), 0u, 0u);
   const std::array buffers = {
@@ -314,6 +324,45 @@ inline SkyLight ReadSkyLight() {
   }
   if (!fresh) return {};
   return {.level = environment.level_input, .ground = environment.ground_output};
+}
+
+// Called at each Present. The engine lights what it draws forward from the CPU,
+// so the change of its ambient light is read back, a few frames late, while the
+// ambient light follows the sky (ReadFresh); without a sky there is none.
+inline void UpdateForwardAmbientLight(ID3D11DeviceContext* context) {
+  const std::unique_lock lock(environment.mutex);
+  if (!ReadFresh(2u) || !engine::sky_state::physical_sky_drawn.load(std::memory_order_acquire) || !engine::sky_state::ambient_follows_sky.load(std::memory_order_acquire)) {
+    environment.change_pending = false;
+    engine::sky_state::SetAmbientChange({});
+    return;
+  }
+  if (environment.change_readback == nullptr) {
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    context->GetDevice(&device);
+    const D3D11_TEXTURE2D_DESC readback = {
+        .Width = 2u,
+        .Height = 1u,
+        .MipLevels = 1u,
+        .ArraySize = 1u,
+        .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+        .SampleDesc = {.Count = 1u},
+        .Usage = D3D11_USAGE_STAGING,
+        .CPUAccessFlags = D3D11_CPU_ACCESS_READ,
+    };
+    if (FAILED(device->CreateTexture2D(&readback, nullptr, &environment.change_readback))) return;
+  }
+  if (environment.change_pending) {
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(context->Map(environment.change_readback.Get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) return;
+    std::array<std::array<float, 4>, 2> texels;
+    std::memcpy(texels.data(), mapped.pData, sizeof(texels));
+    context->Unmap(environment.change_readback.Get(), 0u);
+    const auto& [up, down] = texels;
+    engine::sky_state::SetAmbientChange({.up = {up[0], up[1], up[2]}, .down = {down[0], down[1], down[2]}});
+  }
+  const D3D11_BOX box = {.left = AMBIENT_CHANGE_TEXEL, .top = 0u, .front = 0u, .right = AMBIENT_CHANGE_TEXEL + 2u, .bottom = 1u, .back = 1u};
+  context->CopySubresourceRegion(environment.change_readback.Get(), 0u, 0u, 0u, 0u, environment.level.texture.Get(), 0u, &box);
+  environment.change_pending = true;
 }
 
 }  // namespace mgsv::atmosphere::sky

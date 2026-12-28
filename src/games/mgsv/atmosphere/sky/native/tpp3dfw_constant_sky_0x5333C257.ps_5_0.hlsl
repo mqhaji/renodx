@@ -49,7 +49,8 @@ void main(
   view.y = max(view.y, 0.0);
 
   const float nu = dot(view, materials[0].xyz);
-  const float3 sun_color = g_psObject.m_localParam[1].xyz * g_psScene.m_exposure.z;
+  // Mod edit: the whole sun or moon, not the share left under the clouds.
+  const float3 sun_color = g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE * g_psScene.m_exposure.z;
 
   // NCylScatteringColor, NCylCloudColor
   const float3 cylinder_color = sun_color * (cylinder_light.w * GetMiePhase(nu, materials[3].w)) + cylinder_light.rgb;

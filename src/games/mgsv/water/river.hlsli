@@ -363,21 +363,16 @@ void main(
 #endif
 
   const float3 sun_direction = g_psObject.m_localParam[0].xyz;
-  const float3 sun_color = g_psObject.m_localParam[1].xyz * g_psScene.m_exposure.z;
-  // On Enhanced the sun's or moon's light is what surfaces get: the share of
-  // its beam that the sky leaves (engine/sky_state.hpp), under the clouds'
-  // shadow. With Global Illumination on Enhanced the ambient light follows the
-  // physical sky as on surfaces; the first level texel is the game's sky light
-  // over the map's.
-  float3 sun_light = sun_color;
-  float3 sky_change = 1.0;
+  // The sun's or moon's light and the ambient light are what surfaces get, the
+  // share of the beam that the sky leaves and the physical sky's light
+  // (engine/sky_state.hpp); on Enhanced also under the clouds' shadow. The game
+  // tints its cube with the whole light, as a stand-in for the sky's.
+  float3 sun_light = g_psObject.m_localParam[1].xyz * g_psScene.m_exposure.z;
+  const float3 sun_color = sun_light / CUSTOM_MGSV_SUN_BEAM_SHARE;
   bool ambient_follows_sky = false;
   if (CUSTOM_MGSV_ENHANCED_WATER) {
-    sun_light *= CUSTOM_MGSV_SUN_BEAM_SHARE * CloudShadowWorld(cloud_shadow_map, g_samplerLinear_Wrap, g_psScene.m_eyepos.xyz, world_position - g_psScene.m_eyepos.xyz, sun_direction);
-    const float4 game_over_map = sky_level.Load(int3(0, 0, 0));
-    ambient_follows_sky = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && game_over_map.a > 0.5;
-    // At most 16 times, for a channel the game's sky leaves dark.
-    if (ambient_follows_sky) sky_change = 1.0 / max(game_over_map.rgb, 1.0 / 16.0);
+    sun_light *= CloudShadowWorld(cloud_shadow_map, g_samplerLinear_Wrap, g_psScene.m_eyepos.xyz, world_position - g_psScene.m_eyepos.xyz, sun_direction);
+    ambient_follows_sky = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && sky_level.Load(int3(0, 0, 0)).a > 0.5;
   }
   float fresnel;
   const float3 cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fresnel);
@@ -385,7 +380,7 @@ void main(
   float3 specular;
   SunLight(normal, sun_direction, sun_light, eye_direction, shadow, diffuse, specular);
   // The hemisphere ambient light.
-  float3 ambient = (g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z * sky_change;
+  float3 ambient = (g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z;
 
   // The body's color.
 #if RIVER_KIND == RIVER_MODEL
@@ -466,7 +461,7 @@ void main(
     // The cube's surroundings were lit by the capture's sun and sky, and its
     // own sky gives the sky's part: they take the live light on an upward
     // surface over the capture's.
-    const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z * sky_change;
+    const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z;
     const float3 capture_light = 1.0 + CAPTURE_SUN_OVER_AMBIENT / (ambient_follows_sky ? CAPTURE_SKY_CHANGE : float3(1.0, 1.0, 1.0));
     const float3 surroundings = DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, mirror).xyz) * (upward_ambient + sun_light * saturate(sun_direction.y))
                                 * cube_sky_mean.a / (max(cube_sky_mean.rgb, 1e-4) * capture_light);

@@ -83,6 +83,8 @@ struct State {
   // volume in the last.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, DRAW_RANGES.size()> draw_constants;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DRAW_INPUT_SLOTS.size()> draw_inputs;
+  // The share of the sun's or moon's light those constants hold.
+  float draw_sun_share = 1.f;
   // Copies of the sun draw's constants, made in that draw's command list,
   // which runs ahead of the cloud draw's.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
@@ -224,6 +226,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
       for (size_t index = 0u; index < DRAW_INPUT_SLOTS.size(); ++index) {
         context->PSGetShaderResources(DRAW_INPUT_SLOTS[index], 1u, state.draw_inputs[index].ReleaseAndGetAddressOf());
       }
+      state.draw_sun_share = engine::sky_state::forward_beam_share.load(std::memory_order_relaxed);
       shadow_ready = true;
     }
   }
@@ -267,7 +270,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
     context->GenerateMips(state.shadow_mips.Get());
     state.last_fill = std::chrono::steady_clock::now();
-    sky::FillEnvironment(context, buffers, std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get(), state.shadow_input.Get()}, state.linear_wrap.Get());
+    sky::FillEnvironment(context, buffers, std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get(), state.shadow_input.Get()}, state.linear_wrap.Get(), state.draw_sun_share);
     rendering::d3d11_compute_state::Restore(immediate, saved);
     static std::atomic_flag reported = {};
     if (!reported.test_and_set()) {
@@ -311,7 +314,7 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
     const auto saved = rendering::d3d11_compute_state::Capture(immediate);
     sky::FillEnvironment(reinterpret_cast<ID3D11DeviceContext*>(immediate->get_native()),  // NOLINT(performance-no-int-to-ptr)
                          std::array<ID3D11Buffer*, 5>{state.draw_constants[0].Get(), nullptr, nullptr, state.sun_constants[0].Get(), state.sun_constants[1].Get()},
-                         std::array<ID3D11ShaderResourceView*, 4>{nullptr, nullptr, state.draw_inputs[2].Get(), nullptr}, state.linear_wrap.Get());
+                         std::array<ID3D11ShaderResourceView*, 4>{nullptr, nullptr, state.draw_inputs[2].Get(), nullptr}, state.linear_wrap.Get(), 1.f);
     rendering::d3d11_compute_state::Restore(immediate, saved);
   };
   // Until the next Present installs the bridge, the map waits.

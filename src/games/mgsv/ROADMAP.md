@@ -28,14 +28,15 @@ Stage 1, hardening what exists, is done. The order follows what each item needs 
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | New engine entries; the reading work can start at any time |
 | 8. Ray-traced lighting | Ray-traced shadows, light sampling, SHaRC, per-pixel diffuse rays over the bitmask gather, reflections on real rays, a probe volume for forward surfaces and fog, water caustics | 4, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | 8 |
+| Fixes for forward-drawn surfaces | Daylight that matches the ground's (built), sun shadows on all lit particles, reflections on glass and liquids | 2 |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | — |
 | Lowest priority | XeSS upscaling and frame generation, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | — |
 
-**Next (2026-12-27):** stage 7. Its read-only census is done; an offline reader for the game's model files and the top-level build timing come next. The rest of stage 4 waits, as its order says. Stage 5 comes before stage 8, whose rays take their fog from its model.
+**Next (2026-12-28):** sun shadows on all lit particles, the next of the [fixes for forward-drawn surfaces](#fixes-for-forward-drawn-surfaces), then stage 7. Stage 7's read-only census is done; an offline reader for the game's model files and the top-level build timing come next. The rest of stage 4 waits, as its order says. Stage 5 comes before stage 8, whose rays take their fog from its model.
 
 ## Surfaces the game draws forward
 
-Our lighting runs on the G-buffer: GI before skin scattering, reflections at the engine's reflection pass. Everything below computes its lighting inside its forward shader. The sky, the clouds and the forward models draw before the reflection pass and appear in today's reflections; the rest draws after it. They share a small set of inputs: an ambient color pair (up and down) that the engine derives for each object from its light probes, the sun with its shadow map, at most three nearby lights without shadows, and authored cube maps chosen by area, trigger volumes and weather, which never show the live scene. None of it receives our GI, our reflections or our contact shadows. The ambient pair of every lit group except the oceans is written by one engine job, so replacing the pair there reaches all of them without porting their shaders. Found in eight full RenderDoc frames and read in the executable; the per-shader details are in the [engine reference](docs/render-engine.html#notes).
+Our lighting runs on the G-buffer: GI before skin scattering, reflections at the engine's reflection pass. Everything below computes its lighting inside its forward shader. The sky, the clouds and the forward models draw before the reflection pass and appear in today's reflections; the rest draws after it. They share a small set of inputs: an ambient color pair (up and down) that the engine derives for each object from its light probes, the sun with its shadow map, at most three nearby lights without shadows, and authored cube maps chosen by area, trigger volumes and weather, which never show the live scene. None of it receives our GI, our reflections or our contact shadows. The ambient pair of every lit group except the oceans is written by one engine job, so replacing the pair there reaches all of them without porting their shaders, as the [daylight fix](#fixes-for-forward-drawn-surfaces) does. Found in eight full RenderDoc frames and read in the executable; the per-shader details are in the [engine reference](docs/render-engine.html#notes).
 
 | Group | Examples | Depth | Lit by today |
 |---|---|---|---|
@@ -174,6 +175,16 @@ The highest-quality method ([design](docs/DESIGN.md#10-path-traced-method)). It 
 - A reference accumulation mode gives the ground truth every other method is compared with.
 
 **Exit:** path tracing is selectable, stable in the fixed scenes, matches its accumulated reference, and its cost is measured against the other methods.
+
+## Fixes for forward-drawn surfaces
+
+The sky, the fog and the light on the ground are now the mod's, but most [surfaces the game draws forward](#surfaces-the-game-draws-forward) still take the game's light, so the two can disagree in one picture. These fixes are for the raster method and need no traced scene.
+
+- **Daylight that matches the ground's.** Built ([design](docs/DESIGN.md#45-forward-drawn-surfaces)). Smoke, dust, spray, glass and rivers take the light of our sky and lose the sun under a closed one, as the ground does.
+- **Sun shadows on all lit particles.** Eight lit particle shaders take the fog's sun visibility today; the other variants follow.
+- **Reflections on glass and liquids.** Glass reflects a cube map authored for its area, and liquids one fixed cube map for the whole game. A screen trace comes first where it helps; the rest waits for stage 8.
+- **Still to compare in the game:** glass, steam, the marsh, wind-blown sand under a closed sky, lit forward models, rain drops, candles, and story fires after the prologue.
+- **Optional: the red beacons** on roofs and chimneys. This would change their look, not fix a fault, so it waits for the owner's decision. Each is a few glow sprites that pulse slowly at a fixed brightness on the screen and light nothing around them. A real flashing one peaks at 32.5 cd (FAA type L-810(F)). The glows around other lamps were checked at Mother Base at night: they barely change the picture and stay as they are.
 
 ## Surface detail and post-processing
 
