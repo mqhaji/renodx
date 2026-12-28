@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'LiveShaders', 'Screenshot', 'FrameTimeline')]
+    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'LiveShaders', 'Screenshot', 'FrameTimeline', 'SceneCensus')]
     [string]$Action = 'Status',
     [ValidateSet('Reflections', 'Bend', 'ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Pixels', 'Reconstruction')]
     [string]$Feature = 'Reflections',
@@ -336,6 +336,11 @@ try {
     } elseif ($Action -eq 'FrameTimeline') {
         if (!$PSBoundParameters.ContainsKey('Frames')) { $Frames = 60 }
         $status = Send-Control @{ action = 'frame-timeline'; frames = $Frames }
+    } elseif ($Action -eq 'SceneCensus') {
+        # Counts the engine's scene objects in the next -Frames built frames (default 1) and describes them in the first.
+        # -Pixels also keeps the bones of every model that moves.
+        if (!$PSBoundParameters.ContainsKey('Frames')) { $Frames = 1 }
+        $status = Send-Control @{ action = 'scene-census'; frames = $Frames; palettes = [bool]$Pixels }
     } elseif ($Action -eq 'CancelOwnership') {
         $status = Send-Control @{ action = 'cancel-ownership' }
     } elseif ($Action -in @('Stability', 'PresentWatch')) {

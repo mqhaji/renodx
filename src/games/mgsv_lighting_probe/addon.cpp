@@ -80,6 +80,7 @@
 #include "present_watch.hpp"
 #include "profiling.hpp"
 #include "reflection_reload.hpp"
+#include "scene_census.hpp"
 #include "screenshot.hpp"
 #include "shared_gbuffer.hpp"
 #include "stability.hpp"
@@ -615,6 +616,7 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
   reply["lua"] = mgsv_probe::game_lua::Status();
   reply["screenshot"] = mgsv_probe::screenshot::Status();
   reply["frame_timeline"] = mgsv_probe::frame_timeline::Status();
+  reply["scene_census"] = mgsv_probe::scene_census::Status();
   reply["lighting"] = {{"settings", mgsv_probe::lighting_controls::Settings()}, {"d3d12_timing", mgsv_probe::lighting_controls::Timing()}};
   reply["reconstruction"] = {{"available", false}};
   if (auto* provider = mgsv::reconstruction::probe::shared.data; provider != nullptr) {
@@ -750,6 +752,12 @@ bool ProcessControl(const Json& command) {
       const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/analysis/mgsv/mgsv-frame-timeline";
       mgsv_probe::frame_timeline::Request(device.Get(), command.value("frames", 60u), root);
       FinishControl(request, true, "Frame timeline accepted; query Status for frame_timeline");
+      return true;
+    }
+    if (action == "scene-census") {
+      const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/analysis/mgsv/mgsv-scene-census";
+      mgsv_probe::scene_census::Request(command.value("frames", 1u), command.value("palettes", false), root);
+      FinishControl(request, true, "Scene census accepted; query Status for scene_census");
       return true;
     }
     if (action == "present-watch" || action == "cancel-present-watch") {
@@ -3076,6 +3084,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   }
   mgsv_probe::stability::Present(context);
   mgsv_probe::frame_timeline::Present(context);
+  mgsv_probe::scene_census::Present();
   try {
     mgsv_probe::ownership::Present(swapchain != nullptr ? reinterpret_cast<IDXGISwapChain*>(swapchain->get_native()) : nullptr);  // NOLINT(performance-no-int-to-ptr)
     mgsv_probe::plugin_scope::PresentTiming();
