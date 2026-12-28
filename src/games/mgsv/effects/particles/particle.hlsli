@@ -7,11 +7,15 @@
 
 #include "../../atmosphere/fog/fog_read.hlsli"
 #include "../../rendering/game_shader_common.hlsli"
+#include "../../shared.h"
 
 Texture2D<float4> inTexture : register(t0);
 SamplerState inTextureSampler : register(s0);
 Texture2D<float4> g_tex_fog : register(t12);
 Texture2D<float4> inDepthTexture : register(t13);  // x, y: the scene's depth for each of the two targets.
+// Mod edit: the scene before the view's first self-lit particle, for flames. Black where
+// the host made no copy (effects/fire.hpp).
+Texture2D<float4> scene_behind : register(t28);
 
 struct ParticleOutput {
   float4 color : SV_Target0;
@@ -23,10 +27,22 @@ bool IsParticleAdditive() {
   return g_psObject.m_localParam[3].y < 0.0;
 }
 
+// The blend unit mixes the scene's sRGB-encoded values as they are. The color and alpha this
+// returns make it give the linear-light mix over the copied scene. Other sprites are not in
+// the copy: the alpha hides as much of them as of the scene's red, a flame's strongest channel.
+float4 BlendInLinearLight(float3 light, float opacity, float3 behind, bool additive) {
+  const float3 blended = renodx::color::srgb::EncodeSafe(lerp(renodx::color::srgb::DecodeSafe(behind), light, opacity));
+  const float range = renodx::color::srgb::EncodeSafe(light.r) - behind.r;
+  float alpha = abs(range) > 1e-4 ? saturate((blended.r - behind.r) / range) : opacity;
+  if (additive) alpha = 0.0;
+  return float4(blended - behind * (1.0 - alpha), alpha);
+}
+
 // particle: linear light and alpha. pixel: SV_Position less 0.5. additive: it adds
 // to what is behind it. fogged: seen through the fog volume. can_be_opaque: the
 // particle can be cut out by its alpha. soft: it fades out where it meets the scene.
-ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool additive, bool fogged, bool can_be_opaque, bool soft) {
+// linear_light: it blends in linear light.
+ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool additive, bool fogged, bool can_be_opaque, bool soft, bool linear_light) {
   const bool opaque = g_psObject.m_localParam[3].z < 0.0;
 
   if (fogged) {
@@ -36,6 +52,7 @@ ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool ad
   }
 
   if (can_be_opaque && opaque) clip(particle.a - (0.5 - 1.0 / 255.0));
+  const float3 light = particle.rgb;
   particle.rgb = GammaCorrection(particle.rgb);
 
   // m_localParam[2].x: how fast it fades out at the scene. zw: one over the targets' size.
@@ -44,10 +61,17 @@ ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool ad
   const float2 scene_view_z = g_psScene.m_projectionParam.z / (scene_depth - g_psScene.m_projectionParam.w);
   float2 fade = float2(1.0, view_z <= scene_view_z.y ? 1.0 : 0.0);  // The depth test covers the first target.
   if (soft) fade = saturate((scene_view_z - view_z) * g_psObject.m_localParam[2].x);
+  ParticleOutput output;
+  if (linear_light) {
+    // The authored alpha is a share of encoded values.
+    const float2 opacity = renodx::color::srgb::Decode(particle.a * fade);
+    output.color = BlendInLinearLight(light, opacity.x, scene_behind.Load(int3(pixel, 0)).rgb, additive);
+    output.color_sub = BlendInLinearLight(light, opacity.y, 0.0, additive);
+    return output;
+  }
   // The game's additive blending does not read alpha. Mod edit: flames that add draw
   // with the blending that covers (engine/fire_materials.hpp), which adds at alpha 0.
   const float2 cover = additive ? 0.0 : particle.a * fade;
-  ParticleOutput output;
   output.color = float4(particle.rgb * (particle.a * fade.x), cover.x);
   output.color_sub = float4(particle.rgb * (particle.a * fade.y), cover.y);
   return output;

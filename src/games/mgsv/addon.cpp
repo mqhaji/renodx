@@ -53,6 +53,7 @@
 #include "atmosphere/sky/runtime.hpp"
 #include "atmosphere/sky/state.hpp"
 #include "draw_distance/settings.hpp"
+#include "effects/fire.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
 #include "engine/fire_materials.hpp"
@@ -115,6 +116,7 @@
 #include "rendering/nrd.hpp"
 #include "rendering/probe_controls.hpp"
 #include "rendering/producer_records.hpp"
+#include "rendering/scene_copy.hpp"
 #include "rendering/submission.hpp"
 #include "rendering/surface_record.hpp"
 #include "rendering/terrain.hpp"
@@ -212,6 +214,7 @@ void OnPresent(
   bool fog_volumetric = false;
   bool sky_enhanced = false;
   bool water_enhanced = false;
+  bool fire_enhanced = false;
   bool sun_continuous = false;
   bool shadows_enhanced = false;
   float shadow_distance = 1.f;
@@ -235,6 +238,8 @@ void OnPresent(
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
     // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
     water_enhanced = shader_injection.water_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
+    // Likewise of CUSTOM_ENHANCED_FIRE.
+    fire_enhanced = shader_injection.fire_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
     sun_continuous = shader_injection.shadows_mode >= 0.5f && shadow_settings.sun_moon_movement >= 0.5f;
     shadows_enhanced = shader_injection.shadows_mode >= 0.5f;
     shadow_distance = draw_distance_settings.shadow_distance;
@@ -284,6 +289,11 @@ void OnPresent(
       }
       if (mgsv::atmosphere::clouds::enhanced.exchange(sky_enhanced, std::memory_order_acq_rel) && !sky_enhanced) {
         mgsv::atmosphere::clouds::Destroy(/*keep_shadow_map=*/true);
+      }
+      mgsv::effects::fire::enhanced.store(fire_enhanced, std::memory_order_release);
+      if (const bool scene_copy_wanted = sky_enhanced || fire_enhanced;
+          mgsv::rendering::scene_copy::wanted.exchange(scene_copy_wanted, std::memory_order_acq_rel) && !scene_copy_wanted) {
+        mgsv::rendering::scene_copy::Destroy();
       }
       // Turning off what reads the terrain drops the mod's references to its
       // images and the game's terrain textures; recorded lists, and the views
@@ -386,6 +396,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::atmosphere::sky::Destroy(nullptr);
   mgsv::atmosphere::fog::Destroy();
   mgsv::atmosphere::clouds::Destroy();
+  mgsv::rendering::scene_copy::Destroy();
   mgsv::lighting::shadows::terrain::Destroy();
   mgsv::rendering::terrain::Destroy();
   mgsv::water::Destroy();
@@ -664,6 +675,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   UseEvent<reshade::addon_event::clear_render_target_view>(fdw_reason, mgsv::lighting::indirect::ambient_diffuse::OnClearRenderTarget);
   UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::postprocess::bloom::OnDestroyCommandList);
   UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::postprocess::bloom::OnResetCommandList);
+  UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::effects::fire::OnInitCommandList);
+  UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::effects::fire::OnResetCommandList);
+  UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::effects::fire::OnDestroyCommandList);
   UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::water::OnInitCommandList);
   UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::water::OnResetCommandList);
   UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::water::OnDestroyCommandList);

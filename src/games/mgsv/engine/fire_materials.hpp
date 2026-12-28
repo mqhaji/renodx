@@ -69,38 +69,41 @@ struct FlameTexture {
   uint64_t path = 0u;
   // The luminance of its brightest texels (99.9th percentile), decoded.
   float brightest = 1.f;
+  // How deep its flame is on average, over the texture's size (the square root of
+  // its area). Flames are taken as round, so as deep as they are wide.
+  float depth = 0.f;
   // White smoke, which the game also paints fire with.
   bool smoke = false;
 };
 inline constexpr std::array FLAME_TEXTURES = {
-    FlameTexture{.path = 0x06B5C5D8C582Au, .brightest = 0.986f},                 // explosion/fx_expanm01_ks_alp_clp
-    FlameTexture{.path = 0x2DA1365D71143u, .brightest = 0.952f},                 // explosion/fx_expanm02_iy_alp_clp
-    FlameTexture{.path = 0x314DDF74A03D6u, .brightest = 0.604f},                 // explosion/fx_expanm02_ks_alp_clp
-    FlameTexture{.path = 0x3A0F9308B462Fu, .brightest = 0.986f},                 // explosion/fx_expanm06_ks_alp_clp
-    FlameTexture{.path = 0x0FB8FF987DC5Cu, .brightest = 0.653f},                 // fire/fx_fir01_iy_alp_clp
-    FlameTexture{.path = 0x1686642E6006Fu, .brightest = 0.544f},                 // fire/fx_fir01_mk_alp_clp
-    FlameTexture{.path = 0x062BC3E3F0092u, .brightest = 1.000f},                 // fire/fx_fir02_iy_alp_clp
-    FlameTexture{.path = 0x13ED6BB41C24Au, .brightest = 0.952f},                 // fire/fx_firanm01_mk_alp_clp
-    FlameTexture{.path = 0x12B3C3962334Au, .brightest = 0.521f},                 // fire/fx_firanm01_st_alp_clp
-    FlameTexture{.path = 0x067948EBCC4BBu, .brightest = 0.298f},                 // fire/fx_firanm02_iy_alp_clp
-    FlameTexture{.path = 0x27C28EE9F05CFu, .brightest = 0.925f},                 // fire/fx_firanm02_mk_alp_clp
-    FlameTexture{.path = 0x19F125EA5B338u, .brightest = 0.959f},                 // fire/fx_firanm03_mk_alp_clp
-    FlameTexture{.path = 0x2B28664222F91u, .brightest = 0.956f},                 // fire/fx_firanm04_mk_alp_clp
-    FlameTexture{.path = 0x02495E83BC1ACu, .brightest = 0.864f},                 // fire/fx_firanm05_mk_alp_clp
-    FlameTexture{.path = 0x0BE61D04A57E8u, .brightest = 0.447f},                 // fire/fx_firanm07_ks_alp_clp
-    FlameTexture{.path = 0x37E7D596680DDu, .brightest = 0.698f},                 // fire/fx_firanm07i_mk_alp_clp
-    FlameTexture{.path = 0x085960CCDB03Au, .brightest = 0.780f},                 // fire/fx_firanm08i_mk_alp_clp
-    FlameTexture{.path = 0x0017B3BDDF675u, .brightest = 0.810f},                 // fire/fx_firanm10_mk_alp_clp
-    FlameTexture{.path = 0x005EB4C62A4ACu, .brightest = 0.826f},                 // fire/fx_firanm11_mk_alp_clp
-    FlameTexture{.path = 0x2EA067A0B6E03u, .brightest = 0.484f},                 // fire/fx_firanm17_ks_alp_clp
-    FlameTexture{.path = 0x137321F98A230u, .brightest = 0.801f},                 // fire/fx_firanm18_ks_alp_clp
-    FlameTexture{.path = 0x0B1F1D75A1C01u, .brightest = 0.303f},                 // fire/fx_firanm19b_ks_alp_clp
-    FlameTexture{.path = 0x1DFA4E861819Cu, .brightest = 0.952f},                 // fire/fx_firanmobj01_iy_alp_clp
-    FlameTexture{.path = 0x17468C10C44AFu, .brightest = 1.000f},                 // fire/fx_tpp_firanm04_st_alp_clp
-    FlameTexture{.path = 0x20BC19D503E48u, .brightest = 0.981f},                 // fire/fx_tpp_firanmobj01_iy_alp_clp
-    FlameTexture{.path = 0x1EEB8FD39D1A3u, .brightest = 1.000f, .smoke = true},  // smoke/fx_smkcom09_ks_alp_clp
-    FlameTexture{.path = 0x2725DDDFC7E2Au, .brightest = 1.000f, .smoke = true},  // smoke/fx_smkcom10_ks_alp_clp
-    FlameTexture{.path = 0x0FB2FAB17C890u, .brightest = 0.932f, .smoke = true},  // smoke/fx_smkplr06_ks_alp_clp
+    FlameTexture{.path = 0x06B5C5D8C582Au, .brightest = 0.986f, .depth = 0.0426f},                 // explosion/fx_expanm01_ks_alp_clp
+    FlameTexture{.path = 0x2DA1365D71143u, .brightest = 0.952f, .depth = 0.0795f},                 // explosion/fx_expanm02_iy_alp_clp
+    FlameTexture{.path = 0x314DDF74A03D6u, .brightest = 0.604f, .depth = 0.0072f},                 // explosion/fx_expanm02_ks_alp_clp
+    FlameTexture{.path = 0x3A0F9308B462Fu, .brightest = 0.986f, .depth = 0.0464f},                 // explosion/fx_expanm06_ks_alp_clp
+    FlameTexture{.path = 0x0FB8FF987DC5Cu, .brightest = 0.653f, .depth = 0.0919f},                 // fire/fx_fir01_iy_alp_clp
+    FlameTexture{.path = 0x1686642E6006Fu, .brightest = 0.544f, .depth = 0.1650f},                 // fire/fx_fir01_mk_alp_clp
+    FlameTexture{.path = 0x062BC3E3F0092u, .brightest = 1.000f, .depth = 0.1532f},                 // fire/fx_fir02_iy_alp_clp
+    FlameTexture{.path = 0x13ED6BB41C24Au, .brightest = 0.952f, .depth = 0.0173f},                 // fire/fx_firanm01_mk_alp_clp
+    FlameTexture{.path = 0x12B3C3962334Au, .brightest = 0.521f, .depth = 0.0518f},                 // fire/fx_firanm01_st_alp_clp
+    FlameTexture{.path = 0x067948EBCC4BBu, .brightest = 0.298f, .depth = 0.0065f},                 // fire/fx_firanm02_iy_alp_clp
+    FlameTexture{.path = 0x27C28EE9F05CFu, .brightest = 0.925f, .depth = 0.0291f},                 // fire/fx_firanm02_mk_alp_clp
+    FlameTexture{.path = 0x19F125EA5B338u, .brightest = 0.959f, .depth = 0.0365f},                 // fire/fx_firanm03_mk_alp_clp
+    FlameTexture{.path = 0x2B28664222F91u, .brightest = 0.956f, .depth = 0.0332f},                 // fire/fx_firanm04_mk_alp_clp
+    FlameTexture{.path = 0x02495E83BC1ACu, .brightest = 0.864f, .depth = 0.0278f},                 // fire/fx_firanm05_mk_alp_clp
+    FlameTexture{.path = 0x0BE61D04A57E8u, .brightest = 0.447f, .depth = 0.0239f},                 // fire/fx_firanm07_ks_alp_clp
+    FlameTexture{.path = 0x37E7D596680DDu, .brightest = 0.698f, .depth = 0.0382f},                 // fire/fx_firanm07i_mk_alp_clp
+    FlameTexture{.path = 0x085960CCDB03Au, .brightest = 0.780f, .depth = 0.0235f},                 // fire/fx_firanm08i_mk_alp_clp
+    FlameTexture{.path = 0x0017B3BDDF675u, .brightest = 0.810f, .depth = 0.0425f},                 // fire/fx_firanm10_mk_alp_clp
+    FlameTexture{.path = 0x005EB4C62A4ACu, .brightest = 0.826f, .depth = 0.0234f},                 // fire/fx_firanm11_mk_alp_clp
+    FlameTexture{.path = 0x2EA067A0B6E03u, .brightest = 0.484f, .depth = 0.0417f},                 // fire/fx_firanm17_ks_alp_clp
+    FlameTexture{.path = 0x137321F98A230u, .brightest = 0.801f, .depth = 0.1030f},                 // fire/fx_firanm18_ks_alp_clp
+    FlameTexture{.path = 0x0B1F1D75A1C01u, .brightest = 0.303f, .depth = 0.0509f},                 // fire/fx_firanm19b_ks_alp_clp
+    FlameTexture{.path = 0x1DFA4E861819Cu, .brightest = 0.952f, .depth = 0.0115f},                 // fire/fx_firanmobj01_iy_alp_clp
+    FlameTexture{.path = 0x17468C10C44AFu, .brightest = 1.000f, .depth = 0.0177f},                 // fire/fx_tpp_firanm04_st_alp_clp
+    FlameTexture{.path = 0x20BC19D503E48u, .brightest = 0.981f, .depth = 0.0250f},                 // fire/fx_tpp_firanmobj01_iy_alp_clp
+    FlameTexture{.path = 0x1EEB8FD39D1A3u, .brightest = 1.000f, .depth = 0.0310f, .smoke = true},  // smoke/fx_smkcom09_ks_alp_clp
+    FlameTexture{.path = 0x2725DDDFC7E2Au, .brightest = 1.000f, .depth = 0.0375f, .smoke = true},  // smoke/fx_smkcom10_ks_alp_clp
+    FlameTexture{.path = 0x0FB2FAB17C890u, .brightest = 0.932f, .depth = 0.0126f, .smoke = true},  // smoke/fx_smkplr06_ks_alp_clp
 };
 // Of the FxDynamicLuminanceMaterialNodes with smoke, those that reach this
 // brightness on the screen are fire. The game's glowing smoke stays below it.
@@ -274,7 +277,7 @@ static void SetUpMaterial(SetupMaterial setup_material, bool constant, uint8_t* 
       }
       flame = {
           1.f / setup.flame->brightest,
-          added ? 1.f : 0.f,
+          added ? setup.flame->depth : 0.f,
           setup.flame->smoke ? SMOKE_TINT_REDNESS_MIN : FLAME_TINT_REDNESS_MIN,
           constant ? -FLAME_MATERIAL_MARK : FLAME_MATERIAL_MARK,
       };

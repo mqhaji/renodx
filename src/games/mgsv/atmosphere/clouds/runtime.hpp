@@ -24,6 +24,7 @@
 #include "../../engine/views.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
+#include "../../rendering/scene_copy.hpp"
 #include "../../rendering/submission.hpp"
 #include "../sky/environment.hpp"
 
@@ -76,10 +77,6 @@ inline constexpr std::chrono::seconds SHADOW_LIFETIME(5);
 
 struct State {
   std::shared_mutex mutex;
-  // What the scene target holds when the clouds are drawn, for the port to
-  // blend with.
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> scene_copy;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy_input;
   // Copies of the cloud draw's constants, made in the draw's command list
   // ahead of the shadow pass and the sky environment map, and the draw's
   // inputs. The fog-only sky draw keeps its scene in the first and its fog
@@ -116,8 +113,6 @@ inline thread_local bool shadow_bound = false;
 // fills it with 1.
 inline void Destroy(bool keep_shadow_map = false) {
   const std::unique_lock lock(state.mutex);
-  state.scene_copy.Reset();
-  state.scene_copy_input.Reset();
   state.draw_constants = {};
   state.draw_inputs = {};
   state.sun_constants = {};
@@ -138,64 +133,8 @@ inline void Destroy(bool keep_shadow_map = false) {
 inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
   if (!enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view;
-  context->OMGetRenderTargets(1u, &target_view, nullptr);
-  if (target_view == nullptr) return;
-  Microsoft::WRL::ComPtr<ID3D11Resource> target;
-  target_view->GetResource(&target);
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> target_texture;
-  if (FAILED(target.As(&target_texture))) return;
-  D3D11_TEXTURE2D_DESC description;
-  target_texture->GetDesc(&description);
-  D3D11_RENDER_TARGET_VIEW_DESC view_description;
-  target_view->GetDesc(&view_description);
-  // The ports' output can be negative, which only a float target keeps.
-  if (view_description.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || view_description.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view_description.Texture2D.MipSlice != 0u) {
-    static std::atomic_flag reported = {};
-    if (!reported.test_and_set()) {
-      reshade::log::message(reshade::log::level::warning, "MgsvClouds: the scene target is not a single-sample 16-bit float image; the game blends the clouds.");
-    }
-    return;
-  }
-  // Kept past the lock: setting Sky to Vanilla releases the state's.
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> scene_copy;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy_input;
-  {
-    const std::unique_lock lock(state.mutex);
-    // Setting Sky to Vanilla since the check above has released the state.
-    if (!enhanced.load(std::memory_order_acquire)) return;
-    D3D11_TEXTURE2D_DESC current = {};
-    if (state.scene_copy != nullptr) {
-      state.scene_copy->GetDesc(&current);
-    }
-    if (current.Width != description.Width || current.Height != description.Height) {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      context->GetDevice(&device);
-      const D3D11_TEXTURE2D_DESC copy = {
-          .Width = description.Width,
-          .Height = description.Height,
-          .MipLevels = 1u,
-          .ArraySize = 1u,
-          .Format = view_description.Format,
-          .SampleDesc = {.Count = 1u},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_SHADER_RESOURCE,
-      };
-      state.scene_copy.Reset();
-      if (FAILED(device->CreateTexture2D(&copy, nullptr, &state.scene_copy))
-          || FAILED(device->CreateShaderResourceView(state.scene_copy.Get(), nullptr, state.scene_copy_input.ReleaseAndGetAddressOf()))) {
-        state.scene_copy.Reset();
-        static std::atomic_flag reported = {};
-        if (!reported.test_and_set()) {
-          reshade::log::message(reshade::log::level::error, "MgsvClouds: could not create the copy of the scene; the game blends the clouds.");
-        }
-        return;
-      }
-    }
-    scene_copy = state.scene_copy;
-    scene_copy_input = state.scene_copy_input;
-  }
-  context->CopySubresourceRegion(scene_copy.Get(), 0u, 0u, 0u, 0u, target_texture.Get(), 0u, nullptr);
+  const auto scene_copy = rendering::scene_copy::CopyTarget(context);
+  if (scene_copy == nullptr) return;
   std::array<ID3D11ShaderResourceView*, std::tuple_size_v<PortViews>> previous = {};
   context->PSGetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(previous.size()), previous.data());
   auto& saved = displaced_inputs.emplace();
@@ -209,7 +148,7 @@ inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
     const std::unique_lock lock(sky::environment.mutex);
     sky_change = sky::environment.change_input;
   }
-  const std::array bound = {scene_copy_input.Get(), sky_change.Get()};
+  const std::array bound = {scene_copy.Get(), sky_change.Get()};
   context->PSSetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(bound.size()), bound.data());
 }
 

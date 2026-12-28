@@ -14,7 +14,7 @@
 //
 // The game gives them a brightness on the screen, whatever the exposure: the vertex
 // shader divides by it. Mod edit: flames and fireballs give off the light of real ones
-// instead (ComputeFlameLight). engine/fire_materials.hpp tells which particles they are,
+// instead (effects/fire.hlsli). engine/fire_materials.hpp tells which particles they are,
 // and draws the flames whose light the game states in cd/m2 with these shaders too.
 
 #include "../../shared.h"
@@ -45,13 +45,11 @@ struct ParticleInput {
 #endif
 };
 
-// Soot absorbs 2.3 to 4.4 per meter across the visible in wood fires (Bard and Pagni
-// 1981, escholarship.org/uc/item/29s67571), so 0.3 m of flame hides 55% of what is
-// behind it. Particles that add in the game are such sheets of 18,800 cd/m2. A torch's
-// flame then gives off 6,000 to 10,000 lm, where the lamp the game puts in it gives
-// 15,000 and the game's flame 150. The scene is gamma encoded while particles blend, so
-// the share is too.
-static const float FLAME_SHEET_COVER = pow(0.55, 1.0 / 2.4);
+// The size in meters that the whole texture has on the sprite: the square root of its area.
+float ComputeTextureSize(float2 uv, float view_z) {
+  const float2 pixel_size = g_psScene.m_projectionParam.xy * (2.0 * view_z) * g_psObject.m_localParam[2].zw;
+  return sqrt(abs(pixel_size.x * pixel_size.y / determinant(float2x2(ddx(uv), ddy(uv)))));
+}
 
 ParticleOutput main(ParticleInput input) {
   // NComputePrimitiveColor
@@ -60,25 +58,38 @@ ParticleOutput main(ParticleInput input) {
   particle = lerp(particle, inTexture.Sample(inTextureSampler, input.next_uv.xy), input.next_uv.z);
 #endif
   particle.rgb = GammaDecode(particle.rgb);
+  const float3 texture_color = particle.rgb;
   particle *= input.color;
-  const float3 authored_color = particle.rgb;
   particle.rgb *= input.params.x * input.params.y;
 
   bool additive = IsParticleAdditive();
-  // Mod edit. x: one over the luminance of the texture's brightest texels. y: 1 where the
-  // game adds the flame to what is behind it. z: how many times as red as blue a fire's
-  // tint is at least. w: the mark, below zero where the game states the light in cd/m2.
+  // Mod edit. x: one over the luminance of the texture's brightest texels. y: the flame's
+  // depth over the texture's size where the game adds the flame to what is behind it, or 0.
+  // z: how many times as red as blue a fire's tint is at least. w: the mark, below zero
+  // where the game states the light in cd/m2.
 #ifdef VIEW_ANGLE_ALPHA
   // One effect uses this shader, a flame around the Man on Fire (fire/fx_firuv01_mk_alp).
-  const float4 flame = float4(1.0 / 0.590, additive ? 1.0 : 0.0, 0.2, FLAME_MATERIAL_MARK);
+  const float4 flame = float4(1.0 / 0.590, additive ? 0.389 : 0.0, 0.2, FLAME_MATERIAL_MARK);
 #else
   const float4 flame = g_psMaterial.m_materials[2];
 #endif
+  const float texture_size = ComputeTextureSize(input.base_uv, input.params.z);
+  bool linear_light = false;
   if (abs(flame.w) == FLAME_MATERIAL_MARK) {
     additive = flame.y > 0.0;
     if (CUSTOM_ENHANCED_FIRE && input.color.r >= input.color.b * flame.z) {
-      particle.rgb = ComputeFlameLight(authored_color * flame.x) * GetFireExposure();
-      if (additive) particle.a *= FLAME_SHEET_COVER;
+      if (additive) {
+        // The game states no opacity; the flame's depth and soot give one. Only the tint's
+        // strongest channel counts, since a red tint is not less soot.
+        const float soot = saturate(renodx::color::y::from::BT709(texture_color) * flame.x)
+                           * renodx::math::Max(input.color.rgb) * particle.a;
+        particle.rgb = FLAME_LIGHT;
+        particle.a = renodx::color::srgb::Encode(1.0 - exp(-SOOT_ABSORPTION * flame.y * texture_size * soot));
+      } else {
+        particle.rgb = ComputeFlameLight(saturate(renodx::color::y::from::BT709(texture_color * input.color.rgb) * flame.x));
+      }
+      particle.rgb *= GetFireExposure();
+      linear_light = true;
 #ifndef VIEW_ANGLE_ALPHA
       additive = false;
 #endif
@@ -108,7 +119,7 @@ ParticleOutput main(ParticleInput input) {
 #ifdef HARD_EDGES
   soft = false;
 #endif
-  return DrawParticle(particle, input.position.xy - 0.5, input.params.z, additive, fogged, can_be_opaque, soft);
+  return DrawParticle(particle, input.position.xy - 0.5, input.params.z, additive, fogged, can_be_opaque, soft, linear_light);
 }
 
 #endif  // SRC_GAMES_MGSV_EFFECTS_PARTICLES_EMISSIVE_PARTICLE_HLSLI_

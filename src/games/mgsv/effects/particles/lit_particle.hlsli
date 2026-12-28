@@ -71,7 +71,7 @@ ParticleOutput main(ParticleInput input) {
   particle.a *= input.color.a;
   particle.rgb *= input.color.rgb;
   particle.rgb *= GetParticleLight(input);
-  return DrawParticle(particle, input.position.xy - 0.5, input.view_position.z, IsParticleAdditive(), true, true, true);
+  return DrawParticle(particle, input.position.xy - 0.5, input.view_position.z, IsParticleAdditive(), true, true, true, false);
 }
 
 #endif  // SRC_GAMES_MGSV_EFFECTS_PARTICLES_LIT_PARTICLE_HLSLI_

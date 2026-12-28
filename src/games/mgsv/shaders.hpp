@@ -25,6 +25,7 @@
 #include "atmosphere/fog/volume.hpp"
 #include "atmosphere/sky/game_light.hpp"
 #include "atmosphere/sky/runtime.hpp"
+#include "effects/fire.hpp"
 #include "lighting/indirect/ambient_diffuse.hpp"
 #include "lighting/indirect/chain.hpp"
 #include "lighting/indirect/runtime.hpp"
@@ -517,6 +518,26 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                               .on_drawn = &mgsv::atmosphere::fog::OnParticleDrawn,
                           });
   }
+  // Self-lit particles, flames among them (effects/particles/emissive_particle.hlsli).
+  for (const auto& [hash, code] : std::to_array<std::pair<uint32_t, std::span<const uint8_t>>>({
+           {0x15E45F7Du, __0x15E45F7D},
+           {0x07EFBA51u, __0x07EFBA51},
+           {0x0F9A3B02u, __0x0F9A3B02},
+           {0x94C2F79Bu, __0x94C2F79B},
+           {0xDE2EC2B4u, __0xDE2EC2B4},
+           {0x866654FDu, __0x866654FD},
+           {0x6CD83BDEu, __0x6CD83BDE},
+           {0xFD4DF766u, __0xFD4DF766},
+           {0x3C0926F2u, __0x3C0926F2},
+           {0x5102BECCu, __0x3C0926F2},  // The game holds this shader twice; see TWINS below.
+       })) {
+    shaders.emplace(hash, renodx::mods::shader::CustomShader{
+                              .crc32 = hash,
+                              .code = code,
+                              .on_draw = &mgsv::effects::fire::OnParticleDraw,
+                              .on_drawn = &mgsv::effects::fire::OnParticleDrawn,
+                          });
+  }
   // Rivers, ponds, puddles and downwash on water.
   for (size_t shader = 0; shader < mgsv::water::RIVER_SHADERS.size(); ++shader) {
     for (size_t hash_index = 0; hash_index < 2; ++hash_index) {
@@ -599,7 +620,6 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       {0x9E5DECF7, __0xE847AD2B},  // tpp3dfw_WormholeMovingEffect
       {0xB26F03DB, __0xB4AF3A07},  // Prim_Poly_FastDraw_SSky
       {0x5617D364, __0x60A50F81},  // Prim_Poly_FastDraw_SSky_VF
-      {0x5102BECC, __0x3C0926F2},  // Primitive_TppFxFire
       {0x23FFA1CC, __0xB86A5342},  // TppFireLights
   });
   for (const auto& [twin, code] : TWINS) {
