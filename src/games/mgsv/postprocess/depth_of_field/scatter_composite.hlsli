@@ -22,23 +22,14 @@ Texture2D<float4> masks : register(t4);  // The second bake's masks.
 Texture2D<float4> far_layer : register(t6);
 #endif
 
-// Float targets allow negative values, which show up as black dots.
-float4 SampleLayer(Texture2D<float4> layer, float2 uv) {
-#ifdef FAR_PASS
-  return layer.Sample(g_samplerLinear_Clamp, uv);
-#else
-  return max(0.0, layer.Sample(g_samplerLinear_Clamp, uv));
-#endif
-}
-
 void main(
     float4 position : SV_Position,
     float2 texcoord : TEXCOORD0,
     out float4 output : SV_Target0) {
   const float2 uv = ViewToTextureCoordinate(texcoord);
   const float2 view_share = g_psSystem.m_renderInfo.xy * g_psSystem.m_renderBuffer.zw;  // Of the render target.
-  const float4 center = SampleLayer(scene, uv);
-  float4 sprites = SampleLayer(sprites_1, uv) + SampleLayer(sprites_2, uv) + SampleLayer(sprites_3, uv);
+  const float4 center = scene.Sample(g_samplerLinear_Clamp, uv);
+  float4 sprites = sprites_1.Sample(g_samplerLinear_Clamp, uv) + sprites_2.Sample(g_samplerLinear_Clamp, uv) + sprites_3.Sample(g_samplerLinear_Clamp, uv);
 
   // m_localParam[3].xy: the smallest and largest radius of the gathered blur.
   // [2]: the largest radius of all, behind the focus in z and in front in w.
@@ -59,7 +50,7 @@ void main(
   float3 around = 0.0;
   [unroll]
   for (uint i = 0u; i < 4u; ++i) {
-    const float4 neighbor = SampleLayer(scene, uv + (DIRECTIONS[i] * gather_radius) * (g_psSystem.m_renderBuffer.zw * view_share));
+    const float4 neighbor = scene.Sample(g_samplerLinear_Clamp, uv + (DIRECTIONS[i] * gather_radius) * (g_psSystem.m_renderBuffer.zw * view_share));
 #ifdef FAR_PASS
     around += neighbor.rgb * step(0.0, neighbor.a);
 #else
@@ -85,9 +76,10 @@ void main(
 #ifdef FAR_PASS
   color += color * open / max(cover, 0.0001);
 #else
-  color += SampleLayer(far_layer, uv).rgb * open;
+  color += far_layer.Sample(g_samplerLinear_Clamp, uv).rgb * open;
 #endif
   cover = saturate(cover + open);
+  // Float targets allow negative values, which show up as black dots.
   output = max(0.0, float4(color, cover));
 }
 
