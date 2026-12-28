@@ -67,8 +67,8 @@ cbuffer cPSObject : register(b5) {
 
 // With DLSS or FSR, the samplers that a game shader reads at automatic levels
 // carry a mip bias (reconstruction/mip_bias.hpp), which Direct3D adds to
-// SampleLevel's level too. Read a level the mod chooses through one that the
-// game's shader leaves alone.
+// SampleLevel's level too. Read a level the mod chooses, other than 0, through
+// one that the game's shader leaves alone.
 SamplerState g_samplerPoint_Wrap : register(s8);
 SamplerState g_samplerPoint_Clamp : register(s9);
 SamplerState g_samplerLinear_Wrap : register(s10);

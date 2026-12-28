@@ -26,16 +26,20 @@
 #include "../../../../external/reshade/deps/d3d12/include/directx/D3D12TokenizedProgramFormat.hpp"
 
 #include "../../../utils/command_action.hpp"
+#include "../../../utils/hash.hpp"
+#include "../engine/draw_2d.hpp"
+#include "../engine/shader_names.hpp"
 #include "logging.hpp"
 #include "resolution.hpp"
 #include "state.hpp"
 
-// While FSR or DLSS is active, texture sampling gets a negative mip bias
-// (Plan::MipBias: -1 at native size, lower while upscaling) so the result keeps
-// output-resolution detail. Each pixel shader is scanned once when it
-// is created to find the samplers it uses only with automatic level of detail
-// (sample, sample_b, sample_d). Before each draw, those slots get biased copies
-// of the game's samplers; every other sampler keeps its native bias.
+// While FSR or DLSS is active, the textures on the scene's surfaces are read
+// with a negative mip bias (Plan::MipBias: -1 at native size, lower while
+// upscaling), so the result keeps output-resolution detail. Each pixel shader is
+// scanned once, when it is created, for the samplers it uses only at automatic
+// levels. Draws of surfaces get biased copies of the game's samplers in those
+// slots. Every other draw keeps the game's: shadow maps, depth of field and
+// reflection maps are not upscaled, and the UI is drawn at output size.
 namespace mgsv::reconstruction::mip_bias {
 
 inline constexpr GUID AUTOMATIC_MIP_SAMPLERS_GUID = {
@@ -43,6 +47,19 @@ inline constexpr GUID AUTOMATIC_MIP_SAMPLERS_GUID = {
 inline constexpr uint32_t DXBC_FOURCC = 0x43425844u;
 inline constexpr uint32_t SHDR_FOURCC = 0x52444853u;
 inline constexpr uint32_t SHEX_FOURCC = 0x58454853u;
+
+// The terrain works out the automatic level from the screen derivatives itself
+// and passes it to SampleLevel.
+inline constexpr std::array TERRAIN_SHADERS = {
+    engine::shaders::NEW_TERRAIN_PS,
+    engine::shaders::NEW_TERRAIN_LN_PS,
+    engine::shaders::NEW_TERRAIN_NEAR_PS,
+    engine::shaders::NEW_TERRAIN_NEAR_LN_PS,
+    engine::shaders::NEW_TERRAIN_PACKED_MATERIAL_PS,
+    engine::shaders::NEW_TERRAIN_PACKED_MATERIAL_LN_PS,
+    engine::shaders::NEW_TERRAIN_PACKED_MATERIAL_NEAR_PS,
+    engine::shaders::NEW_TERRAIN_PACKED_MATERIAL_NEAR_LN_PS,
+};
 
 struct CachedSampler {
   D3D11_SAMPLER_DESC description;
@@ -57,14 +74,17 @@ struct __declspec(uuid("F67CDEAE-A544-4A20-AD71-00DDA37694AB")) DeviceData {
   float bias = 0.f;
 };
 
-// Per command list: the game's pixel-shader samplers, their biased copies, and
-// the slots the bound pixel shader samples with automatic level of detail.
+// Per command list: the game's pixel-shader samplers, their biased copies, the
+// slots the bound pixel shader reads at automatic levels, the slots that hold a
+// biased copy now, and whether the bound targets are those of surfaces.
 struct __declspec(uuid("602A0ECA-31F0-4BD9-90DD-77CB84D3348D")) CommandListData {
   std::array<Microsoft::WRL::ComPtr<ID3D11SamplerState>, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> native;
   std::array<Microsoft::WRL::ComPtr<ID3D11SamplerState>, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> biased;
   float bias = 0.f;
   bool dirty = false;
   uint16_t automatic_mip_samplers = 0u;
+  uint16_t biased_samplers = 0u;
+  bool surface_targets = false;
 };
 
 inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_layout /*layout*/,
@@ -85,9 +105,8 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
   const auto chunk_count = read_word(7u);
   if (read_word(0u) != DXBC_FOURCC || read_word(6u) != shader.code_size || chunk_count > words - 8u) return;
 
-  // Scan the shader's instructions; no hash or pass-name lists. A sampler
-  // used with an explicit level keeps its native bias, because that level can
-  // encode roughness, blur width or another quantity the shader defines.
+  // A sampler used with a level the shader chooses keeps its native bias,
+  // because that level can encode roughness, blur width or another quantity.
   for (size_t chunk = 0u; chunk < chunk_count; ++chunk) {
     const auto byte_offset = read_word(8u + chunk);
     if ((byte_offset % sizeof(uint32_t)) != 0u || byte_offset / sizeof(uint32_t) > words - 2u) return;
@@ -99,7 +118,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     if (program_words < 2u || program_words > byte_size / sizeof(uint32_t)) return;
     const size_t program_end = start + 2u + program_words;
     uint16_t automatic_samplers = 0u;
-    uint16_t explicit_samplers = 0u;
+    uint16_t chosen_samplers = 0u;
     for (size_t instruction = start + 4u; instruction < program_end;) {
       const auto token = read_word(instruction);
       const auto opcode = DECODE_D3D10_SB_OPCODE_TYPE(token);
@@ -115,8 +134,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
         case D3D10_SB_OPCODE_SAMPLE_B:
         case D3D10_SB_OPCODE_SAMPLE_D:
         case D3D10_SB_OPCODE_SAMPLE_L:
-        case D3D10_SB_OPCODE_SAMPLE_C:
-        case D3D10_SB_OPCODE_SAMPLE_C_LZ: {
+        case D3D10_SB_OPCODE_SAMPLE_C: {
           size_t cursor = instruction + 1u;
           for (auto extension = token; DECODE_IS_D3D10_SB_OPCODE_EXTENDED(extension) != 0u;) {
             if (cursor >= end) return;
@@ -171,7 +189,14 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
           if (opcode == D3D10_SB_OPCODE_SAMPLE || opcode == D3D10_SB_OPCODE_SAMPLE_B || opcode == D3D10_SB_OPCODE_SAMPLE_D) {
             automatic_samplers |= bit;
           } else {
-            explicit_samplers |= bit;
+            // A negative bias leaves level 0 where it is, so that level, l(0.0)
+            // here or in SAMPLE_C_LZ, does not keep a slot from being biased.
+            const bool level_zero = opcode == D3D10_SB_OPCODE_SAMPLE_L && end - cursor == 2u
+                                    && DECODE_D3D10_SB_OPERAND_TYPE(read_word(cursor)) == D3D10_SB_OPERAND_TYPE_IMMEDIATE32
+                                    && read_word(cursor + 1u) == 0u;
+            if (!level_zero) {
+              chosen_samplers |= bit;
+            }
           }
           break;
         }
@@ -179,9 +204,14 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
       }
       instruction = end;
     }
+    if (chosen_samplers != 0u
+        && std::ranges::find(TERRAIN_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(shader.code), shader.code_size)) != TERRAIN_SHADERS.end()) {
+      automatic_samplers |= chosen_samplers;
+      chosen_samplers = 0u;
+    }
     // A shared sampler cannot apply two different biases in the same shader.
-    // Preserve explicit levels when both sampling styles use that sampler.
-    const auto mask = static_cast<uint16_t>(automatic_samplers & ~explicit_samplers);
+    // Preserve chosen levels when both sampling styles use that sampler.
+    const auto mask = static_cast<uint16_t>(automatic_samplers & ~chosen_samplers);
     auto* object = reinterpret_cast<ID3D11DeviceChild*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
     object->SetPrivateData(AUTOMATIC_MIP_SAMPLERS_GUID, sizeof(mask), &mask);
     return;
@@ -201,14 +231,27 @@ inline void OnBindPipeline(reshade::api::command_list* command_list, reshade::ap
       mask = 0u;
     }
   }
-  if (mask != data->automatic_mip_samplers) {
-    data->automatic_mip_samplers = mask;
-    data->dirty = true;
-  }
+  data->automatic_mip_samplers = mask;
 }
 
-// Binds biased copies in the slots the current pixel shader samples with
-// automatic level of detail, or the native samplers again when the bias is 0.
+// Surfaces are drawn into color with a depth buffer of the render size. Shadow
+// maps have no color target, and the post-processing and the maps the engine
+// prepares for lighting have no depth buffer.
+inline void OnBindTargets(reshade::api::command_list* command_list, uint32_t count,
+                          const reshade::api::resource_view* targets, reshade::api::resource_view depth) {
+  auto* data = command_list->get_private_data<CommandListData>();
+  if (data == nullptr) return;
+  data->surface_targets = false;
+  if (depth.handle == 0u || std::none_of(targets, targets + count, [](const auto& target) { return target.handle != 0u; })) return;
+  auto* device = command_list->get_device();
+  const auto description = device->get_resource_desc(device->get_resource_from_view(depth));
+  const auto render = resolution::ReadActual();
+  data->surface_targets = description.texture.width == render.width && description.texture.height == render.height;
+}
+
+// Binds biased copies in the slots the current pixel shader reads at automatic
+// levels, or the native samplers again when the draw takes no bias. The 2D
+// renderer's draws, such as the UI, share the scene's targets.
 inline void Apply(reshade::api::command_list* command_list, CommandListData* data) {
   float bias = 0.f;
   const auto mode = state::GetTemporalMode();
@@ -216,8 +259,10 @@ inline void Apply(reshade::api::command_list* command_list, CommandListData* dat
       && !resolution::failed.load(std::memory_order_acquire)) {
     bias = resolution::mip_bias.load(std::memory_order_acquire);
   }
-  if (!data->dirty && bias == data->bias) return;
-  if (bias == 0.f && data->bias == 0.f) {
+  const bool takes_bias = bias != 0.f && data->surface_targets && engine::draw_2d::Current() == engine::draw_2d::Source::NONE;
+  const uint16_t mask = (takes_bias ? data->automatic_mip_samplers : uint16_t{0u});
+  // With no biased copy bound or wanted, the game's own binding stands.
+  if ((mask == 0u && data->biased_samplers == 0u) || (!data->dirty && mask == data->biased_samplers && bias == data->bias)) {
     data->dirty = false;
     return;
   }
@@ -243,7 +288,7 @@ inline void Apply(reshade::api::command_list* command_list, CommandListData* dat
   std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> samplers = {};
   for (size_t index = 0u; index < samplers.size(); ++index) {
     samplers[index] = data->native[index].Get();
-    if (bias == 0.f || samplers[index] == nullptr || (data->automatic_mip_samplers & (1u << index)) == 0u) continue;
+    if (samplers[index] == nullptr || (mask & (1u << index)) == 0u) continue;
     if (data->biased[index] == nullptr) {
       D3D11_SAMPLER_DESC description = {};
       samplers[index]->GetDesc(&description);
@@ -280,6 +325,7 @@ inline void Apply(reshade::api::command_list* command_list, CommandListData* dat
   // replacements back to OnPushDescriptors as game sampler bindings.
   context->PSSetSamplers(0u, static_cast<UINT>(samplers.size()), samplers.data());
   data->bias = bias;
+  data->biased_samplers = mask;
   data->dirty = false;
 }
 
@@ -300,10 +346,9 @@ inline void OnPushDescriptors(reshade::api::command_list* command_list, reshade:
     }
   }
   data->dirty = true;
-  Apply(command_list, data);
 }
 
-// Applies any sampler, pixel shader or bias change before each draw.
+// Applies any sampler, pixel shader, target or bias change before each draw.
 inline constexpr auto DRAW_CALLBACK = [](auto& command) {
   if (!command.IsDispatch()) {
     if (auto* data = command.cmd_list->template get_private_data<CommandListData>(); data != nullptr) {
@@ -348,6 +393,7 @@ inline void Use(DWORD reason) {
     reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
     reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindTargets);
     reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
     reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
     reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
@@ -359,6 +405,7 @@ inline void Use(DWORD reason) {
     reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
     reshade::unregister_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
     reshade::unregister_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindTargets);
     reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
     reshade::unregister_event<reshade::addon_event::init_command_list>(OnInitCommandList);
     reshade::unregister_event<reshade::addon_event::reset_command_list>(OnResetCommandList);

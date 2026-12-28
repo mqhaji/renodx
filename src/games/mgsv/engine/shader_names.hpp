@@ -36,6 +36,15 @@ inline constexpr uint32_t TONEMAP_1DLUT_PS = 0xC0C26E46u;                    // 
 inline constexpr uint32_t TONEMAP_BRIGHTPASS_PS = 0x463195C2u;               // TonemapBrightpass_ps.hlsl
 inline constexpr uint32_t TONEMAP_PS = 0xE04D1471u;                          // Tonemap_ps.hlsl
 
+inline constexpr uint32_t NEW_TERRAIN_LN_PS = 0x3F30B19Cu;                       // NewTerrain_ln_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_NEAR_LN_PS = 0xB58A83BAu;                  // NewTerrain_Near_ln_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_NEAR_PS = 0x347C2298u;                     // NewTerrain_Near_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_PACKED_MATERIAL_LN_PS = 0x6115D487u;       // NewTerrain_PackedMaterial_ln_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_PACKED_MATERIAL_NEAR_LN_PS = 0x2FD736E3u;  // NewTerrain_PackedMaterial_Near_ln_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_PACKED_MATERIAL_NEAR_PS = 0xBF83EEDDu;     // NewTerrain_PackedMaterial_Near_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_PACKED_MATERIAL_PS = 0x17EA128Bu;          // NewTerrain_PackedMaterial_ps.hlsl
+inline constexpr uint32_t NEW_TERRAIN_PS = 0x1EEFED88u;                          // NewTerrain_ps.hlsl
+
 }  // namespace mgsv::engine::shaders
 
 #endif  // RENODX_GAMES_MGSV_ENGINE_SHADER_NAMES_HPP_

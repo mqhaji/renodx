@@ -49,7 +49,7 @@ Scope: `src/games/mgsv/**`. This file adds MGSV-specific rules to the [root guid
 - Keep history changes separate from ownership cleanup. Cold-history, odd-dimension, and upper-edge defects need separately approved fixes with evidence; tests that reproduce those defects do not prove correctness.
 - Preserve early-registration-wins shader behavior. `on_inject = false` disables constant injection, not replacement bytecode.
 - Texture resizing must not rebuild unchanged lighting pipelines. Shared FSR/DLSS preparation code must preserve their distinct resources and lifetimes.
-- Keep upscaling texture-detail bias separate from explicit filter levels. Direct3D applies sampler mip bias even to `SampleLevel`; reflection roughness mips and other shader-selected levels must retain their native meaning. Which slots get the bias follows from the game's shader (`reconstruction/mip_bias.hpp`), and a port takes them as they are: read a chosen level only through a sampler slot that the game's shader does not use. Verify executed samplers and the complete filter chain before treating a sharp result as a skipped pass or tuning a denoiser around it.
+- Keep upscaling texture-detail bias separate from explicit filter levels. Direct3D applies sampler mip bias even to `SampleLevel`; reflection roughness mips and other shader-selected levels must retain their native meaning. Only draws of surfaces get the bias, in slots that follow from the game's shader (`reconstruction/mip_bias.hpp`), and a port takes them as they are: read a chosen level above 0 only through a sampler slot that the game's shader does not use. Verify executed samplers and the complete filter chain before treating a sharp result as a skipped pass or tuning a denoiser around it.
 
 ## Local workflow
 
