@@ -90,12 +90,13 @@ The engine does not light surfaces from a low sun: in Afghanistan, with the mod 
 
 ## Controls
 
-| Control | Default | Effect |
-|---|---:|---|
-| Shadows | Enhanced | Selects native shadows, or enhanced shadow-map filtering, contact shadows and terrain shadows together |
-| Shadow Softness | 100% | Scales the shared source sizes; 0% keeps native map filtering and sharp contact detail |
-| Contact Shadow Length | 0.20 | Search length toward the light in game units, from 0.05 to 2, shared by all lights; each pixel converts it to screen pixels at its own depth and for the light's direction, between 16 and 704 render pixels |
-| Contact Shadow Spotlight Limit | 64 | Spotlights that get contact shadows in each lighting pass; the others keep only their shadow-map shadows, if they have one. It also sizes the mask atlas: 0 removes the count but leaves room for 13 screens |
+| Control | Key | Default | Effect |
+|---|---|---:|---|
+| Shadows | `DirectLightingShadowsMode` | Enhanced | Selects native shadows, or enhanced shadow-map filtering, contact shadows and terrain shadows together |
+| Sun / Moon Movement | `DirectLightingSunMoonMovement` | Continuous | Moves the sun and moon with the clock (Continuous) or in the game's steps (Stepped); shown and used only with Enhanced shadows ([sun movement](#sun-movement)) |
+| Shadow Softness | `DirectLightingShadowSoftness` | 100% | Scales the shared source sizes; 0% keeps native map filtering and sharp contact detail |
+| Contact Shadow Length | `DirectLightingContactShadowLength` | 0.20 | Search length toward the light in game units, from 0.05 to 2, shared by all lights; each pixel converts it to screen pixels at its own depth and for the light's direction, between 16 and 704 render pixels |
+| Contact Shadow Spotlight Limit | `DirectLightingContactShadowSpotlightLimit` | 64 | Spotlights that get contact shadows in each lighting pass; the others keep only their shadow-map shadows, if they have one. It also sizes the mask atlas: 0 removes the count but leaves room for 13 screens |
 
 Softness, length, the spotlight limit, and diagnostics are in Direct Lighting (Advanced), collapsed by default. A local light's center sits inside its lamp, so each trace toward a light in front of the camera stops 0.25 game units short of it; closer casters are taken to be the light's own fixture, which the engine's shadow maps leave out too, and receivers that close to the light stay lit. Because the length is a world distance along the light's direction, a contact shadow keeps its length as the camera moves closer or farther or turns; very close to a surface the 704-pixel limit shortens it, and far away, or under a light nearly along the view, the 16-pixel minimum lengthens it. A longer length costs more where the camera is close, since each pixel then needs more samples. It changes search distance, not softness. Skipped spotlight contacts retain shadow-map filtering. Preset Off selects Vanilla for Shadows; Reset All restores defaults.
 
@@ -105,7 +106,7 @@ The shadow-map and contact debug views use Debug Light to select Sun / Moon, Spo
 
 - Shadow Map Debug View shows Blocker Distance, Filter Radius, Map Visibility, Cascade / Hemisphere, or Native Fallback. Map Visibility is the value handed to the native shader, before its square. Distance uses `distance / (1 + distance)`; radius is relative to its fixed maximum. Sun cascades are red, green, blue, and yellow; point hemispheres are red and green. Native Fallback shows how PCSS ended: green filtered and dark green umbra; where the four native taps stay, black no blocker and lit, orange no blocker though the native taps found shadow, blue a radius under one texel, red a rejected receiver plane, and yellow no usable sample. It ignores which way the surface faces, so it also colors surfaces the light does not reach.
 - Contact Shadow Debug View shows Visibility, Depth Edges, Ray Layout, Without Contact Shadows, Traced Pixels, or Toward Light. Without Contact Shadows keeps the calculations running for comparisons. Traced Pixels marks evaluated areas. Arrows point toward the native light; cast shadows extend away. The visible moon alone does not establish the selected lighting direction; see the [controller notes](NATIVE_LIGHTING.md#sun-and-moon-controller).
-- Terrain Shadow Debug View replaces the sun's or moon's diffuse light with the terrain's visibility in the four sun shaders that read it, inside the cascades too: white lit, black shaded, magenta where this view build has no valid levels.
+- Terrain Shadow Debug View (`DirectLightingTerrainShadowDebugView`) replaces the sun's or moon's diffuse light with the terrain's visibility in the four sun shaders that read it, inside the cascades too: white lit, black shaded, magenta where this view build has no valid levels.
 
 Follow the [addon build and deployment checks](../../README.md#build-and-deploy). Turn diagnostics Off for appearance and performance comparisons.
 

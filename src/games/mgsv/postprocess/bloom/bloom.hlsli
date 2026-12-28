@@ -5,8 +5,8 @@
 
 // Enhanced bloom helpers: the native working-region size and the cubic B-spline
 // filters used by the bloom reduction and by the final reconstruction in Tonemap.
-#ifndef RENODX_GAMES_MGSV_BLOOM_HLSLI_
-#define RENODX_GAMES_MGSV_BLOOM_HLSLI_
+#ifndef SRC_GAMES_MGSV_POSTPROCESS_BLOOM_BLOOM_HLSLI_
+#define SRC_GAMES_MGSV_POSTPROCESS_BLOOM_BLOOM_HLSLI_
 
 #include "../../shared.h"
 

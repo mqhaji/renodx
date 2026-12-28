@@ -24,6 +24,7 @@
 #include "../../../../utils/data.hpp"
 #include "../../atmosphere/sky/environment.hpp"
 #include "../../materials/capture.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/inputs.hpp"
 #include "../../rendering/producer_records.hpp"
 #include "../../rendering/shared_texture.hpp"
@@ -107,8 +108,7 @@ struct __declspec(uuid("E86B6354-AF43-4D25-9CDE-C72A331B8D91")) DrawState {
   std::array<float, 4> blend_factor = {};
   UINT sample_mask = UINT32_MAX;
   bool active = false;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, COMPOSITE_INPUTS> composite_inputs;
-  bool composite_active = false;
+  rendering::d3d11_resources::DisplacedInputs<COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS> composite_inputs;
   bool composite_replacement_safe = false;
   uint64_t capture_generation = 0u;
   rendering::producer_records::MaterialPaletteBinding material_palette;
@@ -523,18 +523,12 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
   // writes its environment term there so the later GGX reflections can replace
   // it. EndComposite restores the render targets, blend state, and inputs.
   auto* saved = cmd_list->get_private_data<DrawState>();
-  if (saved == nullptr || saved->composite_active) return;
+  if (saved == nullptr || saved->composite_inputs.active) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   UINT class_count = 0u;
   context->PSGetShader(&saved->original_shader, nullptr, &class_count);
   saved->composite_replacement_safe = saved->original_shader != nullptr && class_count == 0u;
-  std::array<ID3D11ShaderResourceView*, COMPOSITE_INPUTS> previous = {};
-  context->PSGetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, previous.data());
-  for (size_t index = 0u; index < saved->composite_inputs.size(); ++index) {
-    saved->composite_inputs[index].Attach(previous[index]);
-  }
-  previous.fill(nullptr);
-  context->PSSetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, previous.data());
+  saved->composite_inputs.Replace(context, {});
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> specular;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth;
   Microsoft::WRL::ComPtr<ID3D11Resource> specular_resource;
@@ -659,17 +653,12 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
   // Without a matching capture, the slots are bound as null rather than left
   // holding whatever game textures were there.
   context->PSSetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, inputs.data());
-  saved->composite_active = true;
 }
 
 inline void EndComposite(reshade::api::command_list* cmd_list) {
   auto* saved = cmd_list->get_private_data<DrawState>();
-  if (saved == nullptr || !saved->composite_active) return;
+  if (saved == nullptr || !saved->composite_inputs.active) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  std::array<ID3D11ShaderResourceView*, COMPOSITE_INPUTS> previous = {};
-  for (size_t index = 0u; index < saved->composite_inputs.size(); ++index) {
-    previous[index] = saved->composite_inputs[index].Get();
-  }
   if (saved->composite_output_active) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
     for (size_t index = 0u; index < targets.size(); ++index) targets[index] = saved->render_targets[index].Get();
@@ -677,7 +666,7 @@ inline void EndComposite(reshade::api::command_list* cmd_list) {
     context->OMSetBlendState(saved->blend.Get(), saved->blend_factor.data(), saved->sample_mask);
   }
   // Remove the extra render target before restoring any SRV that reads it.
-  context->PSSetShaderResources(COMPOSITE_INPUT_SLOT, COMPOSITE_INPUTS, previous.data());
+  saved->composite_inputs.Restore(context);
   if (saved->composite_replacement_safe) {
     // Restore the game's shader; the next draw may reuse it without rebinding.
     context->PSSetShader(saved->original_shader.Get(), nullptr, 0u);

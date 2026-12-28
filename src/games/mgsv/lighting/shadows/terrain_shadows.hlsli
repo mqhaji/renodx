@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_TERRAIN_SHADOWS_HLSLI_
-#define MGSV_TERRAIN_SHADOWS_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HLSLI_
 
 // The terrain's sun shadow at a distance (terrain_shadows.hpp). Two
 // levels of lines run along the light's horizontal direction: one over the
@@ -99,4 +99,4 @@ float3 TerrainShadowDebug(float visibility) {
 
 #endif  // TERRAIN_SHADOW_SWEEP
 
-#endif  // MGSV_TERRAIN_SHADOWS_HLSLI_
+#endif  // SRC_GAMES_MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HLSLI_

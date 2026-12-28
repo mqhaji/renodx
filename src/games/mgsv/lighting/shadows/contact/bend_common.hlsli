@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Adapted for MGSV and D3D11. See ../BEND_LICENSE.md for the full license.
 
-#ifndef MGSV_BEND_COMMON_HLSLI_
-#define MGSV_BEND_COMMON_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_SHADOWS_CONTACT_BEND_COMMON_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_SHADOWS_CONTACT_BEND_COMMON_HLSLI_
 
 #include "../../../shared.h"
 

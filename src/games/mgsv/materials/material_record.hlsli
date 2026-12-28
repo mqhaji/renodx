@@ -2,8 +2,8 @@
 // for the lighting passes, in the form a ray hit will fill. It also reads the
 // records that cube-map material ports write: a cube baked into albedo can be
 // removed only while its record still describes the visible albedo.
-#ifndef MGSV_MATERIAL_RECORD_HLSLI_
-#define MGSV_MATERIAL_RECORD_HLSLI_
+#ifndef SRC_GAMES_MGSV_MATERIALS_MATERIAL_RECORD_HLSLI_
+#define SRC_GAMES_MGSV_MATERIALS_MATERIAL_RECORD_HLSLI_
 
 #include "../../../shaders/color.hlsl"
 
@@ -140,4 +140,4 @@ SpecularMaterial LoadSpecularMaterial(Texture2D<float4> palette, MaterialRecord 
   return result;
 }
 
-#endif  // MGSV_MATERIAL_RECORD_HLSLI_
+#endif  // SRC_GAMES_MGSV_MATERIALS_MATERIAL_RECORD_HLSLI_

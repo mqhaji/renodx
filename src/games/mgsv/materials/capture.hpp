@@ -4,8 +4,8 @@
 // draw wrote and its depth). Diffuse GI, source preparation, and reflections
 // read them. The G-buffer itself is never changed, so native output remains
 // the complete fallback.
-#ifndef MGSV_MATERIALS_CAPTURE_HPP_
-#define MGSV_MATERIALS_CAPTURE_HPP_
+#ifndef RENODX_GAMES_MGSV_MATERIALS_CAPTURE_HPP_
+#define RENODX_GAMES_MGSV_MATERIALS_CAPTURE_HPP_
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -23,6 +23,7 @@
 #include <include/reshade.hpp>
 
 #include "../../../utils/data.hpp"
+#include "../rendering/d3d11_resources.hpp"
 #include "../rendering/inputs.hpp"
 
 namespace mgsv::materials::capture {
@@ -90,10 +91,9 @@ struct __declspec(uuid("48FB7998-7A69-4399-98F5-429824095270")) DrawState {
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
   Microsoft::WRL::ComPtr<ID3D11BlendState> blend;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> parameters;
   std::array<float, 4> blend_factor = {};
   UINT sample_mask = UINT32_MAX;
-  bool active = false;
+  rendering::d3d11_resources::DisplacedInputs<18u, 3u> displaced;
 };
 
 inline std::shared_ptr<Target> Read(reshade::api::device* device, ID3D11Resource* albedo) {
@@ -171,7 +171,7 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
   const auto selected = rendering::inputs::ReadSelection(cmd_list->get_device());
   auto* saved = cmd_list->get_private_data<DrawState>();
   auto* device_state = cmd_list->get_device()->get_private_data<DeviceState>();
-  if (selected.device == nullptr || saved == nullptr || saved->active || device_state == nullptr
+  if (selected.device == nullptr || saved == nullptr || saved->displaced.active || device_state == nullptr
       || device_state->parameter_view == nullptr) return true;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());        // NOLINT(performance-no-int-to-ptr)
   auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());  // NOLINT(performance-no-int-to-ptr)
@@ -404,12 +404,6 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
   // 5. Bind the two record targets after the native targets, and the inputs at
   // t18-t20. Native outputs, blending, and depth are unchanged. EndCapture
   // restores the targets, blend state, inputs, and pixel shader after the draw.
-  std::array<ID3D11ShaderResourceView*, 3> previous = {};
-  context->PSGetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    state.parameters[index].Attach(previous[index]);
-  }
-  state.active = true;
   *saved = std::move(state);
   if (target != nullptr) {
     bound[native_count] = target->color_rtv.Get();
@@ -417,19 +411,18 @@ inline bool BeginCapture(reshade::api::command_list* cmd_list, bool rain) {
     context->OMSetRenderTargets(native_count + 2u, bound.data(), saved->depth.Get());
     context->OMSetBlendState(blend.capture.Get(), saved->blend_factor.data(), saved->sample_mask);
   }
-  const std::array<ID3D11ShaderResourceView*, 3> inputs = {color_before_rain.Get(), owner_before_rain.Get(), parameters.Get()};
-  context->PSSetShaderResources(18u, static_cast<UINT>(inputs.size()), inputs.data());
+  saved->displaced.Replace(context, {color_before_rain.Get(), owner_before_rain.Get(), parameters.Get()});
   return true;
 }
 
 inline bool IsCaptureActive(reshade::api::command_list* cmd_list) {
   const auto* state = cmd_list->get_private_data<DrawState>();
-  return state != nullptr && state->active;
+  return state != nullptr && state->displaced.active;
 }
 
 inline void EndCapture(reshade::api::command_list* cmd_list) {
   auto* saved = cmd_list->get_private_data<DrawState>();
-  if (saved == nullptr || !saved->active) return;
+  if (saved == nullptr || !saved->displaced.active) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> bound = {};
   for (size_t index = 0u; index < bound.size(); ++index) {
@@ -437,11 +430,7 @@ inline void EndCapture(reshade::api::command_list* cmd_list) {
   }
   context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), saved->depth.Get());
   context->OMSetBlendState(saved->blend.Get(), saved->blend_factor.data(), saved->sample_mask);
-  std::array<ID3D11ShaderResourceView*, 3> previous = {};
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    previous[index] = saved->parameters[index].Get();
-  }
-  context->PSSetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
+  saved->displaced.Restore(context);
   context->PSSetShader(saved->shader.Get(), nullptr, 0u);
   *saved = {};
 }
@@ -484,4 +473,4 @@ inline void Reset() {
 
 }  // namespace mgsv::materials::capture
 
-#endif  // MGSV_MATERIALS_CAPTURE_HPP_
+#endif  // RENODX_GAMES_MGSV_MATERIALS_CAPTURE_HPP_

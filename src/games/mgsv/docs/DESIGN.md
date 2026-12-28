@@ -322,7 +322,7 @@ The highest-quality method. It requires DLSS Ray Reconstruction, which denoises 
 
 ## 11. Settings
 
-Principles: most players only pick a preset; each feature has one mode switch, and any further control is a quality tier, a stated choice of look (Authored Look) or a part that can be turned off (Cloud Shadows, Caustics); raw algorithm values (pixel reaches, thicknesses, sample counts) are not added as player settings, because they give resolution-dependent results, with two exceptions: existing controls keep working until the pass they tune is replaced, and the Path Tracing Custom preset exposes bounce and path counts; strengths stop at 100%; a control that cannot apply is disabled with a note saying why; each feature's Advanced section shows its measured GPU time. Existing saved keys keep their meaning. `LightingMethod`, `LightingQuality` and the `PathTracing` keys cover direct and indirect lighting together, so the key-prefix rule in the mod's `AGENTS.md` gains a stated exception when they are added.
+Principles: most players only pick a preset; each feature has one mode switch, and any further control is a quality tier or the strength of one part (Caustics); raw algorithm values (pixel reaches, thicknesses, sample counts) are not added as player settings, because they give resolution-dependent results, with two exceptions: existing controls keep working until the pass they tune is replaced, and the Path Tracing Custom preset exposes bounce and path counts; strengths stop at 100%; a control that cannot apply is disabled with a note saying why; each feature's Advanced section shows its measured GPU time. Existing saved keys keep their meaning. `LightingMethod`, `LightingQuality` and the `PathTracing` keys cover direct and indirect lighting together, so the key-prefix rule in the mod's `AGENTS.md` gains a stated exception when they are added.
 
 **Lighting**
 
@@ -366,20 +366,22 @@ The preset sets the rest; changing any of them selects Custom. Reference Accumul
 | Local Lights in Fog (Advanced) | `AtmosphereFogLocalLights` | 0 to 100%; needs Shadows on Enhanced | 100% |
 | Fog Terrain Shadows (Advanced) | `AtmosphereFogTerrainShadows` | Off, On | On |
 | Fog Debug View (Advanced) | `AtmosphereFogDebugView` | Off, Shadows, Local Lights | Off |
-| Fog Quality | `AtmosphereFogQuality` | Medium, High, Ultra | High |
-| Sky | `AtmosphereSkyMode` | Vanilla, Physical | Physical |
-| Authored Look | `AtmosphereSkyAuthoredLook` | 0 to 100% | 100% |
-| Cloud Shadows | `AtmosphereCloudShadows` | Off, On | On |
+| Fog Quality (not built) | `AtmosphereFogQuality` | Medium, High, Ultra | High |
 
 **Water**
 
 | Control | Key | Values | Default |
 |---|---|---|---|
 | Water | `WaterMode` | Vanilla, Enhanced | Enhanced |
-| Water Reflections | `WaterReflections` | Sky Only, Scene | Scene |
-| Caustics | `WaterCaustics` | 0 to 100% | 100% |
+| Caustics (Advanced) | `WaterCaustics` | 0 to 100% | 100% |
 
-Under the Ray Traced and Path Traced methods, Scene reflections use rays.
+Under the Ray Traced and Path Traced methods, water's reflections use rays.
+
+**Effects**
+
+| Control | Key | Values | Default |
+|---|---|---|---|
+| Fire | `FxFireMode` | Vanilla, Enhanced | Enhanced |
 
 **Draw Distance**
 

@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef RENODX_GAMES_MGSV_BLOOM_HPP_
-#define RENODX_GAMES_MGSV_BLOOM_HPP_
+#ifndef RENODX_GAMES_MGSV_POSTPROCESS_BLOOM_BLOOM_HPP_
+#define RENODX_GAMES_MGSV_POSTPROCESS_BLOOM_BLOOM_HPP_
 
 #include <d3d11.h>
 #include <wrl/client.h>

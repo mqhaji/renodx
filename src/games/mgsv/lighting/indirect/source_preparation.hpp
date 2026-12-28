@@ -1,5 +1,5 @@
-#ifndef MGSV_SOURCE_PREPARATION_HPP_
-#define MGSV_SOURCE_PREPARATION_HPP_
+#ifndef RENODX_GAMES_MGSV_LIGHTING_INDIRECT_SOURCE_PREPARATION_HPP_
+#define RENODX_GAMES_MGSV_LIGHTING_INDIRECT_SOURCE_PREPARATION_HPP_
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -18,6 +18,7 @@
 
 #include "../../../../utils/data.hpp"
 #include "../../materials/capture.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/inputs.hpp"
 #include "../reflections/environment_specular.hpp"
 
@@ -47,7 +48,7 @@ inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr
 
 struct __declspec(uuid("2F9198D3-B6CC-42D7-8DD2-9048B09840F8")) DrawState {
   std::array<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> outputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 5> displaced;
+  rendering::d3d11_resources::DisplacedInputs<18u, 5u> displaced;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
   Microsoft::WRL::ComPtr<ID3D11BlendState> blend;
@@ -271,19 +272,12 @@ inline bool Begin(reshade::api::command_list* cmd_list) {
   // 3. Add the prepared image as target 1 and bind the extra inputs at t18-t22.
   // End restores the render targets, blend state, inputs, and pixel shader; the
   // native output, geometry, and depth are unchanged.
-  std::array<ID3D11ShaderResourceView*, 5> displaced = {};
-  context->PSGetShaderResources(18u, static_cast<UINT>(displaced.size()), displaced.data());
-  for (size_t index = 0u; index < displaced.size(); ++index) {
-    state.displaced[index].Attach(displaced[index]);
-  }
-  const std::array<ID3D11ShaderResourceView*, 5> extra = {
-      sources[2].Get(), sources[3].Get(), sources[4].Get(), sources[5].Get(), sources[6].Get()};
   state.target = target;
   *saved = std::move(state);
   outputs[1] = target->rtv.Get();
   context->OMSetRenderTargets(2u, outputs.data(), saved->depth.Get());
   context->OMSetBlendState(capture_blend.Get(), saved->blend_factor.data(), saved->sample_mask);
-  context->PSSetShaderResources(18u, static_cast<UINT>(extra.size()), extra.data());
+  saved->displaced.Replace(context, {sources[2].Get(), sources[3].Get(), sources[4].Get(), sources[5].Get(), sources[6].Get()});
   return true;
 }
 
@@ -293,16 +287,12 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> End(reshade::api::comman
   if (saved == nullptr || saved->target == nullptr) return {};
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> outputs = {};
-  std::array<ID3D11ShaderResourceView*, 5> displaced = {};
   for (size_t index = 0u; index < outputs.size(); ++index) {
     outputs[index] = saved->outputs[index].Get();
   }
-  for (size_t index = 0u; index < displaced.size(); ++index) {
-    displaced[index] = saved->displaced[index].Get();
-  }
   context->OMSetRenderTargets(static_cast<UINT>(outputs.size()), outputs.data(), saved->depth.Get());
   context->OMSetBlendState(saved->blend.Get(), saved->blend_factor.data(), saved->sample_mask);
-  context->PSSetShaderResources(18u, static_cast<UINT>(displaced.size()), displaced.data());
+  saved->displaced.Restore(context);
   context->PSSetShader(saved->shader.Get(), nullptr, 0u);
   auto prepared = saved->target->srv;
   *saved = {};
@@ -329,4 +319,4 @@ inline void Reset() {
 
 }  // namespace mgsv::lighting::indirect::source_preparation
 
-#endif  // MGSV_SOURCE_PREPARATION_HPP_
+#endif  // RENODX_GAMES_MGSV_LIGHTING_INDIRECT_SOURCE_PREPARATION_HPP_

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef SRC_GAMES_MGSV_SKY_ATMOSPHERE_HLSLI_
-#define SRC_GAMES_MGSV_SKY_ATMOSPHERE_HLSLI_
+#ifndef SRC_GAMES_MGSV_ATMOSPHERE_SKY_ATMOSPHERE_HLSLI_
+#define SRC_GAMES_MGSV_ATMOSPHERE_SKY_ATMOSPHERE_HLSLI_
 
 // The physical sky: Hillaire's 2020 tables ("A Scalable and Production Ready
 // Sky and Atmosphere Rendering Technique") on the engine's planet, with the
@@ -273,4 +273,4 @@ float3 SkyTintAndFog(float3 color, float4 fog, float scale, float4 materials[8],
   return color * SkyTint(materials) * (1.0 - (1.0 - fog.a) * amount) + fog.rgb * scale * amount;
 }
 
-#endif  // SRC_GAMES_MGSV_SKY_ATMOSPHERE_HLSLI_
+#endif  // SRC_GAMES_MGSV_ATMOSPHERE_SKY_ATMOSPHERE_HLSLI_

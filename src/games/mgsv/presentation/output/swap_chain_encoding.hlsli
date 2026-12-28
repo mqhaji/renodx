@@ -1,8 +1,8 @@
 // The step from the values the game blends its UI on to the swap chain's, shared by the GammaControl
 // port and the UI blend at Present (presentation/output/ui_compose.hpp), and
 // its inverse.
-#ifndef SRC_GAMES_MGSV_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
-#define SRC_GAMES_MGSV_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
+#ifndef SRC_GAMES_MGSV_PRESENTATION_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
+#define SRC_GAMES_MGSV_PRESENTATION_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
 
 #include "../../rendering/game_shader_common.hlsli"
 #include "../../shared.h"
@@ -46,4 +46,4 @@ float3 DecodeFromSwapChain(float3 color) {
   return color;
 }
 
-#endif  // SRC_GAMES_MGSV_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
+#endif  // SRC_GAMES_MGSV_PRESENTATION_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_

@@ -1,5 +1,5 @@
-#ifndef RENODX_MGSV_PREPARE_CONSTANTS_HLSLI_
-#define RENODX_MGSV_PREPARE_CONSTANTS_HLSLI_
+#ifndef SRC_GAMES_MGSV_RECONSTRUCTION_PREPARE_CONSTANTS_HLSLI_
+#define SRC_GAMES_MGSV_RECONSTRUCTION_PREPARE_CONSTANTS_HLSLI_
 
 // Matches PrepareConstants in frame_inputs.hpp. Read by input preparation on
 // D3D11 and by output encoding on D3D12.
@@ -15,4 +15,4 @@ cbuffer ReconstructionPrepareConstants : register(b0) {
   float4 current_to_previous_clip_row_3;
 };
 
-#endif  // RENODX_MGSV_PREPARE_CONSTANTS_HLSLI_
+#endif  // SRC_GAMES_MGSV_RECONSTRUCTION_PREPARE_CONSTANTS_HLSLI_

@@ -1,5 +1,5 @@
-#ifndef RENODX_GAMES_MGSV_RENDERING_MOTION_HLSLI_
-#define RENODX_GAMES_MGSV_RENDERING_MOTION_HLSLI_
+#ifndef SRC_GAMES_MGSV_RENDERING_MOTION_HLSLI_
+#define SRC_GAMES_MGSV_RENDERING_MOTION_HLSLI_
 
 // The engine's two motion images, object motion and the combined image, store
 // motion (current minus previous position) in B and A. The game's form maps

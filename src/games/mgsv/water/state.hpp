@@ -6,10 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <mutex>
-#include <optional>
 #include <shared_mutex>
 #include <utility>
 #include <vector>
@@ -21,6 +19,7 @@
 
 #include "../atmosphere/clouds/runtime.hpp"
 #include "../atmosphere/sky/environment.hpp"
+#include "../rendering/d3d11_resources.hpp"
 #include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
 
@@ -140,9 +139,8 @@ struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   AddedInputs ocean_inputs;
 };
 
-// The views the water draw in progress on this thread had from
-// ADDED_INPUT_SLOT on.
-inline thread_local std::optional<AddedInputs> displaced_inputs;
+// The inputs that the water draw in progress on this thread displaced.
+inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 // Whether that draw bound the surface record.
 inline thread_local bool record_bound = false;
 
@@ -151,8 +149,7 @@ inline thread_local bool record_bound = false;
 inline void Destroy() {
   {
     const std::unique_lock lock(rendering::surface_record::state.mutex);
-    rendering::surface_record::state.input.Reset();
-    rendering::surface_record::state.output.Reset();
+    rendering::surface_record::state.image = {};
     rendering::surface_record::state.width = 0u;
     rendering::surface_record::state.height = 0u;
   }
@@ -215,24 +212,15 @@ inline AddedInputs LightInputs() {
 // Binds a water draw's added inputs and keeps the views they displace for
 // OnWaterDrawn.
 inline void BindAddedInputs(ID3D11DeviceContext* context, const AddedInputs& inputs) {
-  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
-  context->PSGetShaderResources(ADDED_INPUT_SLOT, ADDED_INPUTS, previous.data());
-  auto& saved = displaced_inputs.emplace();
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    saved[index].Attach(previous[index]);
-  }
   std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> bound = {};
   std::ranges::transform(inputs, bound.begin(), [](const auto& view) { return view.Get(); });
-  context->PSSetShaderResources(ADDED_INPUT_SLOT, ADDED_INPUTS, bound.data());
+  displaced_inputs.Replace(context, bound);
 }
 
 inline void OnWaterDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced_inputs.has_value()) return;
+  if (!displaced_inputs.active) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  std::array<ID3D11ShaderResourceView*, ADDED_INPUTS> previous = {};
-  std::ranges::transform(*displaced_inputs, previous.begin(), [](const auto& view) { return view.Get(); });
-  context->PSSetShaderResources(ADDED_INPUT_SLOT, ADDED_INPUTS, previous.data());
-  displaced_inputs.reset();
+  displaced_inputs.Restore(context);
   if (record_bound) {
     ID3D11UnorderedAccessView* const no_output = nullptr;
     context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, &no_output, nullptr);

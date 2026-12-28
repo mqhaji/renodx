@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: README.md#credits-and-license.
 
-#ifndef SRC_GAMES_MGSV_GTVBGI_INDIRECT_DIFFUSE_HLSLI_
-#define SRC_GAMES_MGSV_GTVBGI_INDIRECT_DIFFUSE_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_INDIRECT_INDIRECT_DIFFUSE_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_INDIRECT_INDIRECT_DIFFUSE_HLSLI_
 
 // Packing of the GT-VBGI trace result, shared by the trace and application
 // passes. One RGBA16F image carries GI in RGB and ambient visibility in alpha.
@@ -34,4 +34,4 @@ float4 PackIndirectDiffuse(float3 gi, bool gi_valid, float visibility, bool ao_v
 // would give (the blocked share of 2/3 of the normal), scaled by Ambient
 // Occlusion Strength; w is unused. Zero where nothing is traced.
 
-#endif  // SRC_GAMES_MGSV_GTVBGI_INDIRECT_DIFFUSE_HLSLI_
+#endif  // SRC_GAMES_MGSV_LIGHTING_INDIRECT_INDIRECT_DIFFUSE_HLSLI_

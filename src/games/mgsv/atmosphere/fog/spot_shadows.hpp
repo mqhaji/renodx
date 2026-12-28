@@ -64,7 +64,7 @@ inline void OnShadowedSpotDraw(reshade::api::command_list* cmd_list) {
   UINT tile = 0u;
   {
     const std::unique_lock lock(state.mutex);
-    if (state.controls.local_lights <= 0.f || state.spot_shadow_shader == nullptr || state.spot_shadows_output == nullptr
+    if (state.controls.local_lights <= 0.f || state.spot_shadow_shader.shader == nullptr || state.spot_shadows.output == nullptr
         || state.spot_shadow_records == nullptr) return;
     if (state.spot_shadow_scene != owner.scene) {
       state.spot_shadow_scene = owner.scene;
@@ -72,8 +72,8 @@ inline void OnShadowedSpotDraw(reshade::api::command_list* cmd_list) {
     }
     if (state.spot_shadow_count == SPOT_SHADOWS) return;
     tile = state.spot_shadow_count++;
-    shader = state.spot_shadow_shader;
-    output = state.spot_shadows_output;
+    shader = state.spot_shadow_shader.shader;
+    output = state.spot_shadows.output;
     records = state.spot_shadow_records;
     tile_constants = state.spot_shadow_tiles[tile];
   }

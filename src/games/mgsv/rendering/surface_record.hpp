@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_WATER_SURFACE_RECORD_HPP_
-#define MGSV_WATER_SURFACE_RECORD_HPP_
+#ifndef RENODX_GAMES_MGSV_RENDERING_SURFACE_RECORD_HPP_
+#define RENODX_GAMES_MGSV_RENDERING_SURFACE_RECORD_HPP_
 
 #include <d3d11.h>
-#include <wrl/client.h>
 
 #include <shared_mutex>
+
+#include "d3d11_resources.hpp"
 
 // What water leaves for temporal reconstruction, which otherwise sees only the
 // bed under it: an image at the scene's render size that the river draws write
@@ -18,8 +19,7 @@ namespace mgsv::rendering::surface_record {
 
 struct State {
   std::shared_mutex mutex;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
+  d3d11_resources::Image image;
   // Kept when creation fails, so the next attempt waits for another size.
   UINT width = 0u;
   UINT height = 0u;
@@ -28,4 +28,4 @@ inline State state;
 
 }  // namespace mgsv::rendering::surface_record
 
-#endif  // MGSV_WATER_SURFACE_RECORD_HPP_
+#endif  // RENODX_GAMES_MGSV_RENDERING_SURFACE_RECORD_HPP_

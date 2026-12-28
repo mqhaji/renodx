@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_REFLECTIONS_COMMON_HLSLI_
-#define MGSV_REFLECTIONS_COMMON_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_REFLECTIONS_COMMON_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_REFLECTIONS_COMMON_HLSLI_
 
 #include "../../rendering/geometry.hlsli"
 #include "../indirect/reprojection.hlsli"

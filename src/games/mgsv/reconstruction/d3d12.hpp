@@ -301,7 +301,7 @@ template <typename Record>
   if (runtime.river_scroll_pauses < 2u) {
     const std::shared_lock lock(rendering::surface_record::state.mutex);
     if (rendering::surface_record::state.width == width && rendering::surface_record::state.height == height) {
-      surface_record = rendering::surface_record::state.input;
+      surface_record = rendering::surface_record::state.image.input;
     }
   }
   // ReShade's D3D11 handles are native COM pointers. Only this boundary touches

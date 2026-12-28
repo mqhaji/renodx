@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_
-#define MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_
+#ifndef RENODX_GAMES_MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_
+#define RENODX_GAMES_MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_
 
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -10,12 +10,12 @@
 #include <cstdint>
 #include <mutex>
 #include <shared_mutex>
-#include <utility>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
 #include "../../engine/views.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/terrain.hpp"
@@ -56,29 +56,26 @@ struct SweepConstants {
 struct State {
   std::shared_mutex mutex;
   // The whole-map level, then the level around the camera.
-  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> level_outputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> level_inputs;
+  std::array<rendering::d3d11_resources::Image, 2> levels;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> record_input;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SUN_DRAW_RANGES.size()> sun_constants;
   Microsoft::WRL::ComPtr<ID3D11Buffer> sweep_constants;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-  uint32_t shader_revision = 0u;
+  rendering::live_shaders::ComputeShader shader;
   bool failed = false;
 };
 inline State state;
 
 inline void Destroy() {
   const std::unique_lock lock(state.mutex);
-  state.level_outputs = {};
-  state.level_inputs = {};
+  state.levels = {};
   state.record_output.Reset();
   state.record_input.Reset();
   state.sun_constants = {};
   state.sweep_constants.Reset();
   state.linear_clamp.Reset();
-  state.shader.Reset();
+  state.shader = {};
   state.failed = false;
 }
 
@@ -97,25 +94,6 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   context->GetDevice(&device);
   if (state.record_output == nullptr) {
-    // Each texel: the shadow's top in world height and the world distance to
-    // the ground that sets it.
-    D3D11_TEXTURE2D_DESC level = {
-        .MipLevels = 1u,
-        .ArraySize = 1u,
-        .Format = DXGI_FORMAT_R32G32_FLOAT,
-        .SampleDesc = {.Count = 1u},
-        .Usage = D3D11_USAGE_DEFAULT,
-        .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
-    };
-    bool failed = false;
-    for (size_t index = 0u; index < state.level_outputs.size() && !failed; ++index) {
-      level.Width = (index == 0u ? FAR_TEXELS : NEAR_TEXELS);
-      level.Height = level.Width;
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
-      failed = FAILED(device->CreateTexture2D(&level, nullptr, &image))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.level_outputs[index].ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.level_inputs[index].ReleaseAndGetAddressOf()));
-    }
     // Zeros, which the light shaders read as no valid levels.
     const std::array<float, 12> no_record = {};
     const D3D11_BUFFER_DESC record = {
@@ -128,49 +106,30 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
     const D3D11_SUBRESOURCE_DATA record_data = {.pSysMem = no_record.data()};
     Microsoft::WRL::ComPtr<ID3D11Buffer> record_buffer;
     const D3D11_BUFFER_DESC sweep = {.ByteWidth = sizeof(SweepConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SAMPLER_DESC sampler = {
-        .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-        .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-        .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-        .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-        .ComparisonFunc = D3D11_COMPARISON_NEVER,
-        .MaxLOD = D3D11_FLOAT32_MAX,
-    };
-    failed = failed
-             || FAILED(device->CreateBuffer(&record, &record_data, &record_buffer))
-             || FAILED(device->CreateUnorderedAccessView(record_buffer.Get(), nullptr, state.record_output.ReleaseAndGetAddressOf()))
-             || FAILED(device->CreateShaderResourceView(record_buffer.Get(), nullptr, state.record_input.ReleaseAndGetAddressOf()))
-             || FAILED(device->CreateBuffer(&sweep, nullptr, state.sweep_constants.ReleaseAndGetAddressOf()))
-             || FAILED(device->CreateSamplerState(&sampler, state.linear_clamp.ReleaseAndGetAddressOf()));
-    if (failed) {
-      state.failed = true;
+    // Each texel: the shadow's top in world height and the world distance to
+    // the ground that sets it.
+    state.failed = !rendering::d3d11_resources::CreateImage(device.Get(), FAR_TEXELS, FAR_TEXELS, DXGI_FORMAT_R32G32_FLOAT, &state.levels[0])
+                   || !rendering::d3d11_resources::CreateImage(device.Get(), NEAR_TEXELS, NEAR_TEXELS, DXGI_FORMAT_R32G32_FLOAT, &state.levels[1])
+                   || FAILED(device->CreateBuffer(&record, &record_data, &record_buffer))
+                   || FAILED(device->CreateUnorderedAccessView(record_buffer.Get(), nullptr, state.record_output.ReleaseAndGetAddressOf()))
+                   || FAILED(device->CreateShaderResourceView(record_buffer.Get(), nullptr, state.record_input.ReleaseAndGetAddressOf()))
+                   || FAILED(device->CreateBuffer(&sweep, nullptr, state.sweep_constants.ReleaseAndGetAddressOf()))
+                   || !rendering::d3d11_resources::CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, state.linear_clamp.ReleaseAndGetAddressOf());
+    if (state.failed) {
       state.record_output.Reset();
       reshade::log::message(reshade::log::level::error, "MgsvShadows: could not create the terrain shadow images; terrain sun shadows stay off.");
       return {};
     }
   }
-  if (const uint32_t revision = rendering::live_shaders::Revision(); state.shader == nullptr || state.shader_revision != revision) {
-    const auto code = rendering::live_shaders::Bytes("terrain_sweep", __terrain_sweep);
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-    // A replacement that fails keeps the shader it would have replaced.
-    if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) {
-      state.shader = std::move(shader);
-    } else {
-      static std::atomic_flag reported = {};
-      if (!reported.test_and_set()) {
-        reshade::log::message(reshade::log::level::error, "MgsvShadows: could not create the terrain shadow shader.");
-      }
-    }
-    state.shader_revision = revision;
-  }
-  if (state.shader == nullptr
+  rendering::live_shaders::Update(device.Get(), "terrain_sweep", __terrain_sweep, &state.shader);
+  if (state.shader.shader == nullptr
       || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return {};
 
   const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
   const std::array<ID3D11Buffer*, 5> buffers = {
       state.sweep_constants.Get(), state.sun_constants[0].Get(), state.sun_constants[1].Get(), terrain.constants[0].Get(), terrain.constants[1].Get()};
   const std::array<ID3D11UnorderedAccessView*, 2> no_outputs = {};
-  context->CSSetShader(state.shader.Get(), nullptr, 0u);
+  context->CSSetShader(state.shader.shader.Get(), nullptr, 0u);
   context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
   context->CSSetSamplers(0u, 1u, state.linear_clamp.GetAddressOf());
   for (uint32_t level = 1u; level <= 2u; ++level) {
@@ -182,8 +141,8 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
     };
     context->UpdateSubresource(state.sweep_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
     const std::array<ID3D11ShaderResourceView*, 4> inputs = {
-        terrain.tiles.Get(), terrain.atlas.Get(), level == 2u ? state.level_inputs[0].Get() : nullptr, terrain.mark.Get()};
-    const std::array<ID3D11UnorderedAccessView*, 2> outputs = {state.level_outputs[level - 1u].Get(), state.record_output.Get()};
+        terrain.tiles.Get(), terrain.atlas.Get(), level == 2u ? state.levels[0].input.Get() : nullptr, terrain.mark.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 2> outputs = {state.levels[level - 1u].output.Get(), state.record_output.Get()};
     context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
     context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
     // A thread group per line.
@@ -195,9 +154,9 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
   if (!reported.test_and_set()) {
     reshade::log::message(reshade::log::level::info, "MgsvShadows: the main view's sun pass sweeps the terrain for its shadow.");
   }
-  return {state.level_inputs[1], state.level_inputs[0], state.record_input};
+  return {state.levels[1].input, state.levels[0].input, state.record_input};
 }
 
 }  // namespace mgsv::lighting::shadows::terrain
 
-#endif  // MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_
+#endif  // RENODX_GAMES_MGSV_LIGHTING_SHADOWS_TERRAIN_SHADOWS_HPP_

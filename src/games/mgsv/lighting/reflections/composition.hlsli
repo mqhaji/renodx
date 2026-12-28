@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_REFLECTIONS_COMPOSITION_HLSLI_
-#define MGSV_REFLECTIONS_COMPOSITION_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_REFLECTIONS_COMPOSITION_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_REFLECTIONS_COMPOSITION_HLSLI_
 
 #include "../../../../shaders/color/srgb.hlsl"
 #include "../../common.hlsli"

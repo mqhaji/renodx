@@ -41,9 +41,19 @@ The game's code holds a second sea, TwentyFourHourOcean, whose waves come from a
 
 The platforms darken the sea only through the sun's shadow, which takes a quarter of the sky's light too, as the game's does. Past the cascades that shadow comes from the panorama, which on the sea leaves out what is near the camera.
 
+## Settings
+
+| Control | Key | Values | Default |
+|---|---|---|---|
+| Water | `WaterMode` | Vanilla, Enhanced | Enhanced |
+| Caustics | `WaterCaustics` | 0 to 100% | 100% |
+| Water Debug View | `WaterDebugView` | Off, Reflections, Panorama, Caustics | Off |
+
+Caustics and the debug view are under Water (Advanced), shown with Water on Enhanced. Enhanced needs the RenoDX tone mapper, because under the Vanilla tone mapper the scene copy that water reads already holds the game's tone curve. Water is then off, its controls are disabled, and a red note above them says why.
+
 ## Checking changes
 
 - Compare the ports with the game's shaders on Vanilla after every edit.
 - Judge Enhanced in video of the player's camera panning, which also moves the camera around the player, and of walking, near the platforms' legs as well as over open sea. Still frames and a free camera alone hide what comes and goes.
 - Check changes to the sea's reflections of the sky and the sun, which use one slope variance and one masking function, against rays traced over a random sea, so that it reflects no more light than it gets.
-- Water Debug View (Water (Advanced)) colors what rivers reflect, or shows what the panorama alone holds or the caustics' focusing alone.
+- Water Debug View colors what rivers reflect, or shows what the panorama alone holds or the caustics' focusing alone.

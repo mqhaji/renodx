@@ -157,7 +157,6 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_MGSV_AMBIENT_OCCLUSION_STRENGTH   shader_injection.ambient_occlusion_strength
 #define CUSTOM_MGSV_DIFFUSE_BOUNCE_STRENGTH      shader_injection.diffuse_bounce_strength
 #define CUSTOM_MGSV_REFLECTION_STRENGTH          shader_injection.reflection_strength
-#define CUSTOM_MGSV_SPECULAR_OCCLUSION_STRENGTH  shader_injection.specular_occlusion_strength
 #define CUSTOM_MGSV_DIFFUSE_DIRECTION_COUNT      shader_injection.diffuse_direction_count
 #define CUSTOM_MGSV_DIFFUSE_SAMPLES_PER_SIDE     shader_injection.diffuse_samples_per_side
 #define CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW shader_injection.indirect_lighting_debug_view

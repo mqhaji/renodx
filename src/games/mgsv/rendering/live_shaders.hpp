@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_RENDERING_LIVE_SHADERS_HPP_
-#define MGSV_RENDERING_LIVE_SHADERS_HPP_
+#ifndef RENODX_GAMES_MGSV_RENDERING_LIVE_SHADERS_HPP_
+#define RENODX_GAMES_MGSV_RENDERING_LIVE_SHADERS_HPP_
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -54,7 +54,7 @@ struct ComputeShader {
 
 // Creates the shader the first time and at each new revision. A replacement
 // that fails keeps the shader it would have replaced.
-inline void Update(ID3D11Device* device, const std::string& name, std::span<const uint8_t> embedded, ComputeShader* target) {
+inline void Update(ID3D11Device* device, const char* name, std::span<const uint8_t> embedded, ComputeShader* target) {
   const uint32_t revision = Revision();
   if (target->revision == revision) return;
   target->revision = revision;
@@ -79,4 +79,4 @@ inline void Replace(const char* name, const uint8_t* data, size_t size) {
 
 }  // namespace mgsv::rendering::live_shaders
 
-#endif  // MGSV_RENDERING_LIVE_SHADERS_HPP_
+#endif  // RENODX_GAMES_MGSV_RENDERING_LIVE_SHADERS_HPP_

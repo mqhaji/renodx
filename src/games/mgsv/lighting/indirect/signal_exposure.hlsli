@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: README.md#credits-and-license.
 
-#ifndef SRC_GAMES_MGSV_GTVBGI_SIGNAL_EXPOSURE_HLSLI_
-#define SRC_GAMES_MGSV_GTVBGI_SIGNAL_EXPOSURE_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_INDIRECT_SIGNAL_EXPOSURE_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_INDIRECT_SIGNAL_EXPOSURE_HLSLI_
 
 // The scene's exposure for the chain's D3D12 passes. The game's buffers hold
 // light times the exposure, which changes while the view adapts. NRD averages
@@ -17,4 +17,4 @@ cbuffer SignalExposure : register(b4) {
   float previous_signal_unit : packoffset(c4.y);
 }
 
-#endif  // SRC_GAMES_MGSV_GTVBGI_SIGNAL_EXPOSURE_HLSLI_
+#endif  // SRC_GAMES_MGSV_LIGHTING_INDIRECT_SIGNAL_EXPOSURE_HLSLI_

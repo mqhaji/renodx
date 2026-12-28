@@ -4,8 +4,8 @@
 // the game replays after the mode was turned off still holds a port, which then gives
 // the game's result.
 //   RAIN_COVER   the variant that reads the game's map of rain shelters
-#ifndef MGSV_RAIN_SURFACE_HLSLI_
-#define MGSV_RAIN_SURFACE_HLSLI_
+#ifndef SRC_GAMES_MGSV_MATERIALS_RAIN_SURFACE_HLSLI_
+#define SRC_GAMES_MGSV_MATERIALS_RAIN_SURFACE_HLSLI_
 
 #include "../atmosphere/rain_cover.hlsli"
 #include "../rendering/game_shader_common.hlsli"
@@ -99,4 +99,4 @@ void main(float4 screen : TEXCOORD0, float4 position : SV_Position0,
   record_owner = uint4(PackMaterialUNorm(wet_albedo), record_owner.y, PackMaterialUNorm(wet_material), record_owner.w);
 }
 
-#endif  // MGSV_RAIN_SURFACE_HLSLI_
+#endif  // SRC_GAMES_MGSV_MATERIALS_RAIN_SURFACE_HLSLI_

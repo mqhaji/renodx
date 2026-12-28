@@ -14,6 +14,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 #include <d3d11.h>
@@ -24,6 +25,7 @@
 #include <include/reshade.hpp>
 
 #include "../../engine/sky_state.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d12_bridge.hpp"
 #include "../../rendering/d3d12_compute.hpp"
 #include "../../rendering/live_shaders.hpp"
@@ -74,8 +76,7 @@ struct Environment {
   // The scene's mean ground color, one texel, which the ambient light's pass
   // measures (lighting/indirect/compose/gtvbgi_add.cs_5_0.hlsl) and the fill
   // reads.
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ground_input;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ground_output;
+  rendering::d3d11_resources::Image ground;
   // The fog's constants for the map's far fog (sky_environment.cs_5_0.hlsl, b7
   // to b10): the fog draw's material and object, a terrain draw's object on a
   // map with terrain, and the fog passes'. The fog sets them at each fill of
@@ -85,10 +86,8 @@ struct Environment {
   // The fill's constants (EnvironmentPass in sky_environment.cs_5_0.hlsl).
   Microsoft::WRL::ComPtr<ID3D11Buffer> pass_constants;
   // The sky change map and its pass (sky_change.cs_5_0.hlsl).
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> change_input;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> change_output;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> change_shader;
-  uint32_t change_revision = 0u;
+  rendering::d3d11_resources::Image change;
+  rendering::live_shaders::ComputeShader change_shader;
   // A CPU copy of the ambient change's two texels, and whether one is on its way.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> change_readback;
   bool change_pending = false;
@@ -97,8 +96,7 @@ struct Environment {
   uint64_t fills = 0u;
   std::array<std::array<uint64_t, 2>, 3> read_fills = {};
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-  uint32_t shader_revision = 0u;
+  rendering::live_shaders::ComputeShader shader;
 };
 static Environment environment;
 
@@ -111,32 +109,22 @@ inline void DestroyEnvironment() {
   environment.shared_map = {};
   environment.level = {};
   environment.level_input.Reset();
-  environment.ground_input.Reset();
-  environment.ground_output.Reset();
+  environment.ground = {};
   environment.fog_constants = {};
   environment.pass_constants.Reset();
   environment.linear_clamp.Reset();
-  environment.change_input.Reset();
-  environment.change_output.Reset();
-  environment.change_shader.Reset();
+  environment.change = {};
+  environment.change_shader = {};
   environment.change_readback.Reset();
   environment.change_pending = false;
-  environment.shader.Reset();
+  environment.shader = {};
 }
 
 // The sampler of the environment's passes, made in the first main view sky
 // draw of either kind. The caller holds the environment's mutex.
 inline void CreateLinearClamp(ID3D11Device* device) {
   if (environment.linear_clamp != nullptr) return;
-  const D3D11_SAMPLER_DESC sampler = {
-      .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-      .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-      .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-      .ComparisonFunc = D3D11_COMPARISON_NEVER,
-      .MaxLOD = D3D11_FLOAT32_MAX,
-  };
-  device->CreateSamplerState(&sampler, &environment.linear_clamp);
+  rendering::d3d11_resources::CreateSampler(device, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, &environment.linear_clamp);
 }
 
 // Fills the environment map in the cloud draw's command list, on each
@@ -186,22 +174,9 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       environment.level = compute::CreateSharedInput(&bridge, ENVIRONMENT_LEVEL_TEXELS, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       bridge_api::Check(device->CreateShaderResourceView(environment.level.texture.Get(), nullptr, environment.level_input.ReleaseAndGetAddressOf()), "Create the sky light's view");
       // Zero alpha until the first measurement.
-      const D3D11_TEXTURE2D_DESC ground = {
-          .Width = 1u,
-          .Height = 1u,
-          .MipLevels = 1u,
-          .ArraySize = 1u,
-          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-          .SampleDesc = {.Count = 1u},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
-      };
       const std::array<uint16_t, 4> unmeasured = {};
-      const D3D11_SUBRESOURCE_DATA ground_data = {.pSysMem = unmeasured.data(), .SysMemPitch = sizeof(unmeasured)};
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> ground_image;
-      bridge_api::Check(device->CreateTexture2D(&ground, &ground_data, &ground_image), "Create the ground color");
-      bridge_api::Check(device->CreateShaderResourceView(ground_image.Get(), nullptr, environment.ground_input.ReleaseAndGetAddressOf()), "Create the ground color's view");
-      bridge_api::Check(device->CreateUnorderedAccessView(ground_image.Get(), nullptr, environment.ground_output.ReleaseAndGetAddressOf()), "Create the ground color's output");
+      const D3D11_SUBRESOURCE_DATA ground = {.pSysMem = unmeasured.data(), .SysMemPitch = sizeof(unmeasured)};
+      if (!rendering::d3d11_resources::CreateImage(device.Get(), 1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT, &environment.ground, &ground)) throw std::runtime_error("Create the ground color");
       const D3D11_BUFFER_DESC pass_buffer = {.ByteWidth = 16u, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       bridge_api::Check(device->CreateBuffer(&pass_buffer, nullptr, environment.pass_constants.ReleaseAndGetAddressOf()), "Create the sky environment fill's constants");
       // Last, so its presence says the rest exists.
@@ -214,21 +189,8 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       return;
     }
   }
-  if (const uint32_t revision = rendering::live_shaders::Revision(); environment.shader == nullptr || environment.shader_revision != revision) {
-    const auto code = rendering::live_shaders::Bytes("sky_environment", __sky_environment);
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-    if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) {
-      environment.shader = std::move(shader);
-    } else {
-      static std::atomic_flag reported = {};
-      if (!reported.test_and_set()) {
-        reshade::log::message(reshade::log::level::error, "MgsvSky: could not create the sky environment shader.");
-      }
-    }
-    // A replacement shader that fails keeps the one it would have replaced.
-    environment.shader_revision = revision;
-  }
-  if (environment.shader == nullptr) return;
+  rendering::live_shaders::Update(device.Get(), "sky_environment", __sky_environment, &environment.shader);
+  if (environment.shader.shader == nullptr) return;
   const std::array<float, 4> pass_constants = {
       engine::sky_state::FogExposure(),
       engine::sky_state::Get().location == MOTHER_BASE_LOCATION ? SEA_LIGHT_HEIGHT : std::numeric_limits<float>::lowest(),
@@ -250,13 +212,13 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       environment.pass_constants.Get(),
   };
   context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
-  const std::array inputs = {cloud_inputs[0], cloud_inputs[1], cloud_inputs[2], tables[0].Get(), tables[1].Get(), tables[3].Get(), environment.ground_input.Get(), cloud_inputs[3], environment.change_input.Get()};
+  const std::array inputs = {cloud_inputs[0], cloud_inputs[1], cloud_inputs[2], tables[0].Get(), tables[1].Get(), tables[3].Get(), environment.ground.input.Get(), cloud_inputs[3], environment.change.input.Get()};
   context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
   const std::array samplers = {linear_wrap, environment.linear_clamp.Get()};
   context->CSSetSamplers(0u, static_cast<UINT>(samplers.size()), samplers.data());
   const std::array outputs = {environment.output.Get(), environment.level.uav.Get()};
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-  context->CSSetShader(environment.shader.Get(), nullptr, 0u);
+  context->CSSetShader(environment.shader.shader.Get(), nullptr, 0u);
   context->Dispatch(ENVIRONMENT_TEXELS / 8u, ENVIRONMENT_TEXELS / 8u, 1u);
   const std::array<ID3D11UnorderedAccessView*, outputs.size()> no_outputs = {};
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
@@ -323,7 +285,7 @@ inline SkyLight ReadSkyLight() {
     reshade::log::message(reshade::log::level::info, fresh ? "MgsvSky: the ambient light follows the physical sky." : "MgsvSky: the sky is not drawn; the ambient light keeps the game's sky light.");
   }
   if (!fresh) return {};
-  return {.level = environment.level_input, .ground = environment.ground_output};
+  return {.level = environment.level_input, .ground = environment.ground.output};
 }
 
 // Called at each Present. The engine lights what it draws forward from the CPU,

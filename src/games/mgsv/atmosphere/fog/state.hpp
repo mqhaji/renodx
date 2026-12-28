@@ -12,7 +12,9 @@
 #include <wrl/client.h>
 
 #include "../../engine/views.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
+#include "../../rendering/live_shaders.hpp"
 
 // What the Enhanced fog's parts share: the settings Present last read, the
 // inputs kept from the game's draws and the passes' images. volume.hpp fills the
@@ -120,10 +122,8 @@ struct State {
   // blend over time and that blend's history.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> volume;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> volume_output;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> estimate_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> estimate_input;
-  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> visibility_outputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> visibility_inputs;
+  rendering::d3d11_resources::Image estimate;
+  std::array<rendering::d3d11_resources::Image, 2> visibility;
   // A copy of the latest visibility image under one view, for draws recorded
   // before the passes run: the lit particle ports read it (fog_particle.hlsli).
   Microsoft::WRL::ComPtr<ID3D11Texture2D> particle_visibility;
@@ -131,24 +131,18 @@ struct State {
   // Whether the passes have written the copy since it was created.
   bool particle_visibility_filled = false;
   // The map's heights, and the height the light clears at each place on it.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> terrain_heights_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> terrain_heights_input;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> terrain_shadow_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> terrain_shadow_input;
+  rendering::d3d11_resources::Image terrain_heights;
+  rendering::d3d11_resources::Image terrain_shadow;
   // The local lights each block of cells keeps: a row per bin.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> light_bins_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> light_bins_input;
+  rendering::d3d11_resources::Image light_bins;
   // One frame's estimate of the local lights' light in each cell, and the two
   // images that alternate as its blend over time and that blend's history.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> local_estimate_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> local_estimate_input;
-  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> local_light_outputs;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> local_light_inputs;
+  rendering::d3d11_resources::Image local_estimate;
+  std::array<rendering::d3d11_resources::Image, 2> local_light;
   // The shadowed spot lights' shadow maps, copied at each light's draw into
   // a tile of an atlas, with a record per tile; the tile's index for the copy
   // pass; and the view build the tiles were last handed out for.
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> spot_shadows_output;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spot_shadows_input;
+  rendering::d3d11_resources::Image spot_shadows;
   Microsoft::WRL::ComPtr<ID3D11Buffer> spot_shadow_records;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spot_shadow_records_input;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SPOT_SHADOWS> spot_shadow_tiles;
@@ -157,15 +151,14 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> noise;
   Microsoft::WRL::ComPtr<ID3D11Buffer> previous_scene;
   Microsoft::WRL::ComPtr<ID3D11Buffer> pass_constants;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> visibility_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> history_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> volume_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> terrain_heights_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> terrain_shadow_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> light_bins_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> local_lights_shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> spot_shadow_shader;
-  uint32_t shader_revision = 0u;
+  rendering::live_shaders::ComputeShader visibility_shader;
+  rendering::live_shaders::ComputeShader history_shader;
+  rendering::live_shaders::ComputeShader volume_shader;
+  rendering::live_shaders::ComputeShader terrain_heights_shader;
+  rendering::live_shaders::ComputeShader terrain_shadow_shader;
+  rendering::live_shaders::ComputeShader light_bins_shader;
+  rendering::live_shaders::ComputeShader local_lights_shader;
+  rendering::live_shaders::ComputeShader spot_shadow_shader;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> less_linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap;

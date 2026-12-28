@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_RENDERING_TERRAIN_HPP_
-#define MGSV_RENDERING_TERRAIN_HPP_
+#ifndef RENODX_GAMES_MGSV_RENDERING_TERRAIN_HPP_
+#define RENODX_GAMES_MGSV_RENDERING_TERRAIN_HPP_
 
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -144,4 +144,4 @@ inline void Destroy() {
 
 }  // namespace mgsv::rendering::terrain
 
-#endif  // MGSV_RENDERING_TERRAIN_HPP_
+#endif  // RENODX_GAMES_MGSV_RENDERING_TERRAIN_HPP_

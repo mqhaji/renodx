@@ -5,7 +5,6 @@
 
 #include <array>
 #include <atomic>
-#include <cstddef>
 #include <mutex>
 #include <shared_mutex>
 
@@ -16,6 +15,7 @@
 
 #include "../../engine/views.hpp"
 #include "../../rendering/camera_state.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/submission.hpp"
 #include "../indirect_lighting_mode.hpp"
@@ -46,8 +46,7 @@ inline void ReleaseSceneDepthView() {
 }
 
 struct __declspec(uuid("1EE8B040-9DA4-48C3-B2F7-072AC1B4E522")) CompositeState {
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 4> previous;
-  bool active = false;
+  rendering::d3d11_resources::DisplacedInputs<18u, 4u> displaced;
 };
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) { cmd_list->create_private_data<CompositeState>(); }
@@ -186,22 +185,14 @@ inline bool BeginComposite(reshade::api::command_list* cmd_list) {
   // Scheduling can close the command list recorded so far and reset its
   // private data. Save the displaced inputs afterward, so EndComposite can
   // always restore them.
-  std::array<ID3D11ShaderResourceView*, 4> previous = {};
-  context->PSGetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
-  for (size_t index = 0u; index < previous.size(); ++index) state->previous[index].Attach(previous[index]);
-  state->active = true;
-  context->PSSetShaderResources(18u, static_cast<UINT>(outputs.size()), outputs.data());
+  state->displaced.Replace(context, outputs);
   return true;
 }
 
 inline void EndComposite(reshade::api::command_list* cmd_list) {
   auto* state = cmd_list->get_private_data<CompositeState>();
-  if (state == nullptr || !state->active) return;
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  std::array<ID3D11ShaderResourceView*, 4> previous = {};
-  for (size_t index = 0u; index < previous.size(); ++index) previous[index] = state->previous[index].Get();
-  context->PSSetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
-  *state = {};
+  if (state == nullptr) return;
+  state->displaced.Restore(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));  // NOLINT(performance-no-int-to-ptr)
 }
 
 }  // namespace mgsv::lighting::reflections

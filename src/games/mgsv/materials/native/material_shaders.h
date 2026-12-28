@@ -1,8 +1,8 @@
 // Native G-buffer variants that bake a material cube into albedo. Each port also
 // publishes its color without that cube. Variants without a cube are not ported:
 // their native albedo is already the material color.
-#ifndef MGSV_MATERIAL_SHADERS_H_
-#define MGSV_MATERIAL_SHADERS_H_
+#ifndef SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_SHADERS_H_
+#define SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_SHADERS_H_
 
 #include <array>
 #include <cstdint>
@@ -81,4 +81,4 @@ inline constexpr auto MATERIAL_SHADERS = std::to_array<MaterialShader>({
 
 }  // namespace mgsv::materials::capture
 
-#endif  // MGSV_MATERIAL_SHADERS_H_
+#endif  // SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_SHADERS_H_

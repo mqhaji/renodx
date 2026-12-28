@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_SPECULAR_COMPOSITION_HLSLI_
-#define MGSV_SPECULAR_COMPOSITION_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_COMPOSE_SPECULAR_COMPOSITION_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_COMPOSE_SPECULAR_COMPOSITION_HLSLI_
 
 #include "../../atmosphere/sky/atmosphere.hlsli"
 #include "../../materials/brdf.hlsli"
@@ -95,4 +95,4 @@ bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float nat
   return true;
 }
 
-#endif  // MGSV_SPECULAR_COMPOSITION_HLSLI_
+#endif  // SRC_GAMES_MGSV_LIGHTING_COMPOSE_SPECULAR_COMPOSITION_HLSLI_

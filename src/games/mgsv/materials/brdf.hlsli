@@ -4,8 +4,8 @@
 // The specular BRDF every lighting pass shares: GGX with height-correlated Smith
 // masking, Schlick Fresnel and energy compensation. Materials come from
 // material_record.hlsli.
-#ifndef MGSV_SPECULAR_BRDF_HLSLI_
-#define MGSV_SPECULAR_BRDF_HLSLI_
+#ifndef SRC_GAMES_MGSV_MATERIALS_BRDF_HLSLI_
+#define SRC_GAMES_MGSV_MATERIALS_BRDF_HLSLI_
 
 static const float SPECULAR_MIN_ALPHA = 1e-4;
 
@@ -58,4 +58,4 @@ SpecularResponse GetSpecularResponse(float3 f0, float no_v, float roughness) {
   return response;
 }
 
-#endif  // MGSV_SPECULAR_BRDF_HLSLI_
+#endif  // SRC_GAMES_MGSV_MATERIALS_BRDF_HLSLI_

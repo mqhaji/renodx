@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef SRC_GAMES_MGSV_SHADOWS_PCSS_HLSLI_
-#define SRC_GAMES_MGSV_SHADOWS_PCSS_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_SHADOWS_PCSS_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_SHADOWS_PCSS_HLSLI_
 
 // PCSS (percentage-closer soft shadows) for the game's sun/moon, spot, and
 // point-light shadow maps, used by the native light shader replacements. Each
@@ -534,4 +534,4 @@ PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonStat
   return result;
 }
 
-#endif  // SRC_GAMES_MGSV_SHADOWS_PCSS_HLSLI_
+#endif  // SRC_GAMES_MGSV_LIGHTING_SHADOWS_PCSS_HLSLI_

@@ -1,5 +1,5 @@
-#ifndef RENODX_MGSV_POSTPROCESS_COPY_CONSTANTS_HLSLI_
-#define RENODX_MGSV_POSTPROCESS_COPY_CONSTANTS_HLSLI_
+#ifndef SRC_GAMES_MGSV_RECONSTRUCTION_OUTPUT_SIZE_COPY_CONSTANTS_HLSLI_
+#define SRC_GAMES_MGSV_RECONSTRUCTION_OUTPUT_SIZE_COPY_CONSTANTS_HLSLI_
 
 // Shared by the output-size depth, stencil, and fill shaders. Matches the eight
 // 32-bit values Output::PrepareDepth writes in resources.hpp. jitter_uv is the
@@ -13,4 +13,4 @@ cbuffer CopyConstants : register(b0) {
   uint alignment_padding;
 }
 
-#endif  // RENODX_MGSV_POSTPROCESS_COPY_CONSTANTS_HLSLI_
+#endif  // SRC_GAMES_MGSV_RECONSTRUCTION_OUTPUT_SIZE_COPY_CONSTANTS_HLSLI_

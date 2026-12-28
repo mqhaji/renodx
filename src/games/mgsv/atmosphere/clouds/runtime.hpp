@@ -1,27 +1,24 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_ATMOSPHERE_CLOUDS_RUNTIME_HPP_
-#define MGSV_ATMOSPHERE_CLOUDS_RUNTIME_HPP_
+#ifndef RENODX_GAMES_MGSV_ATMOSPHERE_CLOUDS_RUNTIME_HPP_
+#define RENODX_GAMES_MGSV_ATMOSPHERE_CLOUDS_RUNTIME_HPP_
 
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
-#include <tuple>
-#include <utility>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
 #include "../../engine/views.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/scene_copy.hpp"
@@ -62,7 +59,6 @@ inline constexpr std::array<UINT, 3> DRAW_INPUT_SLOTS = {0u, 2u, 12u};
 // The pixel shader input slot the port reads the scene copy at; the next
 // holds the sky change map (cloud_blend.hlsli).
 inline constexpr UINT SCENE_COPY_SLOT = 20u;
-using PortViews = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2>;
 
 // The pixel-stage constants kept from a sun draw: the scene's first three
 // matrices, and the direction toward the light with the light's color.
@@ -94,20 +90,18 @@ struct State {
   // the same from the second mip on (cloud_shadow.hlsli).
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_mips;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_input;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shadow_shader;
-  uint32_t shader_revision = 0u;
+  rendering::live_shaders::ComputeShader shadow_shader;
   // When the shadow pass last ran, if it has.
   std::optional<std::chrono::steady_clock::time_point> last_fill;
 };
 inline State state;
 
-// The views the cloud draw in progress on this thread had at SCENE_COPY_SLOT
-// and the slot after it. The draw and its callbacks run in sequence on the
-// thread that records it.
-inline thread_local std::optional<PortViews> displaced_inputs;
-// Likewise for a sun draw: the view it had at SHADOW_SLOT, and whether the
-// shadow map took its place.
-inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> displaced_shadow_input;
+// The inputs that the cloud draw or sun draw in progress on this thread
+// displaced. A draw and its callbacks run in sequence on the thread that
+// records it.
+inline thread_local rendering::d3d11_resources::DisplacedInputs<SCENE_COPY_SLOT, 2u> displaced_inputs;
+inline thread_local rendering::d3d11_resources::DisplacedInputs<SHADOW_SLOT, 1u> displaced_shadow_input;
+// Whether the shadow map took that sun draw's input.
 inline thread_local bool shadow_bound = false;
 
 // keep_shadow_map: Sky was set to Vanilla. Replayed sun draws can still read
@@ -124,7 +118,7 @@ inline void Destroy(bool keep_shadow_map = false) {
     state.shadow_mips.Reset();
     state.shadow_input.Reset();
   }
-  state.shadow_shader.Reset();
+  state.shadow_shader = {};
   state.last_fill.reset();
 }
 
@@ -137,21 +131,14 @@ inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   const auto scene_copy = rendering::scene_copy::CopyTarget(context);
   if (scene_copy == nullptr) return;
-  std::array<ID3D11ShaderResourceView*, std::tuple_size_v<PortViews>> previous = {};
-  context->PSGetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(previous.size()), previous.data());
-  auto& saved = displaced_inputs.emplace();
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    saved[index].Attach(previous[index]);
-  }
   // The sky draw's list fills the map ahead of the clouds; null until that
   // draw has made it.
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_change;
   {
     const std::unique_lock lock(sky::environment.mutex);
-    sky_change = sky::environment.change_input;
+    sky_change = sky::environment.change.input;
   }
-  const std::array bound = {scene_copy.Get(), sky_change.Get()};
-  context->PSSetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(bound.size()), bound.data());
+  displaced_inputs.Replace(context, {scene_copy.Get(), sky_change.Get()});
 }
 
 // The generative clouds' draw also gets the shadow pass in its list, ahead of
@@ -197,31 +184,10 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
       }
     }
     if (state.linear_wrap == nullptr) {
-      const D3D11_SAMPLER_DESC sampler = {
-          .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-          .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
-          .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
-          .AddressW = D3D11_TEXTURE_ADDRESS_WRAP,
-          .ComparisonFunc = D3D11_COMPARISON_NEVER,
-          .MaxLOD = D3D11_FLOAT32_MAX,
-      };
-      device->CreateSamplerState(&sampler, &state.linear_wrap);
+      rendering::d3d11_resources::CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_WRAP, &state.linear_wrap);
     }
-    if (const uint32_t revision = rendering::live_shaders::Revision(); state.shadow_shader == nullptr || state.shader_revision != revision) {
-      const auto code = rendering::live_shaders::Bytes("cloud_shadow", __cloud_shadow);
-      Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-      if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) {
-        state.shadow_shader = std::move(shader);
-      } else {
-        static std::atomic_flag reported = {};
-        if (!reported.test_and_set()) {
-          reshade::log::message(reshade::log::level::error, "MgsvClouds: could not create the cloud shadow shader.");
-        }
-      }
-      // A replacement shader that fails keeps the one it would have replaced.
-      state.shader_revision = revision;
-    }
-    if (state.shadow_output != nullptr && state.linear_wrap != nullptr && state.shadow_shader != nullptr
+    rendering::live_shaders::Update(device.Get(), "cloud_shadow", __cloud_shadow, &state.shadow_shader);
+    if (state.shadow_output != nullptr && state.linear_wrap != nullptr && state.shadow_shader.shader != nullptr
         && rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, DRAW_RANGES, state.draw_constants)) {
       for (size_t index = 0u; index < DRAW_INPUT_SLOTS.size(); ++index) {
         context->PSGetShaderResources(DRAW_INPUT_SLOTS[index], 1u, state.draw_inputs[index].ReleaseAndGetAddressOf());
@@ -250,7 +216,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
       return;
     }
     // The light that shades the ground comes from a sun draw's constants.
-    if (state.shadow_shader == nullptr || state.sun_constants[0] == nullptr) return;
+    if (state.shadow_shader.shader == nullptr || state.sun_constants[0] == nullptr) return;
     const auto saved = rendering::d3d11_compute_state::Capture(immediate);
     const std::array<ID3D11Buffer*, 5> buffers = {
         state.draw_constants[0].Get(),
@@ -264,7 +230,7 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     context->CSSetShaderResources(0u, static_cast<UINT>(noises.size()), noises.data());
     context->CSSetSamplers(0u, 1u, state.linear_wrap.GetAddressOf());
     context->CSSetUnorderedAccessViews(0u, 1u, state.shadow_output.GetAddressOf(), nullptr);
-    context->CSSetShader(state.shadow_shader.Get(), nullptr, 0u);
+    context->CSSetShader(state.shadow_shader.shader.Get(), nullptr, 0u);
     context->Dispatch(SHADOW_TEXELS / 8u, SHADOW_TEXELS / 8u, 1u);
     const std::array<ID3D11UnorderedAccessView*, 1> no_output = {};
     context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
@@ -327,16 +293,11 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
 }
 
 inline bool IsPortBound(reshade::api::command_list* /*cmd_list*/) {
-  return displaced_inputs.has_value();
+  return displaced_inputs.active;
 }
 
 inline void OnCloudDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced_inputs.has_value()) return;
-  std::array<ID3D11ShaderResourceView*, std::tuple_size_v<PortViews>> previous = {};
-  std::ranges::transform(*displaced_inputs, previous.begin(), [](const auto& view) { return view.Get(); });
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  context->PSSetShaderResources(SCENE_COPY_SLOT, static_cast<UINT>(previous.size()), previous.data());
-  displaced_inputs.reset();
+  displaced_inputs.Restore(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));  // NOLINT(performance-no-int-to-ptr)
 }
 
 // The shadow map while the cloud draw keeps it filled, otherwise null.
@@ -372,18 +333,15 @@ inline void OnSunDraw(reshade::api::command_list* cmd_list) {
       shadow = GetShadowMap();
     }
   }
-  context->PSGetShaderResources(SHADOW_SLOT, 1u, displaced_shadow_input.emplace().GetAddressOf());
-  context->PSSetShaderResources(SHADOW_SLOT, 1u, shadow.GetAddressOf());
+  displaced_shadow_input.Replace(context, {shadow.Get()});
   shadow_bound = shadow != nullptr;
 }
 
 inline void OnSunDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced_shadow_input.has_value()) return;
-  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetShaderResources(SHADOW_SLOT, 1u, displaced_shadow_input->GetAddressOf());  // NOLINT(performance-no-int-to-ptr)
-  displaced_shadow_input.reset();
+  displaced_shadow_input.Restore(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));  // NOLINT(performance-no-int-to-ptr)
   shadow_bound = false;
 }
 
 }  // namespace mgsv::atmosphere::clouds
 
-#endif  // MGSV_ATMOSPHERE_CLOUDS_RUNTIME_HPP_
+#endif  // RENODX_GAMES_MGSV_ATMOSPHERE_CLOUDS_RUNTIME_HPP_

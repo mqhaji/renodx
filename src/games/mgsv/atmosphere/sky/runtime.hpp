@@ -17,7 +17,6 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
-#include <tuple>
 #include <utility>
 
 #include <d3d11_1.h>
@@ -29,6 +28,7 @@
 
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/d3d12_bridge.hpp"
 #include "../../rendering/d3d12_compute.hpp"
@@ -62,10 +62,8 @@ namespace mgsv::atmosphere::sky {
 // The sky draw's slots for the sky view, Mie view, transmittance and values tables (sky.hlsli).
 inline constexpr UINT TABLE_SLOT = 4u;
 // The slot past the game's t8 the sky draw reads the environment map at, for
-// the Sky Debug View; the draw's slots from TABLE_SLOT up to it are saved and
-// restored together.
+// the Sky Debug View.
 inline constexpr UINT ENVIRONMENT_SLOT = 9u;
-using DisplacedViews = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, ENVIRONMENT_SLOT - TABLE_SLOT + 1u>;
 // The sky draw's slot with the game's in-scatter table (inInscattering in sky.hlsli).
 inline constexpr UINT GAME_TABLE_SLOT = 3u;
 // SKY_CHANGE_TEXELS in sky_change.cs_5_0.hlsl.
@@ -132,9 +130,10 @@ struct Runtime {
 };
 static Runtime runtime;
 
-// The views the sky draw in progress on this thread had at TABLE_SLOT. The draw
+// The inputs that the sky draw in progress on this thread displaced. The draw
 // and its callbacks run in sequence on the thread that records it.
-inline thread_local std::optional<DisplacedViews> displaced;
+inline thread_local rendering::d3d11_resources::DisplacedInputs<TABLE_SLOT, BOUND_TABLES> displaced_tables;
+inline thread_local rendering::d3d11_resources::DisplacedInputs<ENVIRONMENT_SLOT, 1u> displaced_map;
 
 // Zeroes what lists the game replays read: the values table, whose flag the
 // sky draw and the sky change map's pass check, so they draw the game's sky
@@ -146,8 +145,8 @@ inline void ClearReplayedInputs(ID3D11DeviceContext* immediate) {
     immediate->ClearUnorderedAccessViewFloat(uav.Get(), zero.data());
   }
   const std::unique_lock lock(environment.mutex);
-  if (environment.change_output != nullptr) {
-    immediate->ClearUnorderedAccessViewFloat(environment.change_output.Get(), zero.data());
+  if (environment.change.output != nullptr) {
+    immediate->ClearUnorderedAccessViewFloat(environment.change.output.Get(), zero.data());
   }
 }
 
@@ -361,25 +360,11 @@ inline bool OnSkyDraw(reshade::api::command_list* cmd_list, bool baked_table) {
     map = environment.input;
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     context->GetDevice(&device);
-    if (environment.change_input == nullptr) {
-      const D3D11_TEXTURE2D_DESC change = {
-          .Width = CHANGE_TEXELS,
-          .Height = CHANGE_TEXELS,
-          .MipLevels = 1u,
-          .ArraySize = 1u,
-          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-          .SampleDesc = {.Count = 1u},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
-      };
+    if (environment.change.input == nullptr) {
       // Empty until its first pass has run.
       const std::array<uint16_t, static_cast<size_t>(CHANGE_TEXELS) * CHANGE_TEXELS * 4u> empty = {};
       const D3D11_SUBRESOURCE_DATA change_data = {.pSysMem = empty.data(), .SysMemPitch = CHANGE_TEXELS * 4u * sizeof(uint16_t)};
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> change_image;
-      if (FAILED(device->CreateTexture2D(&change, &change_data, &change_image))
-          || FAILED(device->CreateUnorderedAccessView(change_image.Get(), nullptr, environment.change_output.ReleaseAndGetAddressOf()))
-          // Last, so its presence says the rest exists.
-          || FAILED(device->CreateShaderResourceView(change_image.Get(), nullptr, environment.change_input.ReleaseAndGetAddressOf()))) {
+      if (!rendering::d3d11_resources::CreateImage(device.Get(), CHANGE_TEXELS, CHANGE_TEXELS, DXGI_FORMAT_R16G16B16A16_FLOAT, &environment.change, &change_data)) {
         static std::atomic_flag reported = {};
         if (!reported.test_and_set()) {
           reshade::log::message(reshade::log::level::error, "MgsvSky: could not create the sky change map; the clouds keep the game's light.");
@@ -387,21 +372,8 @@ inline bool OnSkyDraw(reshade::api::command_list* cmd_list, bool baked_table) {
       }
     }
     CreateLinearClamp(device.Get());
-    if (const uint32_t revision = rendering::live_shaders::Revision(); environment.change_shader == nullptr || environment.change_revision != revision) {
-      const auto code = rendering::live_shaders::Bytes("sky_change", __sky_change);
-      Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-      if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) {
-        environment.change_shader = std::move(shader);
-      } else {
-        static std::atomic_flag reported = {};
-        if (!reported.test_and_set()) {
-          reshade::log::message(reshade::log::level::error, "MgsvSky: could not create the sky change shader; the clouds keep the game's light.");
-        }
-      }
-      // A replacement shader that fails keeps the one it would have replaced.
-      environment.change_revision = revision;
-    }
-    if (environment.change_input != nullptr) {
+    rendering::live_shaders::Update(device.Get(), "sky_change", __sky_change, &environment.change_shader);
+    if (environment.change.input != nullptr) {
       // Recorded, so each execution of the list fills the map for the sky it
       // then draws, ahead of the clouds that read it. A sky the pass cannot
       // compare leaves the map empty.
@@ -409,31 +381,25 @@ inline bool OnSkyDraw(reshade::api::command_list* cmd_list, bool baked_table) {
       if (baked_table) {
         context->PSGetShaderResources(GAME_TABLE_SLOT, 1u, &game_table);
       }
-      if (copied && tables[0] != nullptr && game_table != nullptr && environment.linear_clamp != nullptr && environment.change_shader != nullptr) {
+      if (copied && tables[0] != nullptr && game_table != nullptr && environment.linear_clamp != nullptr && environment.change_shader.shader != nullptr) {
         const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
         const std::array buffers = {environment.sky_constants[2].Get(), environment.sky_constants[0].Get(), environment.sky_constants[1].Get()};
         context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
         const std::array inputs = {tables[0].Get(), tables[1].Get(), tables[3].Get(), game_table.Get()};
         context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
         context->CSSetSamplers(0u, 1u, environment.linear_clamp.GetAddressOf());
-        context->CSSetUnorderedAccessViews(0u, 1u, environment.change_output.GetAddressOf(), nullptr);
-        context->CSSetShader(environment.change_shader.Get(), nullptr, 0u);
+        context->CSSetUnorderedAccessViews(0u, 1u, environment.change.output.GetAddressOf(), nullptr);
+        context->CSSetShader(environment.change_shader.shader.Get(), nullptr, 0u);
         context->Dispatch(CHANGE_TEXELS / 8u, CHANGE_TEXELS / 8u, 1u);
         rendering::d3d11_compute_state::Restore(cmd_list, saved);
       } else {
         const std::array<float, 4> no_change = {};
-        context->ClearUnorderedAccessViewFloat(environment.change_output.Get(), no_change.data());
+        context->ClearUnorderedAccessViewFloat(environment.change.output.Get(), no_change.data());
       }
     }
   }
-  std::array<ID3D11ShaderResourceView*, std::tuple_size_v<DisplacedViews>> previous = {};
-  context->PSGetShaderResources(TABLE_SLOT, static_cast<UINT>(previous.size()), previous.data());
-  auto& saved = displaced.emplace();
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    saved[index].Attach(previous[index]);
-  }
-  const std::array bound = {tables[0].Get(), tables[1].Get(), tables[2].Get(), tables[3].Get(), saved[ENVIRONMENT_SLOT - TABLE_SLOT - 1u].Get(), map.Get()};
-  context->PSSetShaderResources(TABLE_SLOT, static_cast<UINT>(bound.size()), bound.data());
+  displaced_tables.Replace(context, {tables[0].Get(), tables[1].Get(), tables[2].Get(), tables[3].Get()});
+  displaced_map.Replace(context, {map.Get()});
   return true;
 }
 
@@ -452,17 +418,15 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   context->GetDevice(&device);
   CreateLinearClamp(device.Get());
-  if (environment.change_output == nullptr) return;
+  if (environment.change.output == nullptr) return;
   const std::array<float, 4> no_change = {};
-  context->ClearUnorderedAccessViewFloat(environment.change_output.Get(), no_change.data());
+  context->ClearUnorderedAccessViewFloat(environment.change.output.Get(), no_change.data());
 }
 
 inline void OnSkyDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced.has_value()) return;
-  std::array<ID3D11ShaderResourceView*, std::tuple_size_v<DisplacedViews>> previous = {};
-  std::ranges::transform(*displaced, previous.begin(), [](const auto& view) { return view.Get(); });
-  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->PSSetShaderResources(TABLE_SLOT, static_cast<UINT>(previous.size()), previous.data());  // NOLINT(performance-no-int-to-ptr)
-  displaced.reset();
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  displaced_tables.Restore(context);
+  displaced_map.Restore(context);
 }
 
 }  // namespace mgsv::atmosphere::sky

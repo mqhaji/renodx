@@ -24,13 +24,13 @@ Select the provider under Frame Generation, below Temporal Anti-Aliasing, and re
 
 | Control | Key | Values | Default |
 |---|---|---|---|
-| Frame Generation | `FrameGenerationMode` | Off, AMD FSR, NVIDIA DLSS | Off |
+| Frame Generation | `FrameGenerationMode` | Off (0), AMD FSR (1), NVIDIA DLSS (2) | Off |
 | DLSS Mode | `FrameGenerationDlssMode` | Fixed, Auto, Dynamic | Fixed |
 | Generated Frames | `FrameGenerationFrames` | 2x, 3x, 4x, 5x, 6x | 2x |
 | NVIDIA Reflex Low Latency | `FrameGenerationReflex` | Off, On, On + Boost | On |
 | Debug View | `FrameGenerationDebugView` | Off, Tear Lines, Reset Indicators, Pacing Lines, Inputs | Off |
 
-The section's controls are dropdowns, saved outside the presets like Temporal Anti-Aliasing's. `FrameGenerationMode` is read at startup, because the game's swap chain is created for it: turning it on or changing the provider takes a restart. After a start with it on, generation can be turned off and on while the game runs. With it Off at startup the mod installs no presentation hook and presentation is the game's.
+The section's controls are dropdowns, saved outside the presets like Temporal Anti-Aliasing's, so Preset Off and Reset All leave them as they are. `FrameGenerationMode` is read at startup, because the game's swap chain is created for it: turning it on or changing the provider takes a restart. After a start with it on, generation can be turned off and on while the game runs. With it Off at startup the mod installs no presentation hook and presentation is the game's.
 
 Frame generation needs the scene's depth and motion, which temporal reconstruction prepares, so it needs Analytical TAA, FSR or DLSS selected. With Reconstruction Off, a missing DLL, or after a failure, no frames are generated and the red note says why.
 

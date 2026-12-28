@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef MGSV_SHADOWS_BATCH_HPP_
-#define MGSV_SHADOWS_BATCH_HPP_
+#ifndef RENODX_GAMES_MGSV_LIGHTING_SHADOWS_BATCH_HPP_
+#define RENODX_GAMES_MGSV_LIGHTING_SHADOWS_BATCH_HPP_
 
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -716,4 +716,4 @@ inline bool RecordLight(ID3D11DeviceContext* context, DeviceState* device_state,
 
 }  // namespace mgsv::lighting::shadows::batch
 
-#endif  // MGSV_SHADOWS_BATCH_HPP_
+#endif  // RENODX_GAMES_MGSV_LIGHTING_SHADOWS_BATCH_HPP_

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: README.md#credits-and-license.
 
-#ifndef SRC_GAMES_MGSV_GTVBGI_AMBIENT_DIFFUSE_HPP_
-#define SRC_GAMES_MGSV_GTVBGI_AMBIENT_DIFFUSE_HPP_
+#ifndef RENODX_GAMES_MGSV_LIGHTING_INDIRECT_AMBIENT_DIFFUSE_HPP_
+#define RENODX_GAMES_MGSV_LIGHTING_INDIRECT_AMBIENT_DIFFUSE_HPP_
 
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -447,4 +447,4 @@ inline void Reset() {
 
 }  // namespace mgsv::lighting::indirect::ambient_diffuse
 
-#endif  // SRC_GAMES_MGSV_GTVBGI_AMBIENT_DIFFUSE_HPP_
+#endif  // RENODX_GAMES_MGSV_LIGHTING_INDIRECT_AMBIENT_DIFFUSE_HPP_

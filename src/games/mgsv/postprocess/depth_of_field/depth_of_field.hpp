@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef RENODX_GAMES_MGSV_DEPTH_OF_FIELD_HPP_
-#define RENODX_GAMES_MGSV_DEPTH_OF_FIELD_HPP_
+#ifndef RENODX_GAMES_MGSV_POSTPROCESS_DEPTH_OF_FIELD_DEPTH_OF_FIELD_HPP_
+#define RENODX_GAMES_MGSV_POSTPROCESS_DEPTH_OF_FIELD_DEPTH_OF_FIELD_HPP_
 
 #include <d3d11.h>
 #include <d3d11_1.h>
@@ -24,6 +24,7 @@
 #include "../../../../utils/command_action.hpp"
 #include "../../engine/shader_names.hpp"
 #include "../../reconstruction/state.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 
 // Steady far-blur edges under temporal reconstruction (see the reconstruction
 // guide): DOF_ScatterCompositeFar draws into a private image, and the final
@@ -63,7 +64,7 @@ struct __declspec(uuid("3f6c2a51-8d0e-4b7a-9c41-6e2d5b8f0a17")) ListState {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> far_layer;  // Set when the far layer was drawn on its own.
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth_target;
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> inputs;
+  rendering::d3d11_resources::DisplacedInputs<FAR_LAYER_SLOT, 2u> inputs;
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
   UINT first_constant = 0u;
   UINT constant_count = 0u;
@@ -204,7 +205,6 @@ inline constexpr auto COMPOSITE_CALLBACK = [](auto& command) {
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context1;
   if (FAILED(context->QueryInterface(IID_PPV_ARGS(&context1)))) return renodx::utils::command_action::CallbackResult<Context>{};
   context1->PSGetConstantBuffers1(HISTORY_CONSTANT_SLOT, 1u, &list->constants, &list->first_constant, &list->constant_count);
-  context->PSGetShaderResources(FAR_LAYER_SLOT, 2u, list->inputs[0].GetAddressOf());
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
   if (list->far_layer != nullptr) {
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
@@ -220,8 +220,7 @@ inline constexpr auto COMPOSITE_CALLBACK = [](auto& command) {
     const bool history = EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage", &resources.cover)
                          && EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage history", &resources.history);
     constants = (history ? resources.with_history : resources.without_history);
-    const std::array<ID3D11ShaderResourceView*, 2> inputs = {list->far_layer.Get(), (history ? resources.history.input.Get() : nullptr)};
-    context->PSSetShaderResources(FAR_LAYER_SLOT, 2u, inputs.data());
+    list->inputs.Replace(context, {list->far_layer.Get(), (history ? resources.history.input.Get() : nullptr)});
     if (history) {
       const std::array<ID3D11RenderTargetView*, 2> targets = {target.Get(), resources.cover.target.Get()};
       context->OMSetRenderTargetsAndUnorderedAccessViews(2u, targets.data(), depth_target.Get(), 0u, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
@@ -240,8 +239,7 @@ inline constexpr auto COMPOSITE_CALLBACK = [](auto& command) {
         if (SUCCEEDED(native->QueryInterface(IID_PPV_ARGS(&native1)))) {
           native1->PSSetConstantBuffers1(HISTORY_CONSTANT_SLOT, 1u, drawn->constants.GetAddressOf(), &drawn->first_constant, &drawn->constant_count);
         }
-        const std::array<ID3D11ShaderResourceView*, 2> inputs = {drawn->inputs[0].Get(), drawn->inputs[1].Get()};
-        native->PSSetShaderResources(FAR_LAYER_SLOT, 2u, inputs.data());
+        drawn->inputs.Restore(native);
         if (drawn->target != nullptr) {
           native->OMSetRenderTargetsAndUnorderedAccessViews(1u, drawn->target.GetAddressOf(), drawn->depth_target.Get(), 0u, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
           native->CopyResource(drawn->history.Get(), drawn->cover.Get());

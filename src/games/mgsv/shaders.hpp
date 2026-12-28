@@ -128,10 +128,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
     auto* state = cmd_list->get_private_data<mgsv::lighting::shadows::screen_space::DrawState>();
     if (state != nullptr && state->replacement_safe) {
       const auto noise = mgsv::lighting::shadows::GetNoiseView(cmd_list->get_device());
-      auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-      context->PSGetShaderResources(20u, 1u, state->displaced_pcss_noise.ReleaseAndGetAddressOf());
-      context->PSSetShaderResources(20u, 1u, noise.GetAddressOf());
-      state->pcss_noise_active = true;
+      state->displaced_noise.Replace(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()), {noise.Get()});  // NOLINT(performance-no-int-to-ptr)
     }
   };
   const auto capture_environment = [](reshade::api::command_list* cmd_list) {
@@ -148,7 +145,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
   };
   const auto shadow_active = [](reshade::api::command_list* cmd_list) {
     const auto* saved = cmd_list->get_private_data<mgsv::lighting::shadows::screen_space::DrawState>();
-    return saved != nullptr && saved->active && saved->replacement_safe;
+    return saved != nullptr && saved->replacement_safe;
   };
   // Sun draws also feed the environment-specular capture, so begin and end it
   // around the same draw as the enhanced shadows. The fog volume takes the
@@ -199,6 +196,9 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
         .on_drawn = end_directional,
     };
   };
+  // SunLight_DL_CS_ES also has a port that writes the capture's extra outputs.
+  auto capturing_sun_shader = directional_shadow_shader(0x5AFD2E17, __0x5AFD2E17, true);
+  capturing_sun_shader.get_replacement_pipeline = [](reshade::api::command_list* cmd_list) { return mgsv::lighting::reflections::environment_specular::GetShadowedCapturePipeline(cmd_list, __sun_environment_capture); };
   renodx::mods::shader::CustomShaders shaders = {
       // Sky ambient light and its upsample (BilateralUpscale2x2): enhanced
       // diffuse lighting captures the ambient term here.
@@ -376,16 +376,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       MGSV_DEFERRED_COMPOSITE_SHADER(0x410AE8C5),  // DeferredRenderingFilmic
 
       // Sun and local light draws. Type 0 is the sun; 1 to 4 are local light types.
-      {
-          0x5AFD2E17,
-          {
-              .crc32 = 0x5AFD2E17,
-              .code = __0x5AFD2E17,
-              .on_draw = begin_directional,
-              .on_drawn = end_directional,
-              .get_replacement_pipeline = [](reshade::api::command_list* cmd_list) { return mgsv::lighting::reflections::environment_specular::GetShadowedCapturePipeline(cmd_list, __sun_environment_capture); },
-          },
-      },
+      {0x5AFD2E17, capturing_sun_shader},
       {0x712F7222, directional_shadow_shader(0x712F7222, __0x712F7222, false)},
       {0x08292A5E, local_shadow_shader(0x08292A5E, __0x08292A5E, 1u, true)},
       {0x1D4DB9C5, local_shadow_shader(0x1D4DB9C5, __0x1D4DB9C5, 3u, true)},

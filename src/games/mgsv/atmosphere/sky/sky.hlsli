@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef SRC_GAMES_MGSV_SKY_SKY_HLSLI_
-#define SRC_GAMES_MGSV_SKY_SKY_HLSLI_
+#ifndef SRC_GAMES_MGSV_ATMOSPHERE_SKY_SKY_HLSLI_
+#define SRC_GAMES_MGSV_ATMOSPHERE_SKY_SKY_HLSLI_
 
 // The sky draw's declarations (Sky_Draw_Tpp and Sky_Draw_TppBaked) and, with
 // Sky on Enhanced, the physical sky in place of the game's baked table and
@@ -145,4 +145,4 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   return float4(renodx::color::srgb::Encode(color), -min(beams_share, 65504.0));
 }
 
-#endif  // SRC_GAMES_MGSV_SKY_SKY_HLSLI_
+#endif  // SRC_GAMES_MGSV_ATMOSPHERE_SKY_SKY_HLSLI_

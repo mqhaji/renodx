@@ -1,6 +1,6 @@
 # MGSV RenoDX
 
-RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color grading, higher-precision textures, temporal reconstruction, improved shadows, screen-space lighting, and a new sky and fog.
+RenoDX for Metal Gear Solid V: The Phantom Pain adds HDR output and color grading, higher-precision textures, temporal reconstruction, improved shadows, screen-space lighting, realistic water and fire, and a new sky and fog.
 
 ## Guides
 
@@ -55,6 +55,10 @@ Screen reflections replace the saved native environment term in linear light whi
 
 **Water** selects Vanilla or Enhanced, with Enhanced selected by default. Enhanced makes rivers, ponds and puddles look like water. Shallow water shows its bed, darker and bent by the surface, and deep water hides it. The surface reflects what is on screen, the banks, trees, people and sky, more at a low angle and less when looking down into it, and with Sky on Enhanced it reflects the sky beyond the screen too. It also keeps what the screen has shown around you, so reflections carry on behind your character and past the screen's edge where you have looked before. Sunlight on water follows the clouds, the weather and the shadows around it, far away too with Shadows on Enhanced. Far water blurs what it reflects as its ripples do, rain leaves rings, and fog over water is as smooth as over land. In sunlit shallow water the ripples cast moving bright patches on the bed; **Caustics** under Water (Advanced) sets how strong they are. With Sky on Enhanced, the sea at Mother Base takes its color from the sun, the moon and the sky instead of staying one blue: gray under an overcast sky, golden toward a low sun, dark at night. It mirrors the sky, more toward the horizon, its waves show far out and break into white foam with turquoise water around it, and the sun and the moon glitter on them. The platforms cast their shadows on it, far ones too. It needs the RenoDX tone mapper. The marsh is unchanged.
 
+## Fire
+
+**Fire**, under Effects, selects Vanilla or Enhanced, with Enhanced selected by default. The game's flames are much dimmer than the light they cast, and some look pink. Enhanced gives flames, fireballs, embers and scorch marks the color and brightness of real fire, and lets you see through thin flames. Fires that are not meant to look real, such as blue flames, keep the game's look. It needs the RenoDX tone mapper.
+
 ## Draw distance
 
 **Shadow Distance** sets how far from the camera objects cast shadows in sunlight and moonlight, and **Object Distance** how far objects, plants and lights stay visible and keep their detailed models. Both are multiples of the game's distances, with 3.0x for shadows and 2.0x for objects by default. Shadows close to the camera stay as sharp at any distance; the rest get coarser as it grows. Both work with Shadows on Vanilla or Enhanced, and both use more CPU time as they go up. For Shadow Distance, 1.0x is the distance the game sets in each area. For Object Distance, 1.0x is the game's distance at Extra High, and the slider replaces what the game's options or another mod set. Preset Off leaves both alone.
@@ -67,7 +71,7 @@ Screen reflections replace the saved native environment term in linear light whi
 
 Precision upgrades work independently of HDR output and reconstruction. The engine itself creates scene color, its `TEMPORARY_OUTPUT` copy, both velocity targets, the color-grading LUTs, and the bloom images as RGBA16F: RenoDX changes their format where the engine creates them, by name, on the verified executable. Depth of field and motion blur keep the scene in temporaries that SSAO, DoF parameters, and rain's material layer use as 8-bit, so those stay 8-bit: the two plugins instead receive separate RGBA16F images, which the engine creates and resizes beside its temporaries and hands over when each plugin looks its temporaries up. RenoDX keeps no copies of game textures and redirects no bindings. Float storage can still contain encoded color.
 
-Preset Off selects Vanilla for Shadows, Global Illumination, Fog, Sky and Water and the game's draw distances but leaves reconstruction selected. Reset All restores defaults. Vanilla/0 tonemapping is not full Preset Off; other selected effects and grading controls can remain active.
+Preset Off selects Vanilla for Shadows, Global Illumination, Fog, Sky, Water and Fire and the game's draw distances. Reset All restores defaults. Both leave Temporal Anti-Aliasing and Frame Generation as they are. Vanilla/0 tonemapping is not full Preset Off; other selected effects and grading controls can remain active.
 
 **UI Visibility**, under Output, selects Hide or Show for native menus, text, and HUD. This is a session control: it is not saved and starts at Show each launch. The RenoDX overlay remains available, and the game still handles menu input while hidden. Reset All and Preset Off select Show again.
 

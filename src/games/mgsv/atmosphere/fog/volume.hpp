@@ -26,6 +26,7 @@
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../lighting/shadows/batch.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
@@ -93,25 +94,17 @@ inline void Destroy() {
   state.shadow_scenes = {};
   state.volume.Reset();
   state.volume_output.Reset();
-  state.estimate_output.Reset();
-  state.estimate_input.Reset();
-  state.visibility_outputs = {};
-  state.visibility_inputs = {};
+  state.estimate = {};
+  state.visibility = {};
   state.particle_visibility.Reset();
   state.particle_visibility_input.Reset();
   state.particle_visibility_filled = false;
-  state.terrain_heights_output.Reset();
-  state.terrain_heights_input.Reset();
-  state.terrain_shadow_output.Reset();
-  state.terrain_shadow_input.Reset();
-  state.light_bins_output.Reset();
-  state.light_bins_input.Reset();
-  state.local_estimate_output.Reset();
-  state.local_estimate_input.Reset();
-  state.local_light_outputs = {};
-  state.local_light_inputs = {};
-  state.spot_shadows_output.Reset();
-  state.spot_shadows_input.Reset();
+  state.terrain_heights = {};
+  state.terrain_shadow = {};
+  state.light_bins = {};
+  state.local_estimate = {};
+  state.local_light = {};
+  state.spot_shadows = {};
   state.spot_shadow_records.Reset();
   state.spot_shadow_records_input.Reset();
   state.spot_shadow_tiles = {};
@@ -120,14 +113,14 @@ inline void Destroy() {
   state.noise.Reset();
   state.previous_scene.Reset();
   state.pass_constants.Reset();
-  state.visibility_shader.Reset();
-  state.history_shader.Reset();
-  state.volume_shader.Reset();
-  state.terrain_heights_shader.Reset();
-  state.terrain_shadow_shader.Reset();
-  state.light_bins_shader.Reset();
-  state.local_lights_shader.Reset();
-  state.spot_shadow_shader.Reset();
+  state.visibility_shader = {};
+  state.history_shader = {};
+  state.volume_shader = {};
+  state.terrain_heights_shader = {};
+  state.terrain_shadow_shader = {};
+  state.light_bins_shader = {};
+  state.local_lights_shader = {};
+  state.spot_shadow_shader = {};
   state.linear_clamp.Reset();
   state.less_linear_clamp.Reset();
   state.linear_wrap.Reset();
@@ -228,12 +221,14 @@ inline void Apply(reshade::api::command_list* cmd_list) {
 
     // 1. Resources: the images at the volume's size, the shaders, then what
     // is made once.
+    using rendering::d3d11_resources::CreateImage;
+    using rendering::d3d11_resources::CreateSampler;
     D3D11_TEXTURE2D_DESC current = {};
     if (state.volume != nullptr) {
       state.volume->GetDesc(&current);
     }
     if (current.Width != description.Width || current.Height != description.Height) {
-      D3D11_TEXTURE2D_DESC created = {
+      const D3D11_TEXTURE2D_DESC volume = {
           .Width = description.Width,
           .Height = description.Height,
           .MipLevels = 1u,
@@ -243,55 +238,40 @@ inline void Apply(reshade::api::command_list* cmd_list) {
           .Usage = D3D11_USAGE_DEFAULT,
           .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
       };
-      state.volume.Reset();
-      state.history = false;
-      state.local_history = false;
-      bool failed = FAILED(device->CreateTexture2D(&created, nullptr, &state.volume))
-                    || FAILED(device->CreateUnorderedAccessView(state.volume.Get(), nullptr, state.volume_output.ReleaseAndGetAddressOf()));
-      // The views keep their images.
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
-      // 32-bit, so the thicknesses summed along a column keep the game's
-      // transmittance to float rounding.
-      created.Format = DXGI_FORMAT_R32G32_FLOAT;
-      created.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-      failed = failed
-               || FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.estimate_output.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.estimate_input.ReleaseAndGetAddressOf()));
-      // Half floats: the clouds' shadow lifts the sun's visibility above 1 in
-      // their gaps (atmosphere/clouds). A blend that keeps 95% of the old
-      // value still moves it unless the change is under about 1%.
-      created.Format = DXGI_FORMAT_R16_FLOAT;
-      for (size_t index = 0u; index < state.visibility_outputs.size() && !failed; ++index) {
-        failed = FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
-                 || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.visibility_outputs[index].ReleaseAndGetAddressOf()))
-                 || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.visibility_inputs[index].ReleaseAndGetAddressOf()));
-      }
-      state.particle_visibility_filled = false;
-      failed = failed
-               || FAILED(device->CreateTexture2D(&created, nullptr, state.particle_visibility.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(state.particle_visibility.Get(), nullptr, state.particle_visibility_input.ReleaseAndGetAddressOf()));
-      // The local lights' light, exposed as the scene is, so half floats.
-      created.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-      failed = failed
-               || FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.local_estimate_output.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.local_estimate_input.ReleaseAndGetAddressOf()));
-      for (size_t index = 0u; index < state.local_light_outputs.size() && !failed; ++index) {
-        failed = FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
-                 || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.local_light_outputs[index].ReleaseAndGetAddressOf()))
-                 || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.local_light_inputs[index].ReleaseAndGetAddressOf()));
-      }
+      D3D11_TEXTURE2D_DESC particle_visibility = volume;
+      particle_visibility.Format = DXGI_FORMAT_R16_FLOAT;
+      particle_visibility.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      const auto create_image = [&device, &description](DXGI_FORMAT format, rendering::d3d11_resources::Image* image) {
+        return CreateImage(device.Get(), description.Width, description.Height, format, image);
+      };
       // A row per bin of the volume's cells, an entry per kept light: the
       // light and the share of it the bin takes. The bins pass only writes it.
-      created.Format = DXGI_FORMAT_R32G32_UINT;
-      created.Width = BIN_LIGHTS;
-      created.Height = (((description.Width / 32u) + BIN_CELLS - 1u) / BIN_CELLS) * (((description.Height / 4u) + BIN_CELLS - 1u) / BIN_CELLS) * (128u / BIN_SLICES);
-      failed = failed
-               || FAILED(device->CreateTexture2D(&created, nullptr, image.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.light_bins_output.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.light_bins_input.ReleaseAndGetAddressOf()));
-      if (failed) {
+      const UINT bins = (((description.Width / 32u) + BIN_CELLS - 1u) / BIN_CELLS) * (((description.Height / 4u) + BIN_CELLS - 1u) / BIN_CELLS) * (128u / BIN_SLICES);
+      state.volume.Reset();
+      state.particle_visibility_filled = false;
+      state.history = false;
+      state.local_history = false;
+      const bool created = SUCCEEDED(device->CreateTexture2D(&volume, nullptr, &state.volume))
+                           && SUCCEEDED(device->CreateUnorderedAccessView(state.volume.Get(), nullptr, state.volume_output.ReleaseAndGetAddressOf()))
+                           // 32-bit, so the thicknesses summed along a column
+                           // keep the game's transmittance to float rounding.
+                           && create_image(DXGI_FORMAT_R32G32_FLOAT, &state.estimate)
+                           // Half floats: the clouds' shadow lifts the sun's
+                           // visibility above 1 in their gaps
+                           // (atmosphere/clouds). A blend that keeps 95% of the
+                           // old value still moves it unless the change is
+                           // under about 1%.
+                           && create_image(DXGI_FORMAT_R16_FLOAT, &state.visibility[0])
+                           && create_image(DXGI_FORMAT_R16_FLOAT, &state.visibility[1])
+                           && SUCCEEDED(device->CreateTexture2D(&particle_visibility, nullptr, state.particle_visibility.ReleaseAndGetAddressOf()))
+                           && SUCCEEDED(device->CreateShaderResourceView(state.particle_visibility.Get(), nullptr, state.particle_visibility_input.ReleaseAndGetAddressOf()))
+                           // The local lights' light, exposed as the scene is,
+                           // so half floats.
+                           && create_image(DXGI_FORMAT_R16G16B16A16_FLOAT, &state.local_estimate)
+                           && create_image(DXGI_FORMAT_R16G16B16A16_FLOAT, &state.local_light[0])
+                           && create_image(DXGI_FORMAT_R16G16B16A16_FLOAT, &state.local_light[1])
+                           && CreateImage(device.Get(), BIN_LIGHTS, bins, DXGI_FORMAT_R32G32_UINT, &state.light_bins);
+      if (!created) {
         static std::atomic_flag reported = {};
         if (!reported.test_and_set()) {
           reshade::log::message(reshade::log::level::error, "MgsvFog: could not create the fog volume images; the game's fog stays.");
@@ -300,100 +280,46 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         return;
       }
     }
-    if (const uint32_t revision = rendering::live_shaders::Revision(); state.volume_shader == nullptr || state.shader_revision != revision) {
-      struct Source {
-        const char* name;
-        std::span<const uint8_t> embedded;
-        Microsoft::WRL::ComPtr<ID3D11ComputeShader>* shader;
-      };
-      const std::array<Source, 8> sources = {{
-          {.name = "fog_visibility", .embedded = __fog_visibility, .shader = &state.visibility_shader},
-          {.name = "fog_history", .embedded = __fog_history, .shader = &state.history_shader},
-          {.name = "fog_volume", .embedded = __fog_volume, .shader = &state.volume_shader},
-          {.name = "fog_terrain_heights", .embedded = __fog_terrain_heights, .shader = &state.terrain_heights_shader},
-          {.name = "fog_terrain_shadow", .embedded = __fog_terrain_shadow, .shader = &state.terrain_shadow_shader},
-          {.name = "fog_light_bins", .embedded = __fog_light_bins, .shader = &state.light_bins_shader},
-          {.name = "fog_local_lights", .embedded = __fog_local_lights, .shader = &state.local_lights_shader},
-          {.name = "fog_spot_shadow", .embedded = __fog_spot_shadow, .shader = &state.spot_shadow_shader},
-      }};
-      std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 8> created;
-      bool failed = false;
-      for (size_t index = 0u; index < sources.size() && !failed; ++index) {
-        const auto code = rendering::live_shaders::Bytes(sources[index].name, sources[index].embedded);
-        failed = FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, &created[index]));
-      }
-      if (failed) {
-        static std::atomic_flag reported = {};
-        if (!reported.test_and_set()) {
-          reshade::log::message(reshade::log::level::error, "MgsvFog: could not create the fog shaders.");
-        }
-      } else {
-        for (size_t index = 0u; index < sources.size(); ++index) {
-          *sources[index].shader = std::move(created[index]);
-        }
-      }
-      // Replacement shaders that fail keep the ones they would have replaced.
-      state.shader_revision = revision;
+    struct Source {
+      const char* name;
+      std::span<const uint8_t> embedded;
+      rendering::live_shaders::ComputeShader* shader;
+    };
+    const std::array<Source, 8> sources = {{
+        {.name = "fog_visibility", .embedded = __fog_visibility, .shader = &state.visibility_shader},
+        {.name = "fog_history", .embedded = __fog_history, .shader = &state.history_shader},
+        {.name = "fog_volume", .embedded = __fog_volume, .shader = &state.volume_shader},
+        {.name = "fog_terrain_heights", .embedded = __fog_terrain_heights, .shader = &state.terrain_heights_shader},
+        {.name = "fog_terrain_shadow", .embedded = __fog_terrain_shadow, .shader = &state.terrain_shadow_shader},
+        {.name = "fog_light_bins", .embedded = __fog_light_bins, .shader = &state.light_bins_shader},
+        {.name = "fog_local_lights", .embedded = __fog_local_lights, .shader = &state.local_lights_shader},
+        {.name = "fog_spot_shadow", .embedded = __fog_spot_shadow, .shader = &state.spot_shadow_shader},
+    }};
+    for (const auto& [name, embedded, shader] : sources) {
+      rendering::live_shaders::Update(device.Get(), name, embedded, shader);
     }
     if (state.linear_clamp == nullptr) {
-      D3D11_SAMPLER_DESC sampler = {
-          .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-          .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-          .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-          .ComparisonFunc = D3D11_COMPARISON_NEVER,
-          .MaxLOD = D3D11_FLOAT32_MAX,
-      };
       const D3D11_BUFFER_DESC previous_scene = {.ByteWidth = FOG_DRAW_RANGES[1].bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       const D3D11_BUFFER_DESC pass_constants = {.ByteWidth = sizeof(PassConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      bool failed = FAILED(device->CreateSamplerState(&sampler, &state.linear_clamp))
+      bool failed = !CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, &state.linear_clamp)
+                    || !CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_WRAP, state.linear_wrap.ReleaseAndGetAddressOf())
+                    // The game compares its shadow maps the same way: a lookup
+                    // returns the share of the footprint whose stored depth is
+                    // greater than the reference, which is nearer the light.
+                    || !CreateSampler(device.Get(), D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      state.less_linear_clamp.ReleaseAndGetAddressOf(), D3D11_COMPARISON_LESS)
                     || FAILED(device->CreateBuffer(&previous_scene, nullptr, state.previous_scene.ReleaseAndGetAddressOf()))
-                    || FAILED(device->CreateBuffer(&pass_constants, nullptr, state.pass_constants.ReleaseAndGetAddressOf()));
-      sampler.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
-      sampler.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
-      sampler.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-      failed = failed || FAILED(device->CreateSamplerState(&sampler, state.linear_wrap.ReleaseAndGetAddressOf()));
-      // The game compares its shadow maps the same way: a lookup returns the
-      // share of the footprint whose stored depth is greater than the
-      // reference, which is nearer the light.
-      sampler.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
-      sampler.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-      sampler.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-      sampler.ComparisonFunc = D3D11_COMPARISON_LESS;
-      failed = failed || FAILED(device->CreateSamplerState(&sampler, state.less_linear_clamp.ReleaseAndGetAddressOf()));
-      // Heights as the engine's atlas stores them, and the shadow's top in
-      // the same measure beside the distance to the ground that casts it.
-      D3D11_TEXTURE2D_DESC terrain = {
-          .Width = TERRAIN_TEXELS,
-          .Height = TERRAIN_TEXELS,
-          .MipLevels = 1u,
-          .ArraySize = 1u,
-          .Format = DXGI_FORMAT_R16_UNORM,
-          .SampleDesc = {.Count = 1u},
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
-      };
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
-      failed = failed
-               || FAILED(device->CreateTexture2D(&terrain, nullptr, image.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.terrain_heights_output.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.terrain_heights_input.ReleaseAndGetAddressOf()));
-      terrain.Format = DXGI_FORMAT_R16G16_UNORM;
-      failed = failed
-               || FAILED(device->CreateTexture2D(&terrain, nullptr, image.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.terrain_shadow_output.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.terrain_shadow_input.ReleaseAndGetAddressOf()));
-      // The spot shadow atlas: stored depths as the game's maps hold them,
-      // which are small and close together far from the light, so half
-      // floats. Then its records, zeroed, and each tile's index.
-      D3D11_TEXTURE2D_DESC atlas = terrain;
-      atlas.Width = SPOT_SHADOW_TILES * SPOT_SHADOW_TEXELS;
-      atlas.Height = SPOT_SHADOW_TILES * SPOT_SHADOW_TEXELS;
-      atlas.Format = DXGI_FORMAT_R16_FLOAT;
-      failed = failed
-               || FAILED(device->CreateTexture2D(&atlas, nullptr, image.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateUnorderedAccessView(image.Get(), nullptr, state.spot_shadows_output.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(image.Get(), nullptr, state.spot_shadows_input.ReleaseAndGetAddressOf()));
+                    || FAILED(device->CreateBuffer(&pass_constants, nullptr, state.pass_constants.ReleaseAndGetAddressOf()))
+                    // Heights as the engine's atlas stores them, and the
+                    // shadow's top in the same measure beside the distance to
+                    // the ground that casts it.
+                    || !CreateImage(device.Get(), TERRAIN_TEXELS, TERRAIN_TEXELS, DXGI_FORMAT_R16_UNORM, &state.terrain_heights)
+                    || !CreateImage(device.Get(), TERRAIN_TEXELS, TERRAIN_TEXELS, DXGI_FORMAT_R16G16_UNORM, &state.terrain_shadow)
+                    // The spot shadow atlas: stored depths as the game's maps
+                    // hold them, which are small and close together far from
+                    // the light, so half floats.
+                    || !CreateImage(device.Get(), SPOT_SHADOW_TILES * SPOT_SHADOW_TEXELS, SPOT_SHADOW_TILES * SPOT_SHADOW_TEXELS, DXGI_FORMAT_R16_FLOAT, &state.spot_shadows);
+      // The atlas's records, zeroed, and each tile's index.
       const std::array<float, SPOT_SHADOWS * SPOT_SHADOW_RECORD_BYTES / 4u> no_records = {};
       const D3D11_BUFFER_DESC records = {.ByteWidth = sizeof(no_records), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
       const D3D11_SUBRESOURCE_DATA records_data = {.pSysMem = no_records.data()};
@@ -503,7 +429,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         state.linear_clamp.Reset();
       }
     }
-    if (state.volume_shader == nullptr || state.linear_clamp == nullptr) return;
+    if (state.linear_clamp == nullptr || std::ranges::any_of(sources, [](const auto& source) { return source.shader->shader == nullptr; })) return;
 
     // 2. What this view build recorded. Without a shadowed sun draw and
     // without terrain every cell is lit, which gives the game's fog.
@@ -586,40 +512,40 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
     };
     if (terrain) {
-      run(state.terrain_heights_shader.Get(), {terrain_inputs.tiles.Get(), terrain_inputs.atlas.Get()}, {state.terrain_heights_output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
-      run(state.terrain_shadow_shader.Get(), {state.terrain_heights_input.Get()}, {state.terrain_shadow_output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
+      run(state.terrain_heights_shader.shader.Get(), {terrain_inputs.tiles.Get(), terrain_inputs.atlas.Get()}, {state.terrain_heights.output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
+      run(state.terrain_shadow_shader.shader.Get(), {state.terrain_heights.input.Get()}, {state.terrain_shadow.output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
     }
-    run(state.visibility_shader.Get(),
-        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, nullptr, state.world_shadow_mask.Get(), state.terrain_shadow_input.Get(), nullptr,
+    run(state.visibility_shader.shader.Get(),
+        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, nullptr, state.world_shadow_mask.Get(), state.terrain_shadow.input.Get(), nullptr,
          nullptr, nullptr, nullptr, state.noise.Get()},
-        {state.estimate_output.Get()}, description.Width, description.Height);
+        {state.estimate.output.Get()}, description.Width, description.Height);
     if (lights != nullptr) {
       // One thread per bin: the bins along x and those along depth side by
       // side, by the bins along y.
-      run(state.light_bins_shader.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, lights.Get(), nullptr, state.spot_shadow_records_input.Get()},
-          {state.light_bins_output.Get()},
+      run(state.light_bins_shader.shader.Get(), {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, lights.Get(), nullptr, state.spot_shadow_records_input.Get()},
+          {state.light_bins.output.Get()},
           (((description.Width / 32u) + BIN_CELLS - 1u) / BIN_CELLS) * (128u / BIN_SLICES), ((description.Height / 4u) + BIN_CELLS - 1u) / BIN_CELLS);
-      run(state.local_lights_shader.Get(),
-          {nullptr, nullptr, nullptr, state.estimate_input.Get(), state.rain_cover.Get(), nullptr, nullptr, lights.Get(), state.light_bins_input.Get(),
-           state.spot_shadow_records_input.Get(), state.spot_shadows_input.Get()},
-          {state.local_estimate_output.Get()}, description.Width, description.Height);
+      run(state.local_lights_shader.shader.Get(),
+          {nullptr, nullptr, nullptr, state.estimate.input.Get(), state.rain_cover.Get(), nullptr, nullptr, lights.Get(), state.light_bins.input.Get(),
+           state.spot_shadow_records_input.Get(), state.spot_shadows.input.Get()},
+          {state.local_estimate.output.Get()}, description.Width, description.Height);
     }
     // A thread group per block of 8 x 8 cells and run of 8 slices: the
     // blocks of a slice side by side, the runs along x.
-    run(state.history_shader.Get(),
-        {nullptr, nullptr, state.visibility_inputs[1u - result].Get(), state.estimate_input.Get(), nullptr,
-         lights != nullptr ? state.local_estimate_input.Get() : nullptr, lights != nullptr ? state.local_light_inputs[1u - result].Get() : nullptr},
-        {nullptr, state.visibility_outputs[result].Get(), lights != nullptr ? state.local_light_outputs[result].Get() : nullptr},
+    run(state.history_shader.shader.Get(),
+        {nullptr, nullptr, state.visibility[1u - result].input.Get(), state.estimate.input.Get(), nullptr,
+         lights != nullptr ? state.local_estimate.input.Get() : nullptr, lights != nullptr ? state.local_light[1u - result].input.Get() : nullptr},
+        {nullptr, state.visibility[result].output.Get(), lights != nullptr ? state.local_light[result].output.Get() : nullptr},
         (((description.Width / 32u) + HISTORY_BLOCK_CELLS - 1u) / HISTORY_BLOCK_CELLS) * HISTORY_BLOCK_CELLS * (128u / HISTORY_SLICES),
         (((description.Height / 4u) + HISTORY_BLOCK_CELLS - 1u) / HISTORY_BLOCK_CELLS) * HISTORY_BLOCK_CELLS);
     // One thread per screen column: 32 x 4 tiles of them make the volume.
-    run(state.volume_shader.Get(),
-        {nullptr, nullptr, state.visibility_inputs[result].Get(), state.estimate_input.Get(), state.rain_cover.Get(), nullptr,
-         lights != nullptr ? state.local_light_inputs[result].Get() : nullptr},
+    run(state.volume_shader.shader.Get(),
+        {nullptr, nullptr, state.visibility[result].input.Get(), state.estimate.input.Get(), state.rain_cover.Get(), nullptr,
+         lights != nullptr ? state.local_light[result].input.Get() : nullptr},
         {state.volume_output.Get()}, description.Width / 32u, description.Height / 4u);
     // The particle ports' copy of this frame's visibility.
     Microsoft::WRL::ComPtr<ID3D11Resource> visibility;
-    state.visibility_inputs[result]->GetResource(&visibility);
+    state.visibility[result].input->GetResource(&visibility);
     context->CopyResource(state.particle_visibility.Get(), visibility.Get());
     state.particle_visibility_filled = true;
     // A tile is good for the frame its light drew in: empty the records, so

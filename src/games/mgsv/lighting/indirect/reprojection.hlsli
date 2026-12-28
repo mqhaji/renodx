@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright and license notices: README.md#credits-and-license.
 
-#ifndef SRC_GAMES_MGSV_GTVBGI_REPROJECTION_HLSLI_
-#define SRC_GAMES_MGSV_GTVBGI_REPROJECTION_HLSLI_
+#ifndef SRC_GAMES_MGSV_LIGHTING_INDIRECT_REPROJECTION_HLSLI_
+#define SRC_GAMES_MGSV_LIGHTING_INDIRECT_REPROJECTION_HLSLI_
 
 // Where a full-resolution pixel's surface was in the previous frame, for the
 // passes that carry results from it (gtvbgi_source, gtvbgi_temporal).
@@ -87,4 +87,4 @@ bool FindPreviousPoint(int2 pixel, float depth, float z, float reach, uint2 size
   return true;
 }
 
-#endif  // SRC_GAMES_MGSV_GTVBGI_REPROJECTION_HLSLI_
+#endif  // SRC_GAMES_MGSV_LIGHTING_INDIRECT_REPROJECTION_HLSLI_

@@ -320,9 +320,9 @@ void OnPresent(
       // their record.
       {
         const std::shared_lock record_lock(mgsv::rendering::surface_record::state.mutex);
-        if (mgsv::rendering::surface_record::state.output != nullptr) {
+        if (mgsv::rendering::surface_record::state.image.output != nullptr) {
           const std::array<float, 4> no_water = {};
-          reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native())->ClearUnorderedAccessViewFloat(mgsv::rendering::surface_record::state.output.Get(), no_water.data());  // NOLINT(performance-no-int-to-ptr)
+          reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native())->ClearUnorderedAccessViewFloat(mgsv::rendering::surface_record::state.image.output.Get(), no_water.data());  // NOLINT(performance-no-int-to-ptr)
         }
       }
       mgsv::engine::fxaa::skipped.store(reconstruction_enabled, std::memory_order_relaxed);

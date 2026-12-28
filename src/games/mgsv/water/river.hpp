@@ -24,6 +24,7 @@
 #include "../engine/views.hpp"
 #include "../lighting/shadows/terrain_shadows.hpp"
 #include "../reconstruction/state.hpp"
+#include "../rendering/d3d11_resources.hpp"
 #include "../rendering/d3d11_state.hpp"
 #include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
@@ -120,8 +121,8 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   AddedInputs inputs = LightInputs();
   if (lighting::shadows::terrain::enabled.load(std::memory_order_acquire)) {
     const std::shared_lock lock(lighting::shadows::terrain::state.mutex);
-    inputs[TERRAIN_SHADOW_NEAR] = lighting::shadows::terrain::state.level_inputs[1];
-    inputs[TERRAIN_SHADOW_FAR] = lighting::shadows::terrain::state.level_inputs[0];
+    inputs[TERRAIN_SHADOW_NEAR] = lighting::shadows::terrain::state.levels[1].input;
+    inputs[TERRAIN_SHADOW_FAR] = lighting::shadows::terrain::state.levels[0].input;
     inputs[TERRAIN_SHADOW_RECORD] = lighting::shadows::terrain::state.record_input;
   }
   {
@@ -185,29 +186,12 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
       if (rendering::surface_record::state.width != depth_description.Width || rendering::surface_record::state.height != depth_description.Height) {
         rendering::surface_record::state.width = depth_description.Width;
         rendering::surface_record::state.height = depth_description.Height;
-        rendering::surface_record::state.input.Reset();
-        rendering::surface_record::state.output.Reset();
-        const D3D11_TEXTURE2D_DESC record_description = {
-            .Width = depth_description.Width,
-            .Height = depth_description.Height,
-            .MipLevels = 1u,
-            .ArraySize = 1u,
-            .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-            .SampleDesc = {.Count = 1u},
-            .Usage = D3D11_USAGE_DEFAULT,
-            .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
-        };
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> record;
-        record_created = SUCCEEDED(device->CreateTexture2D(&record_description, nullptr, &record))
-                         && SUCCEEDED(device->CreateShaderResourceView(record.Get(), nullptr, &rendering::surface_record::state.input))
-                         && SUCCEEDED(device->CreateUnorderedAccessView(record.Get(), nullptr, &rendering::surface_record::state.output));
+        record_created = rendering::d3d11_resources::CreateImage(device.Get(), depth_description.Width, depth_description.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, &rendering::surface_record::state.image);
         if (!record_created) {
-          rendering::surface_record::state.input.Reset();
-          rendering::surface_record::state.output.Reset();
           reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the surface record; flowing water keeps motion vectors that say it is still.");
         }
       }
-      list_state->record_output = rendering::surface_record::state.output;
+      list_state->record_output = rendering::surface_record::state.image.output;
     }
     // A new texture's contents are undefined, and Present clears only from the
     // next frame on.
@@ -362,15 +346,7 @@ inline void MakeTextureMaps(reshade::api::command_list* cmd_list) {
   const std::unique_lock lock(state.mutex);
   if (std::ranges::all_of(state.unmapped, [](const auto& sources) { return sources.empty(); })) return;
   if (state.point_clamp == nullptr) {
-    const D3D11_SAMPLER_DESC sampler = {
-        .Filter = D3D11_FILTER_MIN_MAG_MIP_POINT,
-        .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-        .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-        .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-        .ComparisonFunc = D3D11_COMPARISON_NEVER,
-        .MaxLOD = D3D11_FLOAT32_MAX,
-    };
-    state.maps_failed[CUBE_SKY_MAP] = FAILED(device->CreateSamplerState(&sampler, &state.point_clamp));
+    state.maps_failed[CUBE_SKY_MAP] = !rendering::d3d11_resources::CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, &state.point_clamp);
   }
   rendering::live_shaders::Update(device.Get(), "river_cube_sky", __river_cube_sky, &state.map_shaders[CUBE_SKY_MAP]);
   rendering::live_shaders::Update(device.Get(), "river_ripple_loss", __river_ripple_loss, &state.map_shaders[RIPPLE_LOSS_MAP]);

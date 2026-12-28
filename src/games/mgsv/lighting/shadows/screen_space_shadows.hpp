@@ -17,6 +17,7 @@
 #include "../../engine/local_lights.hpp"
 #include "../../reconstruction/projection_jitter.hpp"
 #include "../../reconstruction/resolution.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/inputs.hpp"
 #include "../../shared.h"
 #include "batch.hpp"
@@ -42,24 +43,22 @@ struct __declspec(uuid("A079A897-0A5A-4823-BBC7-080019D8A9B8")) ViewDescription 
 // Per recording context: the native inputs a light draw displaced, and what
 // the context has already checked.
 struct __declspec(uuid("F5591171-16BF-4AC9-B341-D74C1F56BDE2")) DrawState {
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> displaced;
+  // The contact shadow's mask and light record take these; a sun draw also
+  // reads the terrain's shadow, and PCSS its noise.
+  rendering::d3d11_resources::DisplacedInputs<18u, 2u> displaced_contact;
+  rendering::d3d11_resources::DisplacedInputs<terrain::INPUT_SLOT, 3u> displaced_terrain;
+  rendering::d3d11_resources::DisplacedInputs<20u, 1u> displaced_noise;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 2> qualified_buffers;
   std::array<UINT, 2> buffer_sizes = {};
-  bool active = false;
   bool replacement_safe = false;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> spotlight_counter_target;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> spotlight_counter;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> displaced_pcss_noise;
-  bool pcss_noise_active = false;
   // The sun pass and depth view whose mask and record the views below hold. A
   // pass draws its one light up to four times; later draws reuse them.
   uint64_t sun_pass = 0u;
   const ID3D11ShaderResourceView* sun_depth = nullptr;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> sun_views;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> sun_terrain_views;
-  // A sun draw's inputs at terrain::INPUT_SLOT before Begin took them.
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> displaced_terrain;
-  bool terrain_active = false;
 };
 
 inline void OnInitDevice(reshade::api::device* device) {
@@ -91,13 +90,10 @@ inline void OnDestroyCommandList(reshade::api::command_list* cmd_list) {
 
 inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
   if (auto* state = cmd_list->get_private_data<DrawState>(); state != nullptr) {
-    state->displaced = {};
-    state->active = false;
-    state->replacement_safe = false;
-    state->displaced_pcss_noise.Reset();
-    state->pcss_noise_active = false;
+    state->displaced_contact = {};
     state->displaced_terrain = {};
-    state->terrain_active = false;
+    state->displaced_noise = {};
+    state->replacement_safe = false;
   }
 }
 
@@ -108,22 +104,9 @@ inline void End(reshade::api::command_list* cmd_list) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   // Restore the native draw's displaced inputs, including intentional null
   // bindings. The retained views keep objects alive, not their old contents.
-  if (state->pcss_noise_active) {
-    context->PSSetShaderResources(20u, 1u, state->displaced_pcss_noise.GetAddressOf());
-    state->displaced_pcss_noise.Reset();
-    state->pcss_noise_active = false;
-  }
-  if (state->terrain_active) {
-    const std::array<ID3D11ShaderResourceView*, 3> original = {state->displaced_terrain[0].Get(), state->displaced_terrain[1].Get(), state->displaced_terrain[2].Get()};
-    context->PSSetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(original.size()), original.data());
-    state->displaced_terrain = {};
-    state->terrain_active = false;
-  }
-  if (!state->active) return;
-  const std::array<ID3D11ShaderResourceView*, 2> original = {state->displaced[0].Get(), state->displaced[1].Get()};
-  context->PSSetShaderResources(18u, static_cast<UINT>(original.size()), original.data());
-  state->displaced = {};
-  state->active = false;
+  state->displaced_noise.Restore(context);
+  state->displaced_terrain.Restore(context);
+  state->displaced_contact.Restore(context);
   state->replacement_safe = false;
 }
 
@@ -154,7 +137,7 @@ inline void Begin(reshade::api::command_list* cmd_list, const ShaderInjectData& 
   auto* state = cmd_list->get_private_data<DrawState>();
   auto* device_state = cmd_list->get_device()->get_private_data<batch::DeviceState>();
   // Without the verified executable the native light shaders stay in place.
-  if (state == nullptr || state->active || device_state == nullptr || !device_state->native_hook) return;
+  if (state == nullptr || state->displaced_contact.active || device_state == nullptr || !device_state->native_hook) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   // Read-only checks come first. Stencil-only draws need no displaced inputs,
   // shader replacement, settings injection, or noise binding.
@@ -201,23 +184,10 @@ inline void Begin(reshade::api::command_list* cmd_list, const ShaderInjectData& 
   // Once a lighting draw passes these checks, take over its t18-t19 until End.
   // Any later failure leaves null contact inputs, and End restores the native
   // views.
-  std::array<ID3D11ShaderResourceView*, 2> previous = {};
-  context->PSGetShaderResources(18u, static_cast<UINT>(previous.size()), previous.data());
-  for (size_t index = 0u; index < previous.size(); ++index) {
-    state->displaced[index].Attach(previous[index]);
-  }
-  state->active = true;
-  constexpr std::array<ID3D11ShaderResourceView*, 3> empty = {};
-  context->PSSetShaderResources(18u, 2u, empty.data());
+  state->displaced_contact.Replace(context, {});
   // The sun's terrain shadow inputs likewise, null until the sweep provides them.
   if (light_type == 0u) {
-    std::array<ID3D11ShaderResourceView*, 3> previous_terrain = {};
-    context->PSGetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(previous_terrain.size()), previous_terrain.data());
-    for (size_t index = 0u; index < previous_terrain.size(); ++index) {
-      state->displaced_terrain[index].Attach(previous_terrain[index]);
-    }
-    state->terrain_active = true;
-    context->PSSetShaderResources(terrain::INPUT_SLOT, static_cast<UINT>(empty.size()), empty.data());
+    state->displaced_terrain.Replace(context, {});
   }
   const auto describe = []<typename View>(View* view, ViewDescription* result) {
     UINT bytes = sizeof(*result);

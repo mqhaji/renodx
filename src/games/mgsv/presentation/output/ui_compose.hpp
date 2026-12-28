@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef RENODX_GAMES_MGSV_OUTPUT_UI_COMPOSE_HPP_
-#define RENODX_GAMES_MGSV_OUTPUT_UI_COMPOSE_HPP_
+#ifndef RENODX_GAMES_MGSV_PRESENTATION_OUTPUT_UI_COMPOSE_HPP_
+#define RENODX_GAMES_MGSV_PRESENTATION_OUTPUT_UI_COMPOSE_HPP_
 
 #include <windows.h>
 
@@ -397,4 +397,4 @@ inline void Use(DWORD reason) {
 
 }  // namespace mgsv::presentation::output::ui_compose
 
-#endif  // RENODX_GAMES_MGSV_OUTPUT_UI_COMPOSE_HPP_
+#endif  // RENODX_GAMES_MGSV_PRESENTATION_OUTPUT_UI_COMPOSE_HPP_
