@@ -33,6 +33,8 @@ Rays that miss the screen take the panorama, then the sky environment map where 
 
 The model and two-layer ports force the depth test before the shader (`[earlydepthstencil]`), because on Enhanced they write the surface record through an unordered-access view. They write no depth and discard nothing, so the image on Vanilla is the same.
 
+The marsh keeps the game's shader, by the owner's choice: in play it is a few puddles. There is no view from under water, because the game has none and the player cannot dive.
+
 ## The sea
 
 The three Fourier ocean ports share one shader and replace the game's in every view, apart from the fog volume's read and the tone curve equal to it. On Enhanced each ocean draw in the presented main view gets the sky environment map, its level texels, the clouds' shadow and the platforms' shadow from the panorama. The sea then takes the sun's and the sky's light and reflects the map; without the map (Sky on Vanilla) and in other views it stays the game's. It reflects only the sky, the sun and the moon.

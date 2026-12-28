@@ -34,7 +34,7 @@ Readers take the map's second mip: the pass samples the game's noise more coarse
 ## Limits
 
 - The painted cloud layers cast no shadow: their pattern is tied to the camera, not the world, so the most it could give is an even dimming of the sun.
-- Forward-lit surfaces other than water (particles, glass) take no cloud shadow.
+- Glass and other lit forward models take no cloud shadow. Lit particles take it through the fog's sun visibility, with Fog on Enhanced ([fog guide](../fog/README.md#particles)).
 - A sun draw's list takes the shadow map when it is recorded, and the game replays recorded lists. Switching Clouds on, the shadows appear when the sun draw is next recorded. Switching it off, the next run of the shadow pass's job fills the map with 1, so the shadows go at once.
 - In the fog the cloud shadow applies together with the shadow maps' shadows, so it fades out with them around dawn and dusk, when the maps belong to another body than the one the game lights the fog from ([fog guide](../fog/README.md)).
 - The shadow pass and the sky environment map's fill run with the generative clouds' draw. The ACC draws only the painted layers, so it has neither.

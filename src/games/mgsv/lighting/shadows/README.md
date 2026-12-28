@@ -44,7 +44,7 @@ Receiver-slope comparisons reduce self-shadowing. Each blocker sample gathers th
 
 ### Sampling and reconstruction
 
-PCSS uses golden-angle disk directions with square-root radial spacing. The shared IS-FAST texture, bound for every light draw, rotates the disk and shifts samples within their radial bands: a 128-by-128 tile with 32 temporal layers, uploaded once per device and reused with GT-VBGI Off. Sampling is fixed at eight sun/moon and four local blocker gathers, each plus one at the pixel, and four filter samples. Up to 12 sun filter samples in wide soft edges were tried in game (Mother Base and Africa, 2026-12-08): they smooth the shadow before reconstruction, but after DLSS the edges could not be told apart, at rest or in fast camera turns, so four stay.
+PCSS uses golden-angle disk directions with square-root radial spacing. The shared IS-FAST texture, bound for every light draw, rotates the disk and shifts samples within their radial bands: a 128-by-128 tile with 32 temporal layers, uploaded once per device and reused with GT-VBGI Off. Sampling is fixed at eight sun/moon and four local blocker gathers, each plus one at the pixel, and four filter samples. Up to 12 sun filter samples in wide soft edges were tried in game (Mother Base and Africa, 2026-12-08): they smooth the shadow before reconstruction, but after DLSS the edges could not be told apart, at rest or in fast camera turns, so four stay. A receiver plane taken from the neighbor nearer in depth was not built: in captures the filter's plane test failed more often across whole steep surfaces, such as tree trunks, than along silhouettes, where that plane would help.
 
 The selected swapchain's Present bookkeeping advances the noise layer. This moves shadow-map samples within the filter disk; camera jitter separately offsets the camera projection. Later temporal reconstruction helps stabilize the resulting lighting. There is no dedicated shadow history or denoising pass, and moving objects or newly revealed surfaces can still expose noise. The pattern also animates with reconstruction Off.
 
@@ -87,6 +87,10 @@ A light shader reads the near level where it holds the point, hands over to the 
 The tile map, height atlas and map constants come from the game's terrain draws, as for the fog ([terrain.hpp](../../rendering/terrain.hpp)). The first terrain draw of each main view build writes the build's number into a small buffer in its command list, and the sweep compares it with its own. A map without terrain (Mother Base, interiors) writes none, so it gets no terrain shadow although the last map's heights are kept. A build's lists replayed together compare the same numbers again; a sun list replayed without its build's terrain lists would lose the terrain shadow for that frame, which has not been seen. The levels are also left invalid while the light is at or below the horizon or straight overhead.
 
 The engine does not light surfaces from a low sun: in Afghanistan, with the mod running, the light stayed between 25.9 and 27.2 degrees above the horizon from 17:00 to 06:30 (48.6 at noon), while the sky drew the sun at 11.7 degrees at 18:45. The terrain shadow follows the light the surfaces receive, so a hill's shadow reaches about twice its height at most, and the long shadows of dawn and dusk do not appear. Only the terrain casts past the cascades: buildings, rocks and trees placed on it do not, and Shadow Distance moves that end farther out. Far from the camera a shadow's edge follows the ground only to the whole-map level's spacing.
+
+### Shadow Distance
+
+The slider multiplies the reach that the weather hands the engine every frame. The game's scripts have an option for this too, `CascadeShadowRangeScale`, but it widens the first cascade as well, which blurs close shadows. The default is 3 times the game's reach: past that little more gains a shadow, and thin shadows at middle distance start to get lost.
 
 ## Controls
 
