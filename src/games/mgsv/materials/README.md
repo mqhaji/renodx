@@ -26,7 +26,8 @@ The following are shader-visible RGBA channels, after any view conversion. BGRA 
 | Palette row 0 RGB | Native `SPECULER_COLOR` | Specular tint multiplied by the authored F0 |
 | Palette row 0 A | Native `TANSLUCENT` | Native wrapped diffuse/translucency; not specular roughness |
 | Palette row 1 R | Native `F0` | Authored scalar normal-incidence reflectance |
-| Palette row 1 G/B | Not read by the audited deferred direct-specular block | No physical meaning assigned by this conversion |
+| Palette row 1 G | Named `Roughness_Threshold` in the source embedded in the light shaders; no audited deferred light reads it | Not used |
+| Palette row 1 B | Named `ReflectionDependDiffuse` there, 0.9 for most metals: the weight of a cube reflection that is multiplied by the light falling on the surface and replaces its diffuse light; no audited deferred light reads it | Not used; the sky's openness per color channel does this for the sky's reflection |
 | Palette row 1 A | Native `ANISO_ROUGHNESS` | Second input to native specular width; must not be ignored |
 | Native `g_lut1` | 64×64 Fresnel lookup | Native consumers retain it; enhanced GGX evaluates Schlick from authored F0 |
 | Native `g_lut2` | 64×16×16 power lookup | Native direct-light consumers use both roughness inputs; its captured values inform the analytical conversion |
@@ -57,9 +58,11 @@ Peak matching is an explicit conversion convention. Matching median scattering a
 
 Zero RGB reflectance disables the interface in this model. A qualified surface with no interface produces a valid black replacement, including zero fallback weight; it is not treated as missing material data. The native rate remains a separate artistic multiplier; it is not folded into F0, roughness, or metallicness. Native direct lighting keeps its original material response. Matching all lighting to one BSDF later requires changing those consumers too, including diffuse/specular allocation, transmission, and special material classes.
 
-Single scattering uses GGX with height-correlated Smith masking and Schlick Fresnel. The integration table stores its two Schlick coefficients plus the cosine-weighted average of the unit-Fresnel directional response. Kulla/Conty compensation supplies a reciprocal multiple-scattering lobe. Each ray samples visible GGX normals; its weight evaluates the complete BRDF, including the broad scattering term, divided by that proposal's PDF. Trace normalization and resolve use the same integrated response. No valid above-one importance weight is clipped. The compensation corrects microsurface energy loss; it is not another scene bounce or diffuse GI pass.
+The specular lobe is GGX with height-correlated Smith masking and Schlick Fresnel. The light that one bounce loses inside the microsurface is given back by scaling that lobe (Turquin 2019), so the whole response keeps the lobe's shape. The scaled lobe is not reciprocal; the Kulla/Conty term it replaced was, but returned that light in the shape of a diffuse lobe, further from simulated microsurfaces in Turquin's comparison. The compensation corrects microsurface energy loss; it is not another scene bounce or diffuse GI pass.
 
-The RGBA16F integration table is built once and shared by trace and resolve. The complete lobe adds a directional table lookup and ray-weight math. It reuses the prepared inputs and outputs without adding a separate transport pass or API handoff.
+`GetSpecularResponse` ([brdf.hlsli](brdf.hlsli)) gives what a surface reflects of even light, by one bounce and by all of them, from two functions of the view angle and roughness fitted to the integrals: within 0.02 over the roughness the game's materials can have, the energy within 0.016. The reflection trace, its resolve and the deferred composition all use it. Each ray samples visible GGX normals; its weight is Fresnel times the masking of the light over the one-bounce response, since the compensation is the same over the whole lobe and returns in the resolve. No valid above-one importance weight is clipped.
+
+The interface and the diffuse light under it share what arrives. Where Enhanced composes a pixel's light, diffuse light keeps one less what the interface reflects (OpenPBR's albedo scaling), so under even light a white surface returns what it receives and no more ([specular_composition.hlsli](../lighting/compose/specular_composition.hlsli)). The sun's and lamps' highlights keep the game's lobe and gain, so this holds for the environment and not for them. The bounce-light gather still takes a surface as albedo times its light: it has no reflections, and that light stands for both lobes.
 
 ## Shader families and exceptions
 
@@ -116,4 +119,5 @@ Future raster, RT, and PT providers should consume one explicitly defined materi
 
 - [Walter et al., Microfacet Models for Refraction through Rough Surfaces (2007)](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf): normalized microfacet distributions and their different shapes; GGX and Phong do not have an exact one-parameter correspondence.
 - [Heitz, Sampling the GGX Distribution of Visible Normals (2018)](https://jcgt.org/published/0007/04/01/): visible-normal sampling.
-- [Filament rendering documentation](https://google.github.io/filament/main/filament.html): GGX/Smith response and the reciprocal Kulla/Conty multiple-scattering construction from 2017.
+- [Turquin, Practical multiple scattering compensation for microfacet models (2019)](https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf): the scaled lobe.
+- [OpenPBR Surface specification](https://academysoftwarefoundation.github.io/OpenPBR/): albedo scaling between a layer and what lies under it.

@@ -86,21 +86,19 @@ struct Pipelines {
   compute::Pipeline mips;
   compute::Pipeline trace;
   compute::Pipeline resolve;
-  compute::Pipeline integrate;
 
   void Create(ID3D11Device* device11, ID3D12Device* device12,
               const std::array<std::vector<uint8_t>, probe::PASS_COUNT>& shaders = {}) {
     const std::array<std::span<const uint8_t>, probe::PASS_COUNT> embedded = {
-        __record_reflection_scene, __reflection_mips, __sssr_trace, __sssr_resolve, __sssr_brdf};
+        __record_reflection_scene, __reflection_mips, __sssr_trace, __sssr_resolve};
     std::array<std::span<const uint8_t>, probe::PASS_COUNT> code;
     for (size_t index = 0u; index < code.size(); ++index) {
       code[index] = (shaders[index].empty() ? embedded[index] : std::span<const uint8_t>(shaders[index]));
     }
     Check(device11->CreateComputeShader(code[0].data(), code[0].size(), nullptr, &record_scene), "Create reflection scene record");
     mips.Create(device12, code[1], 2u, 2u, CONSTANT_BUFFERS);
-    trace.Create(device12, code[2], 12u, 4u, CONSTANT_BUFFERS);
-    resolve.Create(device12, code[3], 6u, 2u, CONSTANT_BUFFERS);
-    integrate.Create(device12, code[4], 0u, 1u, 0u);
+    trace.Create(device12, code[2], 11u, 4u, CONSTANT_BUFFERS);
+    resolve.Create(device12, code[3], 5u, 2u, CONSTANT_BUFFERS);
   }
 };
 
@@ -144,7 +142,6 @@ struct Runtime {
   // The scene the late pass records for the next frame's rays.
   compute::SharedInput scene;
   Pipelines pipelines;
-  Microsoft::WRL::ComPtr<ID3D12Resource> brdf;
   // Bound in place of the sky environment map and its level while they are
   // unavailable; the trace does not read them then.
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> sky_placeholders;
@@ -173,7 +170,6 @@ struct Runtime {
   bool failed = false;
   std::array<uint32_t, 2> size = {};
   bool pipelines_ready = false;
-  bool brdf_ready = false;
   uint64_t probe_revision = 0u;
   bool report_probe_submission = false;
 };
@@ -291,7 +287,6 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
   if (runtime.failed) return false;
   if (!runtime.pipelines_ready) {
     runtime.pipelines.Create(bridge->device11.Get(), bridge->device12.Get());
-    runtime.brdf = compute::CreateTexture(bridge->device12.Get(), 128u, 128u, DXGI_FORMAT_R16G16B16A16_FLOAT);
     for (auto& placeholder : runtime.sky_placeholders) {
       placeholder = compute::CreateTexture(bridge->device12.Get(), 1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT);
     }
@@ -303,11 +298,10 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
       Pipelines replacement;
       replacement.Create(bridge->device11.Get(), bridge->device12.Get(), reload.shaders);
       // A probe reload may stall once: drain before releasing the old
-      // pipelines or rebuilding the BRDF table. Normal frames never wait on the
-      // CPU, read files, or compile shaders.
+      // pipelines. Normal frames never wait on the CPU, read files, or compile
+      // shaders.
       bridge_api::Drain();
       runtime.pipelines = std::move(replacement);
-      runtime.brdf_ready = false;
       runtime.history_valid = false;
       runtime.probe_revision = reload.status.revision;
       runtime.report_probe_submission = true;
@@ -520,10 +514,6 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   const auto pass = [&](const compute::Pipeline& pipeline, std::span<const ImageView> inputs, std::span<const ImageView> outputs, UINT width, UINT height) {
     compute::DispatchPass(bridge->device12.Get(), dispatch.commands, arena, pipeline, constants, inputs, outputs, width, height);
   };
-  if (!runtime.brdf_ready) {
-    const std::array<ImageView, 1> outputs = {{{.resource = runtime.brdf.Get()}}};
-    compute::DispatchPass(bridge->device12.Get(), dispatch.commands, arena, runtime.pipelines.integrate, {}, {}, outputs, 128u, 128u);
-  }
   const UINT mip_count = work.constants.maximum_mip + 1u;
   for (UINT mip = 1u; mip < mip_count; ++mip) {
     const std::array<ImageView, 2> srvs = {{{.resource = depth, .mip = mip - 1u}, {.resource = runtime.farthest_depth.Get(), .mip = mip - 1u}}};
@@ -532,12 +522,11 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   }
   dispatch.Mark("reflection depth mips");
   const bool sky_environment = shared.sky_environment.map != nullptr;
-  const std::array<ImageView, 12> trace_inputs = {{
+  const std::array<ImageView, 11> trace_inputs = {{
       {.resource = depth, .mip = 0u, .mips = mip_count},
       {.resource = runtime.scene.image.resource.Get()},
       {.resource = runtime.inputs[0].image.resource.Get()},
       {.resource = runtime.inputs[1].image.resource.Get()},
-      {.resource = runtime.brdf.Get()},
       {.resource = noise},
       {.resource = shared.environment.resource.Get()},
       {.resource = runtime.farthest_depth.Get(), .mip = 0u, .mips = mip_count},
@@ -564,13 +553,12 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
       work.camera_capture->sdk_constant_bytes = captured_bytes;
     }
   }
-  const std::array<ImageView, 6> resolve_inputs = {{
+  const std::array<ImageView, 5> resolve_inputs = {{
       {.resource = work.use_denoiser && work.debug_view != 16 ? runtime.filtered.Get() : runtime.raw[0].Get()},
       {.resource = runtime.raw[1].Get()},
       {.resource = runtime.inputs[0].image.resource.Get()},
       {.resource = runtime.inputs[1].image.resource.Get()},
       {.resource = depth},
-      {.resource = runtime.brdf.Get()},
   }};
   const std::array<ImageView, 2> resolve_outputs = {{{.resource = shared.outputs[0].resource.Get()}, {.resource = shared.outputs[1].resource.Get()}}};
   pass(runtime.pipelines.resolve, resolve_inputs, resolve_outputs, runtime.size[0], runtime.size[1]);
@@ -623,7 +611,6 @@ inline void Finish(bool traced, bool failed) {
     reload.status.submitted_revision = runtime.probe_revision;
     runtime.report_probe_submission = false;
   }
-  runtime.brdf_ready = true;
   Report(work.use_denoiser ? "MgsvReflections: GGX reflections traced before composition and denoised with NRD"
                            : "MgsvReflections: raw GGX reflections submitted; NRD unavailable",
          reshade::log::level::info);

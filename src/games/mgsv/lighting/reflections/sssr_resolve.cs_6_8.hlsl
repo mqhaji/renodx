@@ -9,7 +9,6 @@ Texture2D<float4> input_environment_weight : register(t1);
 Texture2D<float4> normals : register(t2);
 Texture2D<float4> materials : register(t3);
 Texture2D<float> depth : register(t4);
-Texture2D<float4> brdf_table : register(t5);
 RWTexture2D<float4> output_light : register(u0);
 RWTexture2D<float4> output_response : register(u1);
 
@@ -31,7 +30,7 @@ RWTexture2D<float4> output_response : register(u1);
     return;
   }
   const float3 view = normalize(-GetReflectionPosition(float2(pixel) + 0.5, depth.Load(int3(pixel, 0))));
-  const SpecularResponse response = GetSpecularResponse(material.rgb, GetSpecularBRDFIntegral(brdf_table, abs(dot(normal.xyz, view)), normal.a));
+  const SpecularResponse response = GetSpecularResponse(material.rgb, abs(dot(normal.xyz, view)), normal.a);
   const float3 energy = response.energy * material.a;
   // NRD returns demodulated linear light in its documented YCoCg packing.
   // Reapply the original material response, not NRD's filtered guide roughness.

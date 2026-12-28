@@ -69,6 +69,11 @@ struct Target {
   std::shared_ptr<rendering::SharedTexture> shared;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+  // The diffuse application writes how open the sky is over each surface to the
+  // openness image and marks it in the capture's alpha.
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> openness_uav;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> openness_srv;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> material;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> normal;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth_view;
@@ -84,10 +89,11 @@ struct Target {
 inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr<Target>, std::shared_mutex> targets;
 
 // The composition's added inputs (lighting/compose/specular_composition.hlsli):
-// the environment capture, four for materials that bake in a cube map, and for
-// rain the material palette and the sky environment map with its level texels.
+// the environment capture, the material records' owner, the normal and material
+// targets, the records' color, the material palette, the sky environment map
+// with its level texels, and the sky's openness.
 inline constexpr UINT COMPOSITE_INPUT_SLOT = 16u;
-inline constexpr UINT COMPOSITE_INPUTS = 8u;
+inline constexpr UINT COMPOSITE_INPUTS = 9u;
 
 // Per-command-list state saved by a Begin callback and restored by the matching
 // End callback: the light-draw capture (BeginCapture/EndCapture) and the
@@ -255,12 +261,21 @@ inline void BeginCapture(reshade::api::command_list* cmd_list, bool lighting_ena
     created->depth = depth_resource;
     description.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     description.Usage = D3D11_USAGE_DEFAULT;
-    description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    description.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     description.CPUAccessFlags = 0u;
     description.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-    if (FAILED(device->CreateTexture2D(&description, nullptr, &created->texture))
+    auto openness_description = description;
+    openness_description.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+    openness_description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    openness_description.MiscFlags = 0u;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> openness;
+    if (FAILED(device->CreateTexture2D(&openness_description, nullptr, &openness))
+        || FAILED(device->CreateUnorderedAccessView(openness.Get(), nullptr, &created->openness_uav))
+        || FAILED(device->CreateShaderResourceView(openness.Get(), nullptr, &created->openness_srv))
+        || FAILED(device->CreateTexture2D(&description, nullptr, &created->texture))
         || FAILED(device->CreateRenderTargetView(created->texture.Get(), nullptr, &created->rtv))
         || FAILED(device->CreateShaderResourceView(created->texture.Get(), nullptr, &created->srv))
+        || FAILED(device->CreateUnorderedAccessView(created->texture.Get(), nullptr, &created->uav))
         || (created->shared = rendering::ExportTexture(created->texture.Get())) == nullptr) {
       static std::atomic_flag reported = {};
       if (!reported.test_and_set(std::memory_order_relaxed)) {
@@ -540,11 +555,14 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
   atmosphere::sky::EnvironmentInputs sky;
   if (UsesEnhancedIndirectLighting() && target != nullptr && target->depth.Get() == depth_resource.Get()) {
     inputs[0] = target->srv.Get();
+    inputs[2] = target->normal.Get();
+    inputs[3] = target->material.Get();
     palette = rendering::producer_records::ReadMaterialPalette(specular_resource.Get(), target->generation);
     sky = atmosphere::sky::GetEnvironmentInputs();
     inputs[5] = palette.Get();
     inputs[6] = sky.map.Get();
     inputs[7] = sky.level.Get();
+    inputs[8] = target->openness_srv.Get();
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> albedo;
     Microsoft::WRL::ComPtr<ID3D11Resource> albedo_resource;
     Microsoft::WRL::ComPtr<ID3D11Resource> material_resource;
@@ -563,8 +581,6 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
       // surface as having no baked cube map.
       if (material != nullptr) {
         inputs[1] = material->owner_srv.Get();
-        inputs[2] = target->normal.Get();
-        inputs[3] = target->material.Get();
         inputs[4] = material->color_srv.Get();
       }
       // The composite shader writes the replaceable environment term and the

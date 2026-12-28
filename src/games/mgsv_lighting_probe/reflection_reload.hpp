@@ -31,15 +31,15 @@ namespace api = mgsv::lighting::reflections::probe;
 using Microsoft::WRL::ComPtr;
 
 // Pass order, the D3D11 scene record first, matching lighting/reflections/runtime.hpp.
-inline constexpr std::array PASS_NAMES = {"record_reflection_scene", "reflection_mips", "sssr_trace", "sssr_resolve", "sssr_brdf"};
+inline constexpr std::array PASS_NAMES = {"record_reflection_scene", "reflection_mips", "sssr_trace", "sssr_resolve"};
 static_assert(PASS_NAMES.size() == api::PASS_COUNT);
 // Binding layout each pass is created with (runtime.hpp Pipelines::Create).
 // A reload that needs more slots would need a new CPU binding layout.
-inline constexpr std::array<UINT, api::PASS_COUNT> SRV_COUNTS = {4u, 2u, 12u, 6u, 0u};
-inline constexpr std::array<UINT, api::PASS_COUNT> UAV_COUNTS = {2u, 2u, 4u, 2u, 1u};
+inline constexpr std::array<UINT, api::PASS_COUNT> SRV_COUNTS = {4u, 2u, 11u, 5u};
+inline constexpr std::array<UINT, api::PASS_COUNT> UAV_COUNTS = {2u, 2u, 4u, 2u};
 // Highest constant-buffer register: the scene record reads the geometry at b0; the
 // D3D12 passes add the camera history at b1 and the reflection constants at b3.
-inline constexpr std::array<UINT, api::PASS_COUNT> LAST_CONSTANT_BUFFER = {0u, 3u, 3u, 3u, 0u};
+inline constexpr std::array<UINT, api::PASS_COUNT> LAST_CONSTANT_BUFFER = {0u, 3u, 3u, 3u};
 inline constexpr std::array DENOISER_MODES = {"Default", "NoStabilization", "SpatialOnly", "TrackingPrepassOnly", "ShortHistory"};
 static_assert(DENOISER_MODES.size() == static_cast<size_t>(api::DenoiserMode::COUNT));
 inline constexpr UINT DXIL_FOURCC = 0x4C495844u;
@@ -68,7 +68,7 @@ void Validate(Reflection* reflection, size_t pass) {
     switch (binding.Type) {
       case D3D_SIT_CBUFFER: {
         Buffer buffer = {};
-        if (pass == 4u || binding.BindPoint > LAST_CONSTANT_BUFFER[pass]
+        if (binding.BindPoint > LAST_CONSTANT_BUFFER[pass]
             || FAILED(reflection->GetConstantBufferByName(binding.Name)->GetDesc(&buffer))
             || (binding.BindPoint == 3u && buffer.Size != api::CONSTANT_BYTES)) throw std::runtime_error("Reflection constant layout changed");
         break;

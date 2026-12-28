@@ -75,6 +75,12 @@ RWTexture2D<float4> ground_color : register(u3);
 RWTexture2D<float4> light_output : register(u0);
 RWTexture2D<float4> light_change : register(u1);
 RWTexture2D<float4> scattering_copy : register(u2);
+// The environment light the game's light draws added, and how open the sky is
+// over each surface, which the pass writes for the composition
+// (lighting/compose/specular_composition.hlsli); the first's alpha is 2 where it
+// has.
+RWTexture2D<float4> captured_environment : register(u4);
+RWTexture2D<float3> sky_openness : register(u5);
 
 // The most the GI's change with facing may brighten it; measured against one
 // trace per pixel, 4 matched 2 in error and flickered less.
@@ -359,6 +365,30 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   // The sky's share of the ambient takes the sky's shape and the rest the
   // probes'.
   const float3 applied_visibility = lerp(probe_visibility.xxx, ambient_visibility, saturate(sky_weight));
+  // The share of the sky that is open over the surface: the game's ambient over
+  // its sky light on that facing, by what the view leaves of it. The occlusion
+  // volumes and the light probes, which hold the sky's light around them, lower
+  // the first under roofs and in rooms. Each channel has its share, since the
+  // probes' light can have another color than the sky's: it comes off a room's
+  // walls.
+  if (ambient_valid) {
+    const float4 v = float4(mul(view_to_sky, stored_normal), 1.0);
+    float3 facing;
+    [unroll] for (uint channel = 0u; channel < 3u; ++channel) {
+      const uint first = channel * 4u;
+      facing[channel] = dot(v, mul(float4x4(sky_light[first], sky_light[first + 1u], sky_light[first + 2u], sky_light[first + 3u]), v));
+    }
+    const float3 open_light = sky_exposure.z * facing;
+    uint captured_width, captured_height;
+    captured_environment.GetDimensions(captured_width, captured_height);
+    if (any(open_light > 0.0) && captured_width == buffer_width && captured_height == buffer_height) {
+      const float4 captured = captured_environment.Load(pixel);
+      if (captured.a >= 0.5) {
+        captured_environment[pixel] = float4(captured.rgb, 2.0);
+        sky_openness[pixel] = saturate(ambient / max(open_light, 1.0e-20)) * applied_visibility;
+      }
+    }
+  }
   const float3 shaded_diffuse = direct + relit * applied_visibility;
   if (!gi_receiver_valid) {
     light_output[pixel] = float4(shaded_diffuse, center_light.a);

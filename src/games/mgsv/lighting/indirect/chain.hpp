@@ -721,6 +721,8 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
                         multiple_bounces ? light_change.uav : fallback_outputs[0],
                         frame.scattering_copy.handle != 0u ? frame.scattering_copy : fallback_outputs[1],
                         physical_sky.ground != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(physical_sky.ground.Get())} : fallback_outputs[2],
+                        environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->uav.Get())} : fallback_outputs[3],
+                        environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->openness_uav.Get())} : fallback_outputs[4],
                     },
                     frame.width, frame.height);
   change_recorded = multiple_bounces;

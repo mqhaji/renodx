@@ -19,23 +19,22 @@ Texture2D<float> depth_pyramid : register(t0);
 Texture2D<float4> previous_scene : register(t1);
 Texture2D<float4> normals : register(t2);
 Texture2D<float4> materials : register(t3);
-Texture2D<float4> brdf_table : register(t4);
-Texture2D<float2> sampling_noise : register(t5);
+Texture2D<float2> sampling_noise : register(t4);
 // The environment light composition gave each pixel in the previous frame,
 // with its fog transmission in alpha (negative: none).
-Texture2D<float4> previous_environment : register(t6);
+Texture2D<float4> previous_environment : register(t5);
 // Each cell's farthest depth, from level 1 up.
-Texture2D<float> farthest_pyramid : register(t7);
+Texture2D<float> farthest_pyramid : register(t6);
 // Per pixel: previous-minus-current UV motion without jitter, the view depth
 // the surface had in the previous frame and how far a record of it may differ.
-Texture2D<float4> motion : register(t8);
+Texture2D<float4> motion : register(t7);
 // The environment light the game's light draws added in this frame, before
 // its occlusion and fog (alpha below 0.5: not captured).
-Texture2D<float4> captured_environment : register(t9);
+Texture2D<float4> captured_environment : register(t8);
 // The sky environment map with mips, and its level texel: per channel, the
 // game's sky light over the map's (atmosphere/sky/sky_environment.cs_5_0.hlsl).
-Texture2D<float4> sky_environment : register(t10);
-Texture2D<float4> sky_environment_level : register(t11);
+Texture2D<float4> sky_environment : register(t9);
+Texture2D<float4> sky_environment_level : register(t10);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> reflected_light : register(u0);
 RWTexture2D<float4> environment_weight : register(u1);
@@ -142,8 +141,7 @@ void main(uint3 id: SV_DispatchThreadID) {
 
   // The receiver, material response and tangent frame are shared by all rays.
   // Directions are sampled from the GGX lobe, so each hit distance tracks the
-  // specular reflection; the radiance estimate still evaluates both single
-  // and multiple scattering below.
+  // specular reflection.
   const float3 position = GetReflectionPosition(float2(pixel) + 0.5, depth_pyramid.Load(int3(pixel, 0)));
   const float3 view = normalize(-position);
   // Normals facing away from the camera are flipped, for NRD's guide too.
@@ -163,8 +161,7 @@ void main(uint3 id: SV_DispatchThreadID) {
   const uint2 noise_pixel = uint2((id.x + noise_shift.x) & 127u, ((id.y + noise_shift.y) & 127u) + (reflection_sample & 31u) * 128u);
   const float2 noise = (sampling_noise.Load(int3(noise_pixel, 0)) * 255.0 + 0.5) / 256.0;
   const float no_v = saturate(local_view.z);
-  const float3 integral = GetSpecularBRDFIntegral(brdf_table, no_v, guide.a);
-  const SpecularResponse response = GetSpecularResponse(material.rgb, integral);
+  const SpecularResponse response = GetSpecularResponse(material.rgb, no_v, guide.a);
   const float alpha = max(guide.a * guide.a, SPECULAR_MIN_ALPHA);
   const float a2 = alpha * alpha;
   const float view_root = sqrt(a2 + (1.0 - a2) * no_v * no_v);
@@ -182,16 +179,15 @@ void main(uint3 id: SV_DispatchThreadID) {
   if (!(environment.a >= 0.0) || !all(isfinite(environment))) environment = float4(captured_environment.Load(int3(pixel, 0)).rgb, 1.0);
   const float3 energy = response.energy * material.a * environment.a;
   const float3 fallback = select(energy > 1e-20, environment.rgb / max(energy, 1e-20), 0.0);
-  // How open the sky is over the mirror lobe: the game's light there over the
-  // map's at the game's level. That share of the game's light becomes the
-  // map; what it has beyond the sky (lamps) stays.
-  float openness = 0.0;
+  // How open the sky is over the mirror lobe: the environment's light there over
+  // the sky map's, per color channel. That share of it becomes the map along
+  // each ray; what it has beyond the sky (baked cubes, lamps) stays.
+  float3 openness = 0.0;
   float3 residual = fallback;
-  const float4 sky_level = sky_environment_level.Load(int3(0, 0, 0));
-  if ((reflection_flags & 8u) != 0u && sky_level.a > 0.5) {
+  if ((reflection_flags & 8u) != 0u && sky_environment_level.Load(int3(0, 0, 0)).a > 0.5) {
     const float3 mirror = normalize(mul(view_to_world, float4(reflect(-view, normal), 0.0)));
-    const float3 expected = sky_level.rgb * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(mirror), SkyEnvironmentMip(alpha)).rgb;
-    openness = saturate(dot(fallback, 1.0) / max(dot(expected, 1.0), 1e-20));
+    const float3 expected = sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(mirror), SkyEnvironmentMip(alpha)).rgb;
+    openness = saturate(fallback / max(expected, 1e-20));
     residual = max(fallback - openness * expected, 0.0);
   }
   const float bias = max(1e-4, abs(position.z) * 1e-5);
@@ -207,25 +203,15 @@ void main(uint3 id: SV_DispatchThreadID) {
   // A direction below the surface contributes zero radiance and no hit.
   [branch]
   if (no_l > 0.0) {
-    // Evaluate the full BRDF (single plus reciprocal multiple scattering) over
-    // the visible-normal GGX sampling PDF.
-    const float3 half_vector = normalize(view + direction);
-    const float no_h = saturate(dot(normal, half_vector));
+    // The BRDF over the visible-normal GGX sampling PDF, in which the
+    // distribution cancels: Fresnel times the masking of the light. Energy
+    // compensation scales the whole lobe, so it cancels in the demodulation too.
+    // Importance weights can exceed one; capping them would discard valid
+    // reflected energy.
     const float light_root = sqrt(a2 + (1.0 - a2) * no_l * no_l);
-    // Avoid subtracting nearly equal values at sharp normal incidence.
-    const float denominator = (1.0 - no_h) * (1.0 + no_h) + a2 * no_h * no_h;
-    const float distribution = a2 / (SPECULAR_BRDF_PI * denominator * denominator);
-    const float pdf = distribution / (2.0 * (no_v + view_root));
-    const float cosine_pdf = no_l / SPECULAR_BRDF_PI;
-    const float fresnel = pow(1.0 - saturate(dot(view, half_vector)), 5.0);
-    const float3 single = (material.rgb * (1.0 - fresnel) + fresnel) * distribution * no_l
-                          / max(2.0 * (no_l * view_root + no_v * light_root), 1e-20);
-    const float3 light_integral = GetSpecularBRDFIntegral(brdf_table, no_l, guide.a);
-    const float3 multiple = response.multiple_scattering * (1.0 - integral.x - integral.y)
-                            * (1.0 - light_integral.x - light_integral.y) * cosine_pdf / max(1.0 - integral.z, 1e-6);
-    // Demodulate by the complete response. Importance weights can exceed one;
-    // capping them would discard valid reflected energy.
-    const float3 weight = select(response.energy > 0.0, (single + multiple) / max(pdf * response.energy, 1e-20), 0.0);
+    const float masking = no_l * (no_v + view_root) / max(no_l * view_root + no_v * light_root, 1e-20);
+    const float fresnel = pow(1.0 - saturate(dot(view, sampled_half)), 5.0);
+    const float3 weight = select(response.single > 0.0, (material.rgb * (1.0 - fresnel) + fresnel) * masking / max(response.single, 1e-20), 0.0);
     remaining_weight = weight;
     // Whether the environment's share of this ray is blocked: geometry was
     // hit and its color could not be used.
@@ -265,10 +251,10 @@ void main(uint3 id: SV_DispatchThreadID) {
     // Confirmed geometry blocks the environment only where it faces away from
     // the ray. Accepted screen radiance already contains visibility.
     float3 environment_light = residual;
-    if (openness > 0.0) environment_light += openness * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(normalize(mul(view_to_world, float4(direction, 0.0)))), 0.0).rgb;
+    if (any(openness > 0.0)) environment_light += openness * sky_environment.SampleLevel(linear_clamp, SkyEnvironmentUv(normalize(mul(view_to_world, float4(direction, 0.0)))), 0.0).rgb;
     light += environment_light * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
   }
   const float normalized_distance = REBLUR_FrontEnd_GetNormHitDist(hit_distance_for_denoiser, position.z, hit_distance_parameters, guide.a);
   reflected_light[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(light, normalized_distance, true);
-  environment_weight[pixel] = float4(remaining_weight, (reflection_flags & 16u) != 0u ? openness : visibility);
+  environment_weight[pixel] = float4(remaining_weight, (reflection_flags & 16u) != 0u ? dot(openness, 1.0 / 3.0) : visibility);
 }

@@ -186,7 +186,7 @@ try {
         $settingsBytes = 4 * [regex]::Matches($declaration.Groups[1].Value, '(?m)^\s*float\s+\w+\s*;').Count
         if ($RunningSettingsBytes -gt 0) { $settingsBytes = $RunningSettingsBytes }
         $records = @()
-        $passes = @('record_reflection_scene', 'reflection_mips', 'sssr_trace', 'sssr_resolve', 'sssr_brdf')
+        $passes = @('record_reflection_scene', 'reflection_mips', 'sssr_trace', 'sssr_resolve')
         if ($Feature -eq 'Reconstruction') { $passes = @('prepare_reconstruction') }
         if ($Feature -eq 'Bend') { $passes = @('bend_setup', 'bend_clear', 'bend_trace') }
         if ($Feature -eq 'ShadowPixels') {
@@ -279,7 +279,7 @@ try {
                 [IO.File]::WriteAllText($snapshot, $text)
             }
             if ($target -eq 'cs_6_8') {
-                Invoke-Compiler @('-I', $SourceDirectory, '-I', $shaderRoot, '-P', $preprocessed, $snapshot) $log 'dxc.exe'
+                Invoke-Compiler @('-T', $target, '-I', $SourceDirectory, '-I', $shaderRoot, '-P', $preprocessed, $snapshot) $log 'dxc.exe'
             } else {
                 Invoke-Compiler @('/nologo', '/I', $SourceDirectory, '/I', $includeRoot, '/P', $preprocessed, $snapshot) $log
             }

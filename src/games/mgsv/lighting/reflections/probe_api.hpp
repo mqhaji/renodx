@@ -18,7 +18,7 @@ namespace mgsv::lighting::reflections::probe {
 // The probe compiles and validates a complete shader set itself. The game addon
 // copies these borrowed bytes before the request callback returns, so no owning
 // containers, COM objects, or allocations cross the DLL boundary.
-inline constexpr size_t PASS_COUNT = 5u;
+inline constexpr size_t PASS_COUNT = 4u;
 inline constexpr uint32_t CONSTANT_BYTES = 96u;
 struct Bytecode {
   const uint8_t* data = nullptr;

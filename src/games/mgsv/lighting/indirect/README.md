@@ -18,7 +18,7 @@ GT-VBGI supplies ambient occlusion and diffuse light bounced from camera-visible
 | [trace/gtvbgi_nrd_inputs.cs_6_8.hlsl](trace/gtvbgi_nrd_inputs.cs_6_8.hlsl), [trace/gtvbgi_nrd_output.cs_6_8.hlsl](trace/gtvbgi_nrd_output.cs_6_8.hlsl) | NRD's inputs from the trace result, and its output packed as the trace result |
 | [reprojection.hlsli](reprojection.hlsli) | Where a pixel's surface was in the previous frame, for the source and temporal passes |
 | [indirect_diffuse.hlsli](indirect_diffuse.hlsli) | Packing of the trace result, the GI's change with facing and the blocked share's direction |
-| [compose/gtvbgi_add.cs_5_0.hlsl](compose/gtvbgi_add.cs_5_0.hlsl) | Ambient-only AO and diffuse GI application |
+| [compose/gtvbgi_add.cs_5_0.hlsl](compose/gtvbgi_add.cs_5_0.hlsl) | Ambient-only AO and diffuse GI application; also how open the sky is over each surface, for the sky's reflection in composition |
 | [../reflections/environment_specular.hpp](../reflections/environment_specular.hpp) | Shared native environment capture, material tables, and reflection composition bindings |
 
 Native shader callbacks are registered in [../../shaders.hpp](../../shaders.hpp). [../../materials/capture.hpp](../../materials/capture.hpp) owns the records of materials that bake a cube map into albedo. [../../rendering/producer_records.hpp](../../rendering/producer_records.hpp) publishes camera, motion, source, and material-table associations in submission order.

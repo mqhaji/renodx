@@ -5,9 +5,9 @@
 // Port of the game's DR_VolFog_TppTonemap_MD deferred composition: albedo *
 // diffuse plus specular, times AO, then volumetric fog and the game's TPP tone
 // curve (ApplyTppTonemap).
-// Mod edits are marked below. With enhanced indirect lighting, AO applies
-// only to environment specular, and SV_Target1 exports the environment light
-// that enhanced reflections replace (specular_composition.hlsli).
+// Mod edits are marked below. Enhanced indirect lighting composes
+// the light itself, and SV_Target1 exports the environment light that enhanced
+// reflections replace (specular_composition.hlsli).
 // ---- Created with 3Dmigoto v1.4.1 on Tue Feb 17 09:33:26 2026
 
 // clang-format off
@@ -112,21 +112,14 @@ void main(
   r3.xyz = r3.xyz;
   const float2 specular_uv = r0.zw;
   r0.z = inOcclusion.Sample(g_samplerLinear_Wrap_s, r0.zw).x;
-  const float3 specular_correction = GetEnvironmentSpecularCorrection(specular_uv, inDepth, r0.z, r1.yzw, r3.xyz, r2.xyz, reflection_environment);
+  // Mod edit: enhanced indirect lighting composes the light itself.
+  float3 enhanced_light;
+  const bool enhanced = ComposeEnhancedLighting(specular_uv, inDepth, g_psScene.m_projectionParam, g_psScene.m_cameraCenterOffset.xy, g_psScene.m_view,
+                                                r0.z, r1.yzw, r3.xyz, r2.xyz, enhanced_light, reflection_environment);
   r4.xyz = r0.zzz;
   r2.xyz = r3.xyz * r2.xyz;
-  // Mod edit: with enhanced indirect lighting, native AO darkens only the
-  // environment part of specular; diffuse already has GT-VBGI's ambient AO.
-  // See GetEnvironmentSpecularCorrection.
-  if (UsesEnhancedIndirectLighting()) {
-    r1.yzw = r2.xyz + r1.yzw * r4.xyz;
-  } else {
-    r1.yzw = r2.xyz + r1.yzw;
-    r1.yzw = r1.yzw * r4.xyz;
-  }
-  if (UsesEnhancedIndirectLighting()) {
-    r1.yzw += specular_correction;
-  }
+  r1.yzw = r2.xyz + r1.yzw;
+  r1.yzw = enhanced ? enhanced_light : r1.yzw * r4.xyz;
   r1.yzw = r1.yzw;
   r1.yzw = r1.yzw;
   r2.xyzw = v1.xyxy;
