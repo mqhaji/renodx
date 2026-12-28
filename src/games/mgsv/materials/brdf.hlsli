@@ -9,20 +9,23 @@
 
 static const float SPECULAR_MIN_ALPHA = 1e-4;
 
-// Heitz (2018), visible GGX normals. The caller supplies an orthonormal tangent
-// frame with N = (0,0,1).
-float3 SampleSpecularVisibleNormal(float3 view, float alpha, float2 sample) {
+// Tokuyoshi and Eto (2024), visible GGX normals from a cap cut short of most of
+// the normals whose reflection goes below the surface. The caller supplies the
+// view in an orthonormal tangent frame with N = (0,0,1), above the surface. The
+// reflected direction's density is D / (2 (bound NoV + root)), with root the
+// view's Smith root, sqrt(alpha^2 + (1 - alpha^2) NoV^2).
+float3 SampleSpecularVisibleNormal(float3 view, float alpha, float2 sample, out float bound) {
   const float3 stretched = normalize(float3(alpha * view.xy, view.z));
-  const float length_squared = dot(stretched.xy, stretched.xy);
-  const float3 tangent = length_squared > 0.0 ? float3(-stretched.y, stretched.x, 0.0) * rsqrt(length_squared) : float3(1.0, 0.0, 0.0);
-  const float3 bitangent = cross(stretched, tangent);
-  const float radius = sqrt(sample.x);
+  const float a2 = alpha * alpha;
+  const float reach = 1.0 + length(view.xy);
+  const float reach2 = reach * reach;
+  bound = (1.0 - a2) * reach2 / (reach2 + a2 * view.z * view.z);
+  const float lowest = bound * stretched.z;
+  const float height = (1.0 - sample.x) * (1.0 + lowest) - lowest;
   const float angle = 2.0 * 3.14159265358979323846 * sample.y;
-  float2 disk = radius * float2(cos(angle), sin(angle));
-  const float visible = 0.5 * (1.0 + stretched.z);
-  disk.y = lerp(sqrt(max(0.0, 1.0 - disk.x * disk.x)), disk.y, visible);
-  const float3 normal = disk.x * tangent + disk.y * bitangent + sqrt(max(0.0, 1.0 - dot(disk, disk))) * stretched;
-  return normalize(float3(alpha * normal.xy, max(normal.z, 0.0)));
+  const float3 cap = float3(sqrt(saturate(1.0 - height * height)) * float2(cos(angle), sin(angle)), height);
+  const float3 normal = stretched + cap;
+  return normalize(float3(alpha * normal.xy, normal.z));
 }
 
 struct SpecularResponse {

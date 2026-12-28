@@ -118,6 +118,6 @@ Future raster, RT, and PT providers should consume one explicitly defined materi
 ## References
 
 - [Walter et al., Microfacet Models for Refraction through Rough Surfaces (2007)](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf): normalized microfacet distributions and their different shapes; GGX and Phong do not have an exact one-parameter correspondence.
-- [Heitz, Sampling the GGX Distribution of Visible Normals (2018)](https://jcgt.org/published/0007/04/01/): visible-normal sampling.
+- [Tokuyoshi and Eto, Bounded VNDF Sampling for the Smith-GGX BRDF (2024)](https://gpuopen.com/download/publications/Bounded_VNDF_Sampling_for_the_Smith-GGX_BRDF.pdf): visible-normal sampling that sends few rays below the surface.
 - [Turquin, Practical multiple scattering compensation for microfacet models (2019)](https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf): the scaled lobe.
 - [OpenPBR Surface specification](https://academysoftwarefoundation.github.io/OpenPBR/): albedo scaling between a layer and what lies under it.

@@ -191,7 +191,8 @@ void main(uint3 id: SV_DispatchThreadID) {
     residual = max(fallback - openness * expected, 0.0);
   }
   const float bias = max(1e-4, abs(position.z) * 1e-5);
-  const float3 local_half = SampleSpecularVisibleNormal(local_view, alpha, noise);
+  float bound;
+  const float3 local_half = SampleSpecularVisibleNormal(local_view, alpha, noise, bound);
   const float3 sampled_half = tangent * local_half.x + bitangent * local_half.y + normal * local_half.z;
   const float3 direction = reflect(-view, sampled_half);
   const float no_l = dot(normal, direction);
@@ -209,7 +210,7 @@ void main(uint3 id: SV_DispatchThreadID) {
     // Importance weights can exceed one; capping them would discard valid
     // reflected energy.
     const float light_root = sqrt(a2 + (1.0 - a2) * no_l * no_l);
-    const float masking = no_l * (no_v + view_root) / max(no_l * view_root + no_v * light_root, 1e-20);
+    const float masking = no_l * (bound * no_v + view_root) / max(no_l * view_root + no_v * light_root, 1e-20);
     const float fresnel = pow(1.0 - saturate(dot(view, sampled_half)), 5.0);
     const float3 weight = select(response.single > 0.0, (material.rgb * (1.0 - fresnel) + fresnel) * masking / max(response.single, 1e-20), 0.0);
     remaining_weight = weight;
