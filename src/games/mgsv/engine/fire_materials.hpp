@@ -63,52 +63,85 @@ inline constexpr engine::Requirement REQUIREMENT = {.feature = "Enhanced fire", 
 inline constexpr uint64_t PATH_MASK = 0x3FFFFFFFFFFFFu;
 
 // The textures the game paints flames and fireballs with, in
-// /Assets/tpp/effect/vfx_pic/. Muzzle flashes, sparks, embers and the flashes
-// of bullet hits are not listed.
+// /Assets/tpp/effect/vfx_pic/. All that is drawn with them is fire, except for
+// NON_FIRE_USES.
 struct FlameTexture {
-  enum class Use : uint8_t {
-    FLAME,
-    // FxDynamicLuminanceMaterialNodes that add it are bullet hits and sparks.
-    FLAME_OR_SPARK,
-    // White smoke. FxDynamicLuminanceMaterialNodes that cover what is behind
-    // also paint fire with it, which the shader tells from smoke by its color and
-    // brightness. Those that add it are the glow of muzzle flashes and bullet hits.
-    SMOKE,
-  };
   uint64_t path = 0u;
   // The luminance of its brightest texels (99.9th percentile), decoded.
   float brightest = 1.f;
-  Use use = Use::FLAME;
+  // White smoke, which the game also paints fire with.
+  bool smoke = false;
 };
 inline constexpr std::array FLAME_TEXTURES = {
-    FlameTexture{.path = 0x06B5C5D8C582Au, .brightest = 0.986f},                                            // explosion/fx_expanm01_ks_alp_clp
-    FlameTexture{.path = 0x2DA1365D71143u, .brightest = 0.952f, .use = FlameTexture::Use::FLAME_OR_SPARK},  // explosion/fx_expanm02_iy_alp_clp
-    FlameTexture{.path = 0x314DDF74A03D6u, .brightest = 0.604f},                                            // explosion/fx_expanm02_ks_alp_clp
-    FlameTexture{.path = 0x3A0F9308B462Fu, .brightest = 0.986f},                                            // explosion/fx_expanm06_ks_alp_clp
-    FlameTexture{.path = 0x0FB8FF987DC5Cu, .brightest = 0.653f, .use = FlameTexture::Use::FLAME_OR_SPARK},  // fire/fx_fir01_iy_alp_clp
-    FlameTexture{.path = 0x1686642E6006Fu, .brightest = 0.544f},                                            // fire/fx_fir01_mk_alp_clp
-    FlameTexture{.path = 0x062BC3E3F0092u, .brightest = 1.000f},                                            // fire/fx_fir02_iy_alp_clp
-    FlameTexture{.path = 0x13ED6BB41C24Au, .brightest = 0.952f},                                            // fire/fx_firanm01_mk_alp_clp
-    FlameTexture{.path = 0x12B3C3962334Au, .brightest = 0.521f},                                            // fire/fx_firanm01_st_alp_clp
-    FlameTexture{.path = 0x067948EBCC4BBu, .brightest = 0.298f},                                            // fire/fx_firanm02_iy_alp_clp
-    FlameTexture{.path = 0x27C28EE9F05CFu, .brightest = 0.925f, .use = FlameTexture::Use::FLAME_OR_SPARK},  // fire/fx_firanm02_mk_alp_clp
-    FlameTexture{.path = 0x19F125EA5B338u, .brightest = 0.959f},                                            // fire/fx_firanm03_mk_alp_clp
-    FlameTexture{.path = 0x2B28664222F91u, .brightest = 0.956f},                                            // fire/fx_firanm04_mk_alp_clp
-    FlameTexture{.path = 0x02495E83BC1ACu, .brightest = 0.864f},                                            // fire/fx_firanm05_mk_alp_clp
-    FlameTexture{.path = 0x0BE61D04A57E8u, .brightest = 0.447f},                                            // fire/fx_firanm07_ks_alp_clp
-    FlameTexture{.path = 0x37E7D596680DDu, .brightest = 0.698f},                                            // fire/fx_firanm07i_mk_alp_clp
-    FlameTexture{.path = 0x085960CCDB03Au, .brightest = 0.780f},                                            // fire/fx_firanm08i_mk_alp_clp
-    FlameTexture{.path = 0x0017B3BDDF675u, .brightest = 0.810f},                                            // fire/fx_firanm10_mk_alp_clp
-    FlameTexture{.path = 0x005EB4C62A4ACu, .brightest = 0.826f},                                            // fire/fx_firanm11_mk_alp_clp
-    FlameTexture{.path = 0x2EA067A0B6E03u, .brightest = 0.484f},                                            // fire/fx_firanm17_ks_alp_clp
-    FlameTexture{.path = 0x137321F98A230u, .brightest = 0.801f},                                            // fire/fx_firanm18_ks_alp_clp
-    FlameTexture{.path = 0x0B1F1D75A1C01u, .brightest = 0.303f},                                            // fire/fx_firanm19b_ks_alp_clp
-    FlameTexture{.path = 0x1DFA4E861819Cu, .brightest = 0.952f},                                            // fire/fx_firanmobj01_iy_alp_clp
-    FlameTexture{.path = 0x17468C10C44AFu, .brightest = 1.000f},                                            // fire/fx_tpp_firanm04_st_alp_clp
-    FlameTexture{.path = 0x20BC19D503E48u, .brightest = 0.981f},                                            // fire/fx_tpp_firanmobj01_iy_alp_clp
-    FlameTexture{.path = 0x1EEB8FD39D1A3u, .brightest = 1.000f, .use = FlameTexture::Use::SMOKE},           // smoke/fx_smkcom09_ks_alp_clp
-    FlameTexture{.path = 0x2725DDDFC7E2Au, .brightest = 1.000f, .use = FlameTexture::Use::SMOKE},           // smoke/fx_smkcom10_ks_alp_clp
-    FlameTexture{.path = 0x0FB2FAB17C890u, .brightest = 0.932f, .use = FlameTexture::Use::SMOKE},           // smoke/fx_smkplr06_ks_alp_clp
+    FlameTexture{.path = 0x06B5C5D8C582Au, .brightest = 0.986f},                 // explosion/fx_expanm01_ks_alp_clp
+    FlameTexture{.path = 0x2DA1365D71143u, .brightest = 0.952f},                 // explosion/fx_expanm02_iy_alp_clp
+    FlameTexture{.path = 0x314DDF74A03D6u, .brightest = 0.604f},                 // explosion/fx_expanm02_ks_alp_clp
+    FlameTexture{.path = 0x3A0F9308B462Fu, .brightest = 0.986f},                 // explosion/fx_expanm06_ks_alp_clp
+    FlameTexture{.path = 0x0FB8FF987DC5Cu, .brightest = 0.653f},                 // fire/fx_fir01_iy_alp_clp
+    FlameTexture{.path = 0x1686642E6006Fu, .brightest = 0.544f},                 // fire/fx_fir01_mk_alp_clp
+    FlameTexture{.path = 0x062BC3E3F0092u, .brightest = 1.000f},                 // fire/fx_fir02_iy_alp_clp
+    FlameTexture{.path = 0x13ED6BB41C24Au, .brightest = 0.952f},                 // fire/fx_firanm01_mk_alp_clp
+    FlameTexture{.path = 0x12B3C3962334Au, .brightest = 0.521f},                 // fire/fx_firanm01_st_alp_clp
+    FlameTexture{.path = 0x067948EBCC4BBu, .brightest = 0.298f},                 // fire/fx_firanm02_iy_alp_clp
+    FlameTexture{.path = 0x27C28EE9F05CFu, .brightest = 0.925f},                 // fire/fx_firanm02_mk_alp_clp
+    FlameTexture{.path = 0x19F125EA5B338u, .brightest = 0.959f},                 // fire/fx_firanm03_mk_alp_clp
+    FlameTexture{.path = 0x2B28664222F91u, .brightest = 0.956f},                 // fire/fx_firanm04_mk_alp_clp
+    FlameTexture{.path = 0x02495E83BC1ACu, .brightest = 0.864f},                 // fire/fx_firanm05_mk_alp_clp
+    FlameTexture{.path = 0x0BE61D04A57E8u, .brightest = 0.447f},                 // fire/fx_firanm07_ks_alp_clp
+    FlameTexture{.path = 0x37E7D596680DDu, .brightest = 0.698f},                 // fire/fx_firanm07i_mk_alp_clp
+    FlameTexture{.path = 0x085960CCDB03Au, .brightest = 0.780f},                 // fire/fx_firanm08i_mk_alp_clp
+    FlameTexture{.path = 0x0017B3BDDF675u, .brightest = 0.810f},                 // fire/fx_firanm10_mk_alp_clp
+    FlameTexture{.path = 0x005EB4C62A4ACu, .brightest = 0.826f},                 // fire/fx_firanm11_mk_alp_clp
+    FlameTexture{.path = 0x2EA067A0B6E03u, .brightest = 0.484f},                 // fire/fx_firanm17_ks_alp_clp
+    FlameTexture{.path = 0x137321F98A230u, .brightest = 0.801f},                 // fire/fx_firanm18_ks_alp_clp
+    FlameTexture{.path = 0x0B1F1D75A1C01u, .brightest = 0.303f},                 // fire/fx_firanm19b_ks_alp_clp
+    FlameTexture{.path = 0x1DFA4E861819Cu, .brightest = 0.952f},                 // fire/fx_firanmobj01_iy_alp_clp
+    FlameTexture{.path = 0x17468C10C44AFu, .brightest = 1.000f},                 // fire/fx_tpp_firanm04_st_alp_clp
+    FlameTexture{.path = 0x20BC19D503E48u, .brightest = 0.981f},                 // fire/fx_tpp_firanmobj01_iy_alp_clp
+    FlameTexture{.path = 0x1EEB8FD39D1A3u, .brightest = 1.000f, .smoke = true},  // smoke/fx_smkcom09_ks_alp_clp
+    FlameTexture{.path = 0x2725DDDFC7E2Au, .brightest = 1.000f, .smoke = true},  // smoke/fx_smkcom10_ks_alp_clp
+    FlameTexture{.path = 0x0FB2FAB17C890u, .brightest = 0.932f, .smoke = true},  // smoke/fx_smkplr06_ks_alp_clp
+};
+// Of the FxDynamicLuminanceMaterialNodes with smoke, those that reach this
+// brightness on the screen are fire. The game's glowing smoke stays below it.
+inline constexpr float FIRE_BRIGHTNESS_MIN = 2.f;
+
+// The least red a fire's tint has, in times its blue. The rest, such as blue
+// flames, has no soot and keeps the game's light. Flame textures are about 10
+// times as red as blue themselves, so that a weaker tint only makes them yellower.
+inline constexpr float FLAME_TINT_REDNESS_MIN = 0.2f;
+inline constexpr float SMOKE_TINT_REDNESS_MIN = 3.f;
+
+// What the game adds to the scene with a flame's or smoke's texture and is not
+// fire: muzzle flashes, bullet hits, sparks, and the spent smoke of explosions.
+// Their brightness on the screen, in dark and in light scenes, tells them apart.
+struct NonFireUse {
+  uint64_t path = 0u;
+  float in_dark = 0.f;
+  float in_light = 0.f;
+};
+inline constexpr std::array NON_FIRE_USES = {
+    NonFireUse{.path = 0x2DA1365D71143u, .in_dark = 1.f, .in_light = 1.f},      // fx_expanm02_iy: expsmk05_s2, an electric explosion
+    NonFireUse{.path = 0x3A0F9308B462Fu, .in_dark = 0.1f, .in_light = -2.f},    // fx_expanm06_ks: expcom01_s2LD
+    NonFireUse{.path = 0x3A0F9308B462Fu, .in_dark = 0.1f, .in_light = 0.1f},    // fx_expanm06_ks: expcom02_s4
+    NonFireUse{.path = 0x3A0F9308B462Fu, .in_dark = 0.5f, .in_light = 0.5f},    // fx_expanm06_ks: expfir13_s5
+    NonFireUse{.path = 0x3A0F9308B462Fu, .in_dark = 0.9f, .in_light = 0.5f},    // fx_expanm06_ks: smkbrk06_s5, smkmchbrk05_m2, smkmchbrk08_m1
+    NonFireUse{.path = 0x0FB8FF987DC5Cu, .in_dark = 0.3f, .in_light = 0.3f},    // fx_fir01_iy: rctcnc02_s1LG
+    NonFireUse{.path = 0x0FB8FF987DC5Cu, .in_dark = 1.5f, .in_light = 1.5f},    // fx_fir01_iy: rctroc01S_s0LG, spkcnc01_s1
+    NonFireUse{.path = 0x0FB8FF987DC5Cu, .in_dark = 2.5f, .in_light = 1.5f},    // fx_fir01_iy: rctirn01S_s0LG, spkirn01_s1
+    NonFireUse{.path = 0x0FB8FF987DC5Cu, .in_dark = 10.f, .in_light = 10.f},    // fx_fir01_iy: rctirn01L_s0LG, rctirn02LL_s2
+    NonFireUse{.path = 0x0FB8FF987DC5Cu, .in_dark = 15.f, .in_light = 15.f},    // fx_fir01_iy: rctexp01L_s0, rctexp01LL_s2
+    NonFireUse{.path = 0x0FB8FF987DC5Cu, .in_dark = 100.f, .in_light = 100.f},  // fx_fir01_iy: mchmgswep06_m2
+    NonFireUse{.path = 0x27C28EE9F05CFu, .in_dark = 1.f, .in_light = 1.5f},     // fx_firanm02_mk: rctsol01LL_s0LG
+    NonFireUse{.path = 0x27C28EE9F05CFu, .in_dark = 5.f, .in_light = 5.f},      // fx_firanm02_mk: rctexp01LL_s2
+    NonFireUse{.path = 0x27C28EE9F05CFu, .in_dark = 20.f, .in_light = -7.f},    // fx_firanm02_mk: hitbltcnc00d_s1, rctexp01L_s0
+    NonFireUse{.path = 0x1EEB8FD39D1A3u, .in_dark = 10.f, .in_light = 5.f},     // fx_smkcom09_ks: mchstrmzlbls01_s8MG
+    NonFireUse{.path = 0x1EEB8FD39D1A3u, .in_dark = 13.f, .in_light = 1.f},     // fx_smkcom09_ks: mzf00_s0, mzfak74_s0FG, mzfasr10l_s0FG, mzfasr10m_s0FG, mzfgrl01_s0LG, mzfhag_s0FG
+    NonFireUse{.path = 0x1EEB8FD39D1A3u, .in_dark = 20.f, .in_light = 3.f},     // fx_smkcom09_ks: mzfM2_s0FG, mzfgg01_s0FG, mzfhli_s0FG
+    NonFireUse{.path = 0x1EEB8FD39D1A3u, .in_dark = 20.f, .in_light = 28.f},    // fx_smkcom09_ks: mzfasr00sup_s0FG, mzfhag00sup_s0FG
+    NonFireUse{.path = 0x1EEB8FD39D1A3u, .in_dark = 70.f, .in_light = 40.f},    // fx_smkcom09_ks: mzf00_s0 and 14 more
+    NonFireUse{.path = 0x1EEB8FD39D1A3u, .in_dark = 150.f, .in_light = 100.f},  // fx_smkcom09_ks: rctarmene01M_s0, rctcnc01M_s0LG, rctirn01M_s0LG, rctwmuroc01M_s1
+    NonFireUse{.path = 0x2725DDDFC7E2Au, .in_dark = 150.f, .in_light = 30.f},   // fx_smkcom10_ks: mzf00_s0
 };
 
 // A shader of FxConstantMaterialNode and its _DL versions, without and with the
@@ -159,11 +192,14 @@ struct Setup {
   bool constant = false;  // An FxConstantMaterialNode.
   const FlameTexture* flame = nullptr;
   void* material = nullptr;  // Set if it draws with a _DL shader.
+  // Of an FxDynamicLuminanceMaterialNode, on the screen.
+  float brightness_in_dark = 0.f;
+  float brightness_in_light = 0.f;
 };
 static thread_local Setup current_setup;
 
-// The game's _DL shaders read constants 0, the brightness, and 1, the frames of
-// an animated texture.
+// The game's _DL shaders read constants 0, two exposure values and the brightness
+// at each, and 1, the frames of an animated texture.
 inline constexpr int BRIGHTNESS_SLOT = 0;
 inline constexpr int FLAME_SLOT = 2;
 
@@ -171,8 +207,7 @@ static bool __fastcall HookCreateTextureObject(void* manager, void* texture, con
   const CallScope scope;
   if (current_setup.running) {
     const auto flame = std::ranges::find(FLAME_TEXTURES, *path & PATH_MASK, &FlameTexture::path);
-    const bool burns = flame != FLAME_TEXTURES.end() && (!current_setup.constant || flame->use != FlameTexture::Use::SMOKE);
-    current_setup.flame = (burns ? &*flame : nullptr);
+    current_setup.flame = (flame != FLAME_TEXTURES.end() ? &*flame : nullptr);
   }
   return hooks.create_texture_object(manager, texture, path);
 }
@@ -199,9 +234,12 @@ static int __fastcall HookBindShader(void* material, void* shader, void* fogged_
 
 static int __fastcall HookBindParameter(void* material, int slot, const float* value) {
   const CallScope scope;
-  // An FxConstantMaterialNode has the texture's frames in constant 0.
   if (current_setup.constant && current_setup.material != nullptr) {
+    // An FxConstantMaterialNode has the texture's frames in constant 0.
     ++slot;
+  } else if (current_setup.running && !current_setup.constant && slot == BRIGHTNESS_SLOT) {
+    current_setup.brightness_in_dark = value[2];
+    current_setup.brightness_in_light = value[3];
   }
   return hooks.bind_parameter(material, slot, value);
 }
@@ -226,11 +264,20 @@ static void SetUpMaterial(SetupMaterial setup_material, bool constant, uint8_t* 
       blend_type = reinterpret_cast<uint32_t*>(data + (constant ? engine::Value(engine::Field::FX_CONSTANT_BLEND_TYPE) : 0u));
     }
     const bool added = blend_type != nullptr && *blend_type != 0u;
-    if (constant || !added || setup.flame->use == FlameTexture::Use::FLAME) {
+    const bool smolders = setup.flame->smoke && std::max(setup.brightness_in_dark, setup.brightness_in_light) < FIRE_BRIGHTNESS_MIN;
+    const bool listed = added && std::ranges::any_of(NON_FIRE_USES, [&](const NonFireUse& use) {
+                          return use.path == setup.flame->path && use.in_dark == setup.brightness_in_dark && use.in_light == setup.brightness_in_light;
+                        });
+    if (constant || (!smolders && !listed)) {
       if (added) {
         *blend_type = 0u;
       }
-      flame = {1.f / setup.flame->brightest, added ? 1.f : 0.f, setup.flame->use == FlameTexture::Use::SMOKE ? -1.f : static_cast<float>(constant), FLAME_MATERIAL_MARK};
+      flame = {
+          1.f / setup.flame->brightest,
+          added ? 1.f : 0.f,
+          setup.flame->smoke ? SMOKE_TINT_REDNESS_MIN : FLAME_TINT_REDNESS_MIN,
+          constant ? -FLAME_MATERIAL_MARK : FLAME_MATERIAL_MARK,
+      };
     }
   }
   hooks.bind_parameter(setup.material, FLAME_SLOT, flame.data());

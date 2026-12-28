@@ -24,11 +24,6 @@ float3 FetchFlow(float2 uv) {
   return inDistortionTexture.SampleLevel(g_samplerLinear_Wrap, uv, 2).rgb;
 }
 
-// CalculateWorldDirection. In this pass m_view goes from the world to the view.
-float3 RotateToWorld(float3 v) {
-  return float3(dot(g_psScene.m_view[0].xyz, v), dot(g_psScene.m_view[1].xyz, v), dot(g_psScene.m_view[2].xyz, v));
-}
-
 void main(
     float4 vertex_color : COLOR0,  // Not read, like the next.
     float4 vertex_mask : COLOR1,

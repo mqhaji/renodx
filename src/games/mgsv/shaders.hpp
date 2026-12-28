@@ -600,6 +600,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       {0xB26F03DB, __0xB4AF3A07},  // Prim_Poly_FastDraw_SSky
       {0x5617D364, __0x60A50F81},  // Prim_Poly_FastDraw_SSky_VF
       {0x5102BECC, __0x3C0926F2},  // Primitive_TppFxFire
+      {0x23FFA1CC, __0xB86A5342},  // TppFireLights
   });
   for (const auto& [twin, code] : TWINS) {
     shaders.emplace(twin, renodx::mods::shader::CreateCustomShader(twin, code));

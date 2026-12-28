@@ -8,7 +8,8 @@
 static const int MGSV_REFLECTION_UNAVAILABLE = 0;
 static const int MGSV_REFLECTION_ENHANCED = 255;
 
-// What engine/fire_materials.hpp puts in w of a flame's third material constant.
+// What engine/fire_materials.hpp puts in w of a flame's third material constant,
+// below zero where the game states the flame's light in cd/m2.
 // The game has no such value, so without the hook no particle passes for a flame.
 #define FLAME_MATERIAL_MARK 1650.f
 

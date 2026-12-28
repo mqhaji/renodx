@@ -47,7 +47,7 @@ Our lighting runs on the G-buffer: GI before skin scattering, reflections at the
 | Particles, unlit | Fire, glows, tracers, beams, rain streaks | no | Unlit; flames, sparks and glows divide by the exposure to hold their brightness on screen. With Fire set to Enhanced, flames and fireballs give off a real fire's light instead |
 | Particles, lit | Smoke, dust, debris | some | The up color of the ambient pair, the sun without a facing term, zero to three point lights |
 | Liquids and rain drops | Splashes, spray, rain | no | Varies by shader: the simplest take one point light and no sun shadow; some variants add the sun's shadow, more point lights, a fixed cube map or a refracted scene copy |
-| Screen-space effects | Heat haze, optical camouflage, footprints, sand wind, scorch marks and embers around fires | no | They bend or tint the finished scene; the scorch marks read the G-buffer |
+| Screen-space effects | Heat haze, optical camouflage, footprints, sand wind, scorch marks and embers around fires | no | They bend or tint the finished scene; the scorch marks read the G-buffer, and with Fire set to Enhanced their embers give off real embers' light |
 | Flare-bomb discs | Dark discs under characters while a flare bomb burns | no | An unlit disc standing in for the shadow the flare's light would cast; not drawn otherwise |
 | Night vision and thermography | Thermography models, grass, collectibles | writes | Unlit flat colors |
 | After post-processing starts | Target markers, lens drops, screen filters, HUD | no | Screen effects; they stay as they are in every method |

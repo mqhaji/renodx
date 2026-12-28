@@ -134,6 +134,11 @@ float3 ReconstructViewPos2(float2 inScreenSpacePos, float inDepth, float4 inProj
   return viewPos;
 }
 
+// CalculateWorldDirection. For the passes where m_view goes from the world to the view.
+float3 RotateToWorld(float3 v) {
+  return float3(dot(g_psScene.m_view[0].xyz, v), dot(g_psScene.m_view[1].xyz, v), dot(g_psScene.m_view[2].xyz, v));
+}
+
 // The game's sRGB decode. Enhanced paths use renodx::color::srgb::Decode.
 float3 GammaDecode(float3 sRGB) {
   const float3 mask = step(sRGB, 0.03928);

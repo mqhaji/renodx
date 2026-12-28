@@ -2,6 +2,13 @@
 
 Scope: `src/games/mgsv/**`. This file adds MGSV-specific rules to the [root guidance](../../../AGENTS.md) and [game-mod guidance](../AGENTS.md). General C++ style, helper design, dependencies, and change-scope rules are inherited, not repeated here. See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for file ownership and known limitations, and the [reconstruction README](reconstruction/README.md) for temporal contracts and verification.
 
+## Approach
+
+- Solve problems with data instead of stacked rules. When a change should cover every case of a kind (every flame, every light, every UI draw), list the cases first, from the game's files, a shader dump or captures, and find the properties that separate them. Then use one rule or one short explicit list, and treat every match the same way.
+- When a case is missed, do not add another condition for it. Go back to the full list and correct what separates the cases.
+- Name the real exceptions and say why each one is an exception.
+- Prove the coverage. Count the matched and unmatched cases, and check them in the game, for example by painting matched draws one color and the rest another.
+
 ## Local conventions
 
 - Use plain American English in comments, documentation, UI, logs, and proposed commit messages: `color`, `behavior`, `initialize`, and `organization`. Preserve external names, saved keys, quotations, and attribution.
