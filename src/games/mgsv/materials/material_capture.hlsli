@@ -3,9 +3,10 @@
 #define SRC_GAMES_MGSV_MATERIALS_MATERIAL_CAPTURE_HLSLI_
 
 // The entry point of the material ports in native/. Beside the game's three
-// outputs, a port records the surface's color without the baked cube map and the
-// values this draw wrote (LoadCleanMaterial reads both). The file that includes
-// this one declares MaterialInput and EvaluateMaterial.
+// outputs, a port records the surface's color without the baked cube map, where a
+// lamp's cover is opaque, and the values this draw wrote (LoadCleanMaterial reads
+// them). The file that includes this one declares MaterialInput and
+// EvaluateMaterial.
 
 #include "./material_record.hlsli"
 
@@ -27,7 +28,7 @@ void main(MaterialInput input,
   const uint capture = material_capture_parameters.Load(int3(0, 0, 0));
   if ((capture & 1u) == 0u) return;
   // The compiler shares the texture and geometry work of the two evaluations.
-  clean_material = float4(renodx::color::srgb::Decode(saturate(EvaluateMaterial(input, false).albedo.rgb)), 1.0);
+  clean_material = float4(renodx::color::srgb::Decode(saturate(EvaluateMaterial(input, false).albedo.rgb)), output.cover);
   material_owner = uint4(PackMaterialUNorm(albedo), PackMaterialUNorm(normal), PackMaterialUNorm(material), asuint(input.position.z));
 }
 

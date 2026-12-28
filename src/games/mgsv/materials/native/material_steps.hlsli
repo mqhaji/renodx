@@ -87,6 +87,7 @@ struct MaterialOutput {
   float4 albedo;
   float4 normal;
   float4 material;
+  float cover;  // Mod edit: where a lamp's cover hides its reflector, for the record.
 };
 
 // Where the material is in the palette. The material map's red picks one of up to
@@ -256,6 +257,7 @@ MaterialOutput PackMaterial(float3 albedo, float alpha, float3 normal, float rou
   output.normal = float4(encoded_normal, share);
   output.material = float4(roughness, specular, material_index, translucency);
 #endif
+  output.cover = 0.0;
   return output;
 }
 

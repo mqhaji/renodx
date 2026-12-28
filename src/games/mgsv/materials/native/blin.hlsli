@@ -84,7 +84,8 @@ MaterialOutput EvaluateMaterial(MaterialInput input, bool with_cube) {
   const float3 internal_normal = DecodeNormalTexture(g_tex_internalNormalMap.Sample(g_sampler_internalNormalMap, uv));
   const float3 mirror = GetMirrorDirection(input.view_direction, TransformTangentToView(internal_normal, input.tangent_to_view));
   const float3 cube = g_ReflectionTexture.Sample(g_samplerLinear_Wrap, mirror).rgb;
-  color = lerp(with_cube ? cube : 0.0, color, g_tex_coverMask.Sample(g_sampler_coverMask, uv).x);
+  const float cover = g_tex_coverMask.Sample(g_sampler_coverMask, uv).x;
+  color = lerp(with_cube ? cube : 0.0, color, cover);
 #endif
 #ifdef LAYER_SLOT
   color = BlendLayer(color, input.sub_uv.xy, mask_uv);
@@ -108,7 +109,11 @@ MaterialOutput EvaluateMaterial(MaterialInput input, bool with_cube) {
   const float translucency = 0.0;
 #endif
   ClipAlpha(diffuse.a, input.color.a, input.position.xy);
-  return PackMaterial(color, diffuse.a, normal, roughness, specular, srm.z, material_index, translucency);
+  MaterialOutput output = PackMaterial(color, diffuse.a, normal, roughness, specular, srm.z, material_index, translucency);
+#ifdef INTERNAL_NORMAL_SLOT
+  output.cover = cover;
+#endif
+  return output;
 }
 
 #include "../material_capture.hlsli"

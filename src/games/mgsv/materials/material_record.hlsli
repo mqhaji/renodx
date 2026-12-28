@@ -42,7 +42,8 @@ bool MatchAlbedoUNorm(uint stored, uint current) {
 // Only material shaders that bake a cube into albedo write a record: their
 // color without the cube, the three values they wrote, and their depth. RGB
 // returns linear material color with the cube removed, including native
-// diffuse allocation. Alpha is 1 when that color is known and -1 when it is not.
+// diffuse allocation. Alpha is -1 when that color is not known, else how much of the
+// surface is the opaque cover of a lamp.
 //
 // - No record, or a record that is not the visible surface: that surface never
 //   had a cube, so its albedo is the answer.
@@ -60,16 +61,16 @@ float4 LoadCleanMaterial(Texture2D<float4> color, Texture2D<uint4> owner, int2 p
                          float3 albedo, float4 normal, float4 material, float depth) {
   uint width, height;
   color.GetDimensions(width, height);
-  if (width != size.x || height != size.y) return float4(albedo, 1.0);
+  if (width != size.x || height != size.y) return float4(albedo, 0.0);
   const uint4 cube_record = owner.Load(int3(pixel, 0));
-  if (cube_record.w == 0u) return float4(albedo, 1.0);
+  if (cube_record.w == 0u) return float4(albedo, 0.0);
   const bool albedo_matches = MatchAlbedoUNorm(cube_record.x, PackMaterialUNorm(float4(renodx::color::srgb::Encode(saturate(albedo)), 0.0)));
   if (cube_record.w != asuint(depth)
       && !(albedo_matches && MatchMaterialUNorm(cube_record.y, PackMaterialUNorm(normal)) && MatchMaterialUNorm(cube_record.z, PackMaterialUNorm(material)))) {
-    return float4(albedo, 1.0);
+    return float4(albedo, 0.0);
   }
   const float4 clean = color.Load(int3(pixel, 0));
-  if (albedo_matches && clean.a >= 0.0 && all(isfinite(clean)) && all(clean.rgb >= 0.0)) return float4(clean.rgb, 1.0);
+  if (albedo_matches && clean.a >= 0.0 && all(isfinite(clean)) && all(clean.rgb >= 0.0)) return clean;
   return float4(0.0, 0.0, 0.0, -1.0);
 }
 
@@ -79,6 +80,7 @@ float4 LoadCleanMaterial(Texture2D<float4> color, Texture2D<uint4> owner, int2 p
 struct MaterialRecord {
   float3 albedo;      // Linear: without a baked cube where known, else the native color.
   bool albedo_known;  // False where the cube's share is unknown (LoadCleanMaterial).
+  float cover;        // How much is the opaque cover of a lamp.
   float3 normal;      // View space; not finite for non-finite input.
   float4 native;      // Material target: roughness, rate, ID, translucency.
   uint id;            // Material B as an integer.
@@ -92,11 +94,14 @@ MaterialRecord LoadMaterialRecord(Texture2D<float4> clean, Texture2D<uint4> owne
   MaterialRecord result;
   result.albedo_known = captured.a >= 0.0;
   result.albedo = result.albedo_known ? captured.rgb : albedo;
+  result.cover = saturate(captured.a);
   result.normal = DecodeNormal(normal.xyz);
   result.native = material;
   result.id = (uint)round(saturate(material.b) * 255.0);
   return result;
 }
+
+static const float COVER_F0 = 0.04;
 
 struct SpecularMaterial {
   float3 f0;
@@ -123,6 +128,12 @@ SpecularMaterial LoadSpecularMaterial(Texture2D<float4> palette, MaterialRecord 
   // is Schlick on an endpoint grid, and reading it as a texture adds 8-bit and
   // interpolation error. Use the authored reflectance directly instead.
   result.f0 = saturate(tint.rgb * parameters.r);
+  // A lamp's is that of the reflector behind its cover: seen through the cover's
+  // color, and not at all where the cover, plastic, is opaque.
+  if (record.cover > 0.0) {
+    const float3 cover_color = (record.albedo + 1e-4) / (renodx::math::Max(record.albedo) + 1e-4);
+    result.f0 = lerp(result.f0 * cover_color, COVER_F0, record.cover);
+  }
   // The captured native power table matches this exponent, including row 1
   // alpha (ANISO_ROUGHNESS), which changes lobe width and gain even though no
   // tangent direction is supplied. Normalize that power lobe, then match its
