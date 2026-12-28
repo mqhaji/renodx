@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "common.hlsli"
 #include "../../atmosphere/sky/atmosphere.hlsli"
+#include "../indirect/signal_exposure.hlsli"
 
 // Enhanced reflection trace, run on D3D12 in the diffuse chain's submission,
 // before the game composes the frame. For each receiver, sample one GGX
@@ -8,10 +9,12 @@
 // gathers the previous frame's lit scene where the hit surface was then; the
 // rest falls back to the environment light the game gave the receiver in the
 // previous frame, with the sky environment map in place of the sky it holds.
-// reflected_light holds the demodulated light (material response divided out)
-// and normalized hit distance in NRD REBLUR packing. environment_weight holds
-// the importance weight left for the environment in RGB and, in alpha, whether
-// the ray was not blocked by geometry. The other two outputs are NRD's guides.
+// All of that light is at the previous frame's exposure.
+// reflected_light holds the demodulated light (material response and exposure
+// divided out) and normalized hit distance in NRD REBLUR packing.
+// environment_weight holds the importance weight left for the environment in
+// RGB and, in alpha, whether the ray was not blocked by geometry. The other two
+// outputs are NRD's guides.
 
 Texture2D<float> depth_pyramid : register(t0);
 // The previous frame's scene before its reflections were added: linear light,
@@ -176,7 +179,7 @@ void main(uint3 id: SV_DispatchThreadID) {
   int2 previous_pixel;
   float4 environment = float4(0.0, 0.0, 0.0, -1.0);
   if (FindPreviousPixel(pixel, previous_pixel)) environment = previous_environment.Load(int3(previous_pixel, 0));
-  if (!(environment.a >= 0.0) || !all(isfinite(environment))) environment = float4(captured_environment.Load(int3(pixel, 0)).rgb, 1.0);
+  if (!(environment.a >= 0.0) || !all(isfinite(environment))) environment = float4(captured_environment.Load(int3(pixel, 0)).rgb * (previous_signal_unit / signal_unit), 1.0);
   const float3 energy = response.energy * material.a * environment.a;
   const float3 fallback = select(energy > 1e-20, environment.rgb / max(energy, 1e-20), 0.0);
   // How open the sky is over the mirror lobe: the environment's light there over
@@ -256,6 +259,6 @@ void main(uint3 id: SV_DispatchThreadID) {
     light += environment_light * remaining_weight * (blocked ? 1.0 - environment_occlusion_strength : 1.0);
   }
   const float normalized_distance = REBLUR_FrontEnd_GetNormHitDist(hit_distance_for_denoiser, position.z, hit_distance_parameters, guide.a);
-  reflected_light[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(light, normalized_distance, true);
+  reflected_light[pixel] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(light / previous_signal_unit, normalized_distance, true);
   environment_weight[pixel] = float4(remaining_weight, (reflection_flags & 16u) != 0u ? dot(openness, 1.0 / 3.0) : visibility);
 }

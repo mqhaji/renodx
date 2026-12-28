@@ -48,9 +48,9 @@ namespace compute = rendering::d3d12_compute;
 using compute::Check;
 using compute::ImageView;
 
-// The reflection passes bind the diffuse chain's geometry (b0) and camera
-// history (b1), leave b2 to that chain, and add their constants (b3).
-inline constexpr UINT CONSTANT_BUFFERS = 4u;
+// The reflection passes bind the diffuse chain's geometry (b0), camera history
+// (b1) and exposure (b4), leave b2 to that chain, and add their constants (b3).
+inline constexpr UINT CONSTANT_BUFFERS = 5u;
 
 struct alignas(16) Constants {
   std::array<uint32_t, 2> size = {};
@@ -510,7 +510,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   auto& work = runtime.work;
   auto& shared = runtime.retained[dispatch.slot_index];
   shared = runtime.shared;
-  const std::array<D3D12_GPU_VIRTUAL_ADDRESS, CONSTANT_BUFFERS> constants = {buffers[0], buffers[1], 0u, arena->Upload(&work.constants, sizeof(work.constants))};
+  const std::array<D3D12_GPU_VIRTUAL_ADDRESS, CONSTANT_BUFFERS> constants = {buffers[0], buffers[1], 0u, arena->Upload(&work.constants, sizeof(work.constants)), buffers[4]};
   const auto pass = [&](const compute::Pipeline& pipeline, std::span<const ImageView> inputs, std::span<const ImageView> outputs, UINT width, UINT height) {
     compute::DispatchPass(bridge->device12.Get(), dispatch.commands, arena, pipeline, constants, inputs, outputs, width, height);
   };

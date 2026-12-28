@@ -108,6 +108,9 @@ struct CameraHistoryConstants {
   std::array<float, 12> previous_to_current_view = {};
 };
 inline Microsoft::WRL::ComPtr<ID3D11Buffer> history_constants;
+// m_exposure of the frame the last application ran in, which the images kept
+// from that frame are exposed with (the hand-off's b5).
+inline Microsoft::WRL::ComPtr<ID3D11Buffer> recorded_exposure;
 // The application pass's b5: engine::sky_state::WithheldLight.
 inline Microsoft::WRL::ComPtr<ID3D11Buffer> withheld_light_constants;
 // The camera, jitter and size the last application ran with; the camera is
@@ -167,7 +170,8 @@ struct Block {
   std::array<rendering::d3d12_compute::SharedInput, INPUT_COUNT> inputs;
   std::array<rendering::d3d12_compute::SharedInput, OUTPUT_COUNT> outputs;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, OUTPUT_COUNT> output_views;
-  // The scatter's geometry constants (b0), copied from the hand-off's texels.
+  // The scatter's geometry constants (b0) and the exposure
+  // (signal_exposure.hlsli, b4), copied from the hand-off's texels.
   Microsoft::WRL::ComPtr<ID3D12Resource> geometry;
   // The trace's light and visibility, direction fit and blocked direction,
   // written on D3D11.
@@ -214,6 +218,7 @@ inline void Destroy(reshade::api::device* device) {
   DestroyLightTarget(device, &diagnostic);
   DestroyLightTarget(device, &light_change);
   history_constants.Reset();
+  recorded_exposure.Reset();
   withheld_light_constants.Reset();
   change_recorded = false;
   recorded_camera = {};
@@ -280,6 +285,21 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
   if (history_constants == nullptr) {
     const D3D11_BUFFER_DESC description = {.ByteWidth = sizeof(CameraHistoryConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     reinterpret_cast<ID3D11Device*>(device->get_native())->CreateBuffer(&description, nullptr, &history_constants);  // NOLINT(performance-no-int-to-ptr)
+  }
+  if (recorded_exposure == nullptr) {
+    const std::array<float, 4> unknown = {};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = unknown.data()};
+    const D3D11_BUFFER_DESC description = {.ByteWidth = sizeof(unknown), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    reinterpret_cast<ID3D11Device*>(device->get_native())->CreateBuffer(&description, &data, &recorded_exposure);  // NOLINT(performance-no-int-to-ptr)
+  }
+  // The sky's light and the scene's exposure, from this frame's sky draw.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> sky_light;
+  {
+    auto& record = atmosphere::sky::game_light;
+    const std::shared_lock lock(record.mutex);
+    if (record.device == device && record.generation == rendering::inputs::ReadSelection(device).generation) {
+      sky_light = record.buffer;
+    }
   }
   const auto owner = engine::views::GetScope().owner;
   const auto camera = rendering::camera_state::GetForCapture();
@@ -514,11 +534,13 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         dispatch.commands->CopyTextureRegion(&to, 0u, 0u, 0u, &from, nullptr);
         compute::Transition(dispatch.commands, geometry_texels, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
         compute::Transition(dispatch.commands, block.geometry.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
-        // b0 geometry, b1 reprojection, b2 denoiser constants, b13 settings.
+        // b0 geometry, b1 reprojection, b2 denoiser constants, b4 exposure
+        // (the geometry buffer's fifth row), b13 settings.
         std::array<D3D12_GPU_VIRTUAL_ADDRESS, 14> buffers = {};
         buffers[0] = block.geometry->GetGPUVirtualAddress();
         buffers[1] = arena.Upload(&reprojection, sizeof(reprojection));
         buffers[2] = arena.Upload(&pass_constants, sizeof(pass_constants));
+        buffers[4] = buffers[0];
         buffers[13] = arena.Upload(&constants, sizeof(constants));
         const auto pass = [&](Block::Pass index, std::span<const compute::ImageView> inputs, std::span<const compute::ImageView> outputs) {
           compute::DispatchPass(bridge.device12.Get(), dispatch.commands, &arena, block.pipelines[index], buffers, inputs, outputs, width, height);
@@ -569,6 +591,8 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
       const auto hand_off = [&]() {
         context->UpdateSubresource(history_constants.Get(), 0u, nullptr, &reprojection, 0u, 0u);
         context->CSSetConstantBuffers(1u, 1u, history_constants.GetAddressOf());
+        const std::array exposures = {sky_light.Get(), recorded_exposure.Get()};
+        context->CSSetConstantBuffers(4u, static_cast<UINT>(exposures.size()), exposures.data());
         const std::array<reshade::api::resource_view, LIGHT_INPUT_COUNT> inputs = {
             frame.depth,
             frame.normal,
@@ -658,14 +682,6 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
   // sky's light (t8), when the sky drew it, replaces the game's, and the pass
   // measures the ground's color for it (t9, u3). Where no sky is drawn, the
   // light a closed sky keeps off surfaces (b5) joins the game's sky light.
-  Microsoft::WRL::ComPtr<ID3D11Buffer> sky_light;
-  {
-    auto& record = atmosphere::sky::game_light;
-    const std::shared_lock lock(record.mutex);
-    if (record.device == device && record.generation == rendering::inputs::ReadSelection(device).generation) {
-      sky_light = record.buffer;
-    }
-  }
   context->CSSetConstantBuffers(4u, 1u, sky_light.GetAddressOf());
   if (withheld_light_constants == nullptr) {
     const D3D11_BUFFER_DESC description = {.ByteWidth = 4u * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -729,6 +745,10 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
   recorded_camera = (camera_valid ? camera : rendering::camera_state::CameraFrame{});
   recorded_jitter_uv = temporal.current_jitter_uv;
   recorded_size = {frame.width, frame.height};
+  if (sky_light != nullptr && recorded_exposure != nullptr) {
+    const D3D11_BOX exposure = {.left = atmosphere::sky::GAME_LIGHT_EXPOSURE, .top = 0u, .front = 0u, .right = atmosphere::sky::GAME_LIGHT_BYTES, .bottom = 1u, .back = 1u};
+    context->CopySubresourceRegion(recorded_exposure.Get(), 0u, 0u, 0u, 0u, sky_light.Get(), 0u, &exposure);
+  }
   static std::atomic_flag recorded = {};
   LogLightOnce(&recorded, reshade::log::level::info,
                "GT-VBGI commands recorded; effect=", width, "x", height,

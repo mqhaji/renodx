@@ -24,6 +24,7 @@ namespace mgsv::atmosphere::sky {
 // that draw's cPSScene (b2), view space to world space, and row 15 is its
 // row 23, m_exposure.
 inline constexpr UINT GAME_LIGHT_BYTES = 16u * 16u;
+inline constexpr UINT GAME_LIGHT_EXPOSURE = 15u * 16u;
 
 struct GameLight {
   std::shared_mutex mutex;
@@ -77,7 +78,7 @@ inline void OnSkyTileDrawn(reshade::api::command_list* cmd_list) {
   context->CopySubresourceRegion(game_light.buffer.Get(), 0u, 0u, 0u, 0u, work.Get(), 0u, &work_box);
   context->CopySubresourceRegion(game_light.buffer.Get(), 0u, 12u * 16u, 0u, 0u, scene.Get(), 0u, &scene_box);
   const D3D11_BOX exposure_box = {.left = exposure_begin, .top = 0u, .front = 0u, .right = exposure_begin + 16u, .bottom = 1u, .back = 1u};
-  context->CopySubresourceRegion(game_light.buffer.Get(), 0u, 15u * 16u, 0u, 0u, scene.Get(), 0u, &exposure_box);
+  context->CopySubresourceRegion(game_light.buffer.Get(), 0u, GAME_LIGHT_EXPOSURE, 0u, 0u, scene.Get(), 0u, &exposure_box);
   game_light.generation = selected.generation;
 }
 

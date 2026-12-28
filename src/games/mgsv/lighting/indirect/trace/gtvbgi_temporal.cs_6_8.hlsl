@@ -18,13 +18,14 @@
 // averaged alongside it, turned with the camera, and scaled with the GI and
 // the blocked share where those are held.
 //
-// The history is in the previous frame's pre-exposure, so while the exposure
-// adapts, the result lags it.
+// The history is at the previous frame's exposure and is brought to this
+// frame's.
 
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"
 #include "../reprojection.hlsli"
+#include "../signal_exposure.hlsli"
 
 Texture2D<float4> depth_buffer : register(t0);
 Texture2D<float4> trace_result : register(t1);
@@ -112,6 +113,9 @@ RWTexture2D<float4> occlusion_direction_output : register(u3);
   direction.xyz = mul(previous_to_current_view, float4(direction.xyz, 0.0));
   occlusion_direction /= accepted;
   occlusion_direction.xyz = mul(previous_to_current_view, float4(occlusion_direction.xyz, 0.0));
+  const float exposure_change = signal_unit / previous_signal_unit;
+  history.rgb *= exposure_change;
+  direction *= exposure_change;
   frames = min(frames / accepted + 1.0, TEMPORAL_MAX_FRAMES);
 
   // 3. Hold the history within this frame's results around the pixel. Their

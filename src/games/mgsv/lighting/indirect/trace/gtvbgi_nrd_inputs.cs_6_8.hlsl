@@ -8,16 +8,17 @@
 // NRD's denoising range, so NRD skips them and the output pass keeps the
 // trace result there.
 //
-// The signal is the bounce light with ambient visibility as REBLUR's
-// normalized hit distance, which NRD treats as occlusion, and the GI's change
-// with facing (indirect_diffuse.hlsli) as REBLUR's spherical harmonics: one
-// diffuse denoiser filters all three.
+// The signal is the bounce light without the exposure (signal_exposure.hlsli)
+// with ambient visibility as REBLUR's normalized hit distance, which NRD treats
+// as occlusion, and the GI's change with facing (indirect_diffuse.hlsli) as
+// REBLUR's spherical harmonics: one diffuse denoiser filters all three.
 
 #include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"
 #include "../reprojection.hlsli"
+#include "../signal_exposure.hlsli"
 #include "../../../third_party/nrd/NRD.hlsli"
 
 Texture2D<float4> depth_buffer : register(t0);
@@ -62,7 +63,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   if (!usable || any(!isfinite(world_normal))) world_normal = float3(0.0, 0.0, 1.0);
   normal_roughness_output[lighting_pixel] = NRD_FrontEnd_PackNormalAndRoughness(world_normal, 1.0, 0.0);
   view_depth_output[lighting_pixel] = usable ? z : 1.0e6;
-  const float4 signal = usable ? REBLUR_FrontEnd_PackRadianceAndNormHitDist(current.rgb, current.a, true) : 0.0;
+  const float4 signal = usable ? REBLUR_FrontEnd_PackRadianceAndNormHitDist(current.rgb / signal_unit, current.a, true) : 0.0;
   signal_output[lighting_pixel] = signal;
   // NRD keeps the linear part in step with its luma, which is not BT.709's, so
   // it gets the change relative to the GI's luminance in its luma's units.

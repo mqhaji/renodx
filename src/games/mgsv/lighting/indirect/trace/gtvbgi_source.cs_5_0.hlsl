@@ -5,8 +5,9 @@
 // chain's D3D12 passes and the reflections to them, at full render resolution
 // on D3D11, where the game's images are: the scene depth, each lighting
 // pixel's receiver normal and object motion, each pixel's reflection material
-// and where its surface was in the previous frame, and the scatter's geometry
-// constants. The trace reads the depth and the receiver normals too.
+// and where its surface was in the previous frame, the scatter's geometry
+// constants and the scene's exposure. The trace reads the depth and the
+// receiver normals too.
 //
 // With Multiple Bounces the source includes the previous frame's indirect
 // light. The game's diffuse light holds direct light and its own unoccluded
@@ -19,9 +20,8 @@
 // surfaces and the edges of moving objects take one bounce until the next
 // frame.
 //
-// The recorded change is in the previous frame's pre-exposure, so while the
-// exposure adapts, the light beyond the first bounce lags it by a frame. The
-// host binds the record only when it can be used.
+// The host binds the record only when it can be used. It is at the previous
+// frame's exposure and is brought to this frame's.
 
 #include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
@@ -49,7 +49,8 @@ RWTexture2D<float> depth_output : register(u1);
 // At lighting resolution, written from each lighting pixel's receiver.
 RWTexture2D<float4> receiver_normal_output : register(u2);
 RWTexture2D<float4> receiver_motion_output : register(u3);
-// The geometry constants (b0) in four texels.
+// The geometry constants (b0) in four texels, then SignalExposure
+// (signal_exposure.hlsli).
 RWTexture2D<uint4> geometry_output : register(u4);
 // View-space normal and roughness (roughness -1: not a reflection receiver).
 RWTexture2D<float4> reflection_normal_output : register(u5);
@@ -60,12 +61,30 @@ RWTexture2D<float4> reflection_material_output : register(u6);
 // Zero where the previous frame did not show the surface or is unknown.
 RWTexture2D<float4> motion_output : register(u7);
 
+// m_exposure, whose z is the scene's exposure: of this frame's sky record
+// (atmosphere/sky/game_light.hpp), and of the frame the last application ran
+// in. Zero until there is one.
+cbuffer SkyRecord : register(b4) {
+  float4 sky_exposure : packoffset(c15);
+}
+cbuffer RecordedExposure : register(b5) {
+  float4 recorded_exposure;
+}
+
+// The unexposed light one unit of a denoiser's signal stands for. It keeps
+// both a noon scene's highlights (exposures down to 2^-15) and a dark room's
+// shadows (up to 2^-1) inside half floats.
+static const float SIGNAL_LIGHT = 256.0;
+
 [numthreads(8, 8, 1)] void main(uint3 thread_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+  const float previous_exposure = recorded_exposure.z > 0.0 ? recorded_exposure.z : (sky_exposure.z > 0.0 ? sky_exposure.z : 1.0);
+  const float exposure = sky_exposure.z > 0.0 ? sky_exposure.z : previous_exposure;
   if (all(group == 0u) && lane == 0u) {
     geometry_output[uint2(0, 0)] = uint4(buffer_width, buffer_height, tiles_x, tiles_y);
     geometry_output[uint2(1, 0)] = asuint(float4(half_fov_recip, camera_center_offset));
     geometry_output[uint2(2, 0)] = asuint(projection_parameters);
     geometry_output[uint2(3, 0)] = asuint(float4(tweak_parameters, fade, padding));
+    geometry_output[uint2(4, 0)] = asuint(float4(SIGNAL_LIGHT * exposure, SIGNAL_LIGHT * previous_exposure, 0.0, 0.0));
   }
   const int2 pixel = int2(thread_id.xy);
   if (pixel.x >= int(buffer_width) || pixel.y >= int(buffer_height)) return;
@@ -135,6 +154,7 @@ RWTexture2D<float4> motion_output : register(u7);
     change += bilinear.x * bilinear.y * recorded.rgb;
     accepted += bilinear.x * bilinear.y;
   }
+  change *= exposure / previous_exposure;
   // The output is RGBA16F, so the sum is kept within its range.
   if (accepted > 0.25 && all(isfinite(change))) source.rgb = clamp(source.rgb + material.albedo * change / accepted, 0.0, 65504.0);
   source_output[pixel] = source;

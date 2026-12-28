@@ -38,8 +38,9 @@ static_assert(PASS_NAMES.size() == api::PASS_COUNT);
 inline constexpr std::array<UINT, api::PASS_COUNT> SRV_COUNTS = {4u, 2u, 11u, 5u};
 inline constexpr std::array<UINT, api::PASS_COUNT> UAV_COUNTS = {2u, 2u, 4u, 2u};
 // Highest constant-buffer register: the scene record reads the geometry at b0; the
-// D3D12 passes add the camera history at b1 and the reflection constants at b3.
-inline constexpr std::array<UINT, api::PASS_COUNT> LAST_CONSTANT_BUFFER = {0u, 3u, 3u, 3u};
+// D3D12 passes add the camera history at b1, the reflection constants at b3 and the
+// exposure at b4.
+inline constexpr std::array<UINT, api::PASS_COUNT> LAST_CONSTANT_BUFFER = {0u, 4u, 4u, 4u};
 inline constexpr std::array DENOISER_MODES = {"Default", "NoStabilization", "SpatialOnly", "TrackingPrepassOnly", "ShortHistory"};
 static_assert(DENOISER_MODES.size() == static_cast<size_t>(api::DenoiserMode::COUNT));
 inline constexpr UINT DXIL_FOURCC = 0x4C495844u;

@@ -9,8 +9,9 @@
 
 // Shared declarations for the enhanced reflection passes, which run on D3D12
 // in the diffuse chain's submission. They read the constants that chain binds:
-// the scatter's geometry (b0, rendering/geometry.hlsli) and the camera's
-// history (b1, indirect/reprojection.hlsli).
+// the scatter's geometry (b0, rendering/geometry.hlsli), the camera's history
+// (b1, indirect/reprojection.hlsli) and the exposure (b4,
+// indirect/signal_exposure.hlsli).
 cbuffer ReflectionConstants : register(b3) {
   uint2 reflection_size;
   uint reflection_sample;

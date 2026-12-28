@@ -3,16 +3,18 @@
 
 // Turns NRD's denoised diffuse signal back into the trace result's packing
 // for the application, on D3D12 at the diffuse lighting resolution. Its three
-// outputs are the images D3D11 reads. NRD filters the bounce light, its
-// visibility and the GI's change with facing; the blocked share's direction
-// comes from the temporal pass's average, scaled to NRD's visibility as that
-// pass scales it when it clamps its history. Pixels NRD skipped keep the
-// temporal pass's output, which is the trace result there.
+// outputs are the images D3D11 reads. NRD filters the bounce light, which
+// takes this frame's exposure again here, its visibility and the GI's change
+// with facing; the blocked share's direction comes from the temporal pass's
+// average, scaled to NRD's visibility as that pass scales it when it clamps
+// its history. Pixels NRD skipped keep the temporal pass's output, which is
+// the trace result there.
 
 #include "../../../materials/material_record.hlsli"
 #include "../../../rendering/geometry.hlsli"
 #include "../../../shared.h"
 #include "../indirect_diffuse.hlsli"
+#include "../signal_exposure.hlsli"
 #include "../../../third_party/nrd/NRD.hlsli"
 
 Texture2D<float4> denoised_signal : register(t0);
@@ -54,11 +56,12 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
     occlusion_direction_output[lighting_pixel] = held_occlusion_direction;
     return;
   }
+  const float3 light = denoised.rgb * signal_unit;
   const float visibility = saturate(denoised.a);
-  result_output[lighting_pixel] = PackIndirectDiffuse(denoised.rgb, true, visibility, true);
+  result_output[lighting_pixel] = PackIndirectDiffuse(light, true, visibility, true);
   // The change comes back in view space and BT.709 luminance, exact at the
   // normal the trace gathered for, which it mirrors toward the camera.
-  const float luminance = renodx::color::y::from::BT709(denoised.rgb);
+  const float luminance = renodx::color::y::from::BT709(light);
   const float3 gradient = mul(denoised_direction.Load(int3(lighting_pixel, 0)).xyz, (float3x3)view_to_world) * (luminance / signal.x);
   const float scale = max(CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR, 1.0);
   const int2 pixel = min(int2(floor((float2(lighting_pixel) + 0.5) * scale)), int2(buffer_width, buffer_height) - 1);
