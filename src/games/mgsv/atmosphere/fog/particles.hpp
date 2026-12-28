@@ -24,10 +24,9 @@ namespace mgsv::atmosphere::fog {
 inline constexpr UINT PARTICLE_VISIBILITY_SLOT = 22u;
 inline thread_local std::optional<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> displaced_particle_input;
 
-// Draw callbacks of the lit particle shaders the game draws without the sun's
-// shadow maps. In the main view, once the passes have run, the draw gets the
-// visibility image and the port that reads it; otherwise the game's shader
-// stays.
+// Draw callbacks of the lit particle shaders. In the main view, once the
+// passes have run, the draw gets the visibility image and the port that reads
+// it; otherwise the game's shader stays.
 inline bool OnParticleDraw(reshade::api::command_list* cmd_list) {
   const auto owner = engine::views::GetScope().owner;
   if (!volumetric.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return true;

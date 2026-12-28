@@ -2,13 +2,12 @@
 #ifndef SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_PARTICLE_HLSLI_
 #define SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_PARTICLE_HLSLI_
 
-// For the ports of lit particle shaders the game draws without the sun's
-// shadow maps (the NS and Fast variants of Prim_Poly_Lit*): how much of the
-// sun's or moon's light reaches a particle, from the fog volume's visibility
-// image. The host binds this frame's image at t22 for the main view's draws
-// (atmosphere/fog/volume.hpp); it has the fog volume's layout, 128 slices as
-// 32 x 4 tiles, with a cell's value covering its column between its slice and
-// the one before.
+// For the ports of the lit particle shaders: how much of the sun's or moon's
+// light reaches a particle, from the fog volume's visibility image. The host
+// binds this frame's image at t22 for the main view's draws
+// (atmosphere/fog/particles.hpp); it has the fog volume's layout, 128 slices
+// as 32 x 4 tiles, with a cell's value covering its column between its slice
+// and the one before.
 
 Texture2D<float> fog_particle_visibility : register(t22);
 

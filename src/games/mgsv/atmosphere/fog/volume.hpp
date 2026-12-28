@@ -68,8 +68,8 @@
 //
 // fog_visibility also gives each cell its optical thickness, thinned with
 // height and, for thick fog, made uneven with a drifting noise made here
-// once. The ports of the lit particle shaders the game draws without sun
-// shadows read a copy of the visibility image (particles.hpp).
+// once. The ports of the lit particle shaders read a copy of the visibility
+// image (particles.hpp).
 namespace mgsv::atmosphere::fog {
 
 // The viewport the engine set for the draw in progress on this thread. The

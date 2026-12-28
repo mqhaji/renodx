@@ -494,18 +494,36 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                               .on_drawn = &mgsv::atmosphere::fog::OnVolumeDrawn,
                           });
   }
-  // Lit particles the game draws without the sun's shadow maps (the NS and
-  // Fast variants of Prim_Poly_Lit* that read the fog volume). Their ports
-  // scale the sun's term by the fog volume's sun visibility at the particle.
+  // Lit particles and trails that read the fog volume. Their ports scale the
+  // sun's term by the fog volume's sun visibility at the particle. The game has
+  // most without shadows (NS), with its shadow maps (VF) and, at the highest
+  // effects quality, with more samples of them (VF_EX). One port serves all
+  // three: the shadow position is their last input, so a shader may leave it
+  // out. The animated ones (TA) have another input after it and need a second.
   for (const auto& [hash, code] : std::to_array<std::pair<uint32_t, std::span<const uint8_t>>>({
-           {0xB170995Du, __0xB170995D},
-           {0xA21162DFu, __0xA21162DF},
-           {0x42EA9E8Cu, __0x42EA9E8C},
-           {0x835A5097u, __0x835A5097},
-           {0xD350003Au, __0xD350003A},
-           {0x6A9A6354u, __0x6A9A6354},
-           {0x73CC2D1Eu, __0x73CC2D1E},
-           {0x7C887529u, __0x7C887529},
+           {0x73CC2D1Eu, __0x73CC2D1E},  // Prim_Poly_LitD_Fast
+           {0x7C887529u, __0x73CC2D1E},
+           {0x86C15FD3u, __0x73CC2D1E},
+           {0xA21162DFu, __0xA21162DF},  // Prim_Poly_LitDP1
+           {0xE65644C0u, __0xA21162DF},
+           {0x9B2290ADu, __0xA21162DF},
+           {0x835A5097u, __0x835A5097},  // Prim_Poly_LitDP2
+           {0xF3BBA0ECu, __0x835A5097},
+           {0x57DC1FF0u, __0x835A5097},
+           {0x6A9A6354u, __0x6A9A6354},  // Prim_Poly_LitDP3
+           {0xE26EEEBDu, __0x6A9A6354},
+           {0x3C49F8EAu, __0x6A9A6354},
+           {0xB170995Du, __0xB170995D},  // Prim_Poly_LitDP1TA
+           {0xD24D642Au, __0xD24D642A},
+           {0x29CDBB60u, __0xD24D642A},
+           {0x42EA9E8Cu, __0x42EA9E8C},  // Prim_Poly_LitDP2TA
+           {0x11017E15u, __0x11017E15},
+           {0xB30A3B17u, __0x11017E15},
+           {0xD350003Au, __0xD350003A},  // Prim_Poly_LitDP3TA
+           {0x28322E91u, __0x28322E91},
+           {0x2F1A132Bu, __0x28322E91},
+           {0xD37E256Au, __0xD37E256A},  // Prim_Trail_Lit1
+           {0x16403325u, __0xD37E256A},
        })) {
     shaders.emplace(hash, renodx::mods::shader::CustomShader{
                               .crc32 = hash,

@@ -1,2 +1,2 @@
-#define AMBIENT_SUN_SHADOW
+#define TRAIL
 #include "./lit_particle.hlsli"
