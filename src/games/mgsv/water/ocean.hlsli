@@ -182,9 +182,9 @@ void main(
   float3 normal = normalize(float3(gradient.xy, two_texels)).xzy;
   float3 specular_normal = normalize(float3(specular_gradient, two_texels)).xzy;
   // The specular normal gives way to the detail normal map with distance.
-  specular_normal = lerp(DecodeHnmNormal(normal_detail_texture.Sample(g_samplerAnisotropic_Wrap, (far_uv + perlin_movement) * 0.4)).yzx, specular_normal, saturate(0.65 * nearness));
+  specular_normal = lerp(DecodeNormalTexture(normal_detail_texture.Sample(g_samplerAnisotropic_Wrap, (far_uv + perlin_movement) * 0.4)).yzx, specular_normal, saturate(0.65 * nearness));
 #if OCEAN_KIND == OCEAN_HIGH_QUALITY
-  normal = 0.98 * normal + 0.02 * DecodeHnmNormal(normal_detail_texture.Sample(g_samplerLinear_Wrap, (uv + perlin_movement) * 4)).yzx;
+  normal = 0.98 * normal + 0.02 * DecodeNormalTexture(normal_detail_texture.Sample(g_samplerLinear_Wrap, (uv + perlin_movement) * 4)).yzx;
 #endif
   const float3 noise = noise_texture.Sample(g_samplerAnisotropic_Wrap, uv * 0.2 + perlin_movement).xyz;
 

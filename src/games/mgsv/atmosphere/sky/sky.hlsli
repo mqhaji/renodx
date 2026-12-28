@@ -14,10 +14,7 @@
 #include "../fog/fog_read.hlsli"
 #include "atmosphere.hlsli"
 
-SamplerState inMoonSampler_s : register(s0);
-// Two of the shared header's samplers, by the names the sky ports use.
-SamplerState g_samplerPoint_Wrap_s : register(s8);
-SamplerState g_samplerLinear_Clamp_s : register(s11);
+SamplerState inMoonSampler : register(s0);
 Texture2D<float4> inMoonTexture : register(t0);
 Texture2D<float4> inInscattering : register(t3);
 Texture2D<float4> inMesh : register(t8);
@@ -61,7 +58,7 @@ float4 SkyDisc(float3 view, float3 body, float radius, float camera_radius, floa
   const float from_center = min(angle / radius, 1.0);
   const float surface_cosine = sqrt(max(1.0 - from_center * from_center, 1e-8));
   const float solid_angle = 2.0 * SKY_PI * (1.0 - cos(radius));
-  const float3 transmittance = SkyTransmittance(sky_transmittance, g_samplerLinear_Clamp_s, camera_radius, view.y);
+  const float3 transmittance = SkyTransmittance(sky_transmittance, g_samplerLinear_Clamp, camera_radius, view.y);
   // (limb + 2) / 2 keeps the disc's mean radiance at lux over its solid angle.
   return float4(coverage * lux / solid_angle * pow(surface_cosine, limb) * (limb + 2.0) * 0.5 * color * transmittance, coverage);
 }
@@ -80,17 +77,17 @@ bool PhysicalSkyBound() {
 
 // position, view_ray and sprite are the sky draw's SV_Position, TEXCOORD0 and
 // TEXCOORD2.
-float4 PhysicalSky(float4 position, float4 view_ray, float4 sprite) {
+float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   const float4 materials[8] = g_psMaterial.m_materials;
   const float2 pixel = position.xy - 0.5;
   const float2 clip = pixel / g_psSystem.m_renderInfo.xy * float2(2, -2) + float2(-1, 1);
 
-  const float3 view = SkyLiftedView(normalize(view_ray.xyz), materials, g_psScene.m_eyepos.y);
+  const float3 view = SkyLiftedView(normalize(view_ray), materials, g_psScene.m_eyepos.y);
   const float2 discs_lux = sky_values.Load(SKY_VALUES_DISCS).xy;
   const float camera_radius = sky_values.Load(SKY_VALUES_CAMERA).w;
   const float3 toward_sun = sky_values.Load(SKY_VALUES_SUN).xyz;
   const float3 toward_moon = -toward_sun;
-  const float3 sky = SkyRadiance(sky_view, sky_mie_view, sky_values, g_samplerLinear_Clamp_s, materials[7].x, view);
+  const float3 sky = SkyRadiance(sky_view, sky_mie_view, sky_values, g_samplerLinear_Clamp, materials[7].x, view);
 
   // The moon's photo, normalized to its mean, on a disc facing the camera
   // with the sky's up at the top; read only near the disc.
@@ -101,8 +98,8 @@ float4 PhysicalSky(float4 position, float4 view_ray, float4 sprite) {
   float albedo = 1.0;
   [branch]
   if (dot(view, toward_moon) > cos(2.0 * SKY_MOON_RADIUS)) {
-    const float3 photo = inMoonTexture.SampleGrad(inMoonSampler_s, photo_uv, photo_dx, photo_dy).rgb;
-    const float3 photo_mean = inMoonTexture.SampleLevel(inMoonSampler_s, float2(0.5, 0.5), 16).rgb;
+    const float3 photo = inMoonTexture.SampleGrad(inMoonSampler, photo_uv, photo_dx, photo_dy).rgb;
+    const float3 photo_mean = inMoonTexture.SampleLevel(inMoonSampler, float2(0.5, 0.5), 16).rgb;
     albedo = dot(photo, float3(0.2126, 0.7152, 0.0722)) / max(dot(photo_mean, float3(0.2126, 0.7152, 0.0722)), 1e-4);
   }
   // The display's peak, before exposure.
@@ -122,7 +119,7 @@ float4 PhysicalSky(float4 position, float4 view_ray, float4 sprite) {
   // (atmosphere/clouds/cloud_blend.hlsli) pass the discs as beams. A disc
   // shown below its beam's level stays as it is until they dim the beam under
   // it.
-  const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp_s, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
+  const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
   const float3 air = SkyTintAndFog(min(sky * g_psScene.m_exposure.z, 65504.0), fog, g_psScene.m_fogParam[1].y, materials, view);
   const float beams = dot(sun_disc.rgb + moon_disc.rgb, 1.0) / max(dot(discs, 1.0), 1e-20) * SkyBeamShare(sprite.a * (1.0 - (1.0 - fog.a) * SkyFogAmount(materials, view)));
   float3 color = air + min(discs * g_psScene.m_exposure.z, 65504.0) * SkyTint(materials) * min(beams, 1.0);
@@ -133,14 +130,14 @@ float4 PhysicalSky(float4 position, float4 view_ray, float4 sprite) {
   // the sky without its discs, and the whole map in the corner.
   if (CUSTOM_SKY_DEBUG_VIEW == 1.0) {
     const float2 corner = pixel / 512.0;
-    color = sky_environment.SampleLevel(g_samplerLinear_Clamp_s, all(corner < 1.0) ? corner : SkyEnvironmentUv(view), 0).rgb;
+    color = sky_environment.SampleLevel(g_samplerLinear_Clamp, all(corner < 1.0) ? corner : SkyEnvironmentUv(view), 0).rgb;
     beams_share = 0.0;
   }
 
   // The game's 8x8 dither is kept only without temporal reconstruction, which
   // would take its fixed pattern for detail.
   if (CUSTOM_RECONSTRUCTION_MODE == 0.0) {
-    color += (inMesh.Sample(g_samplerPoint_Wrap_s, frac(pixel * 0.125)).x - 0.5) / 128;
+    color += (inMesh.Sample(g_samplerPoint_Wrap, frac(pixel * 0.125)).x - 0.5) / 128;
   }
 
   color = ApplyTppTonemap(color, materials[1].xyz);

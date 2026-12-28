@@ -88,6 +88,15 @@ float3 DecodeViewSpaceNormal(float4 encodeNormal) {
   return viewSpaceNormal;
 }
 
+// Normal maps hold x in alpha and y in green.
+float3 DecodeNormalTexture(float4 color) {
+  float3 normal;
+  normal.xy = color.ag * 2.0 - 1.0;
+  const float z_squared = saturate(1.0 - normal.x * normal.x - normal.y * normal.y) + 0.0001;
+  normal.z = z_squared * rsqrt(z_squared);
+  return normal;
+}
+
 // The view-space position of a depth buffer value. inScreenSpacePos: in clip
 // space, less m_cameraCenterOffset. inProjectionParam: m_projectionParam.
 float3 ReconstructViewPos2(float2 inScreenSpacePos, float inDepth, float4 inProjectionParam) {

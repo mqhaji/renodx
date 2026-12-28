@@ -67,4 +67,34 @@ float4 ReadVolumetricFog(Texture2D<float4> volume, SamplerState linear_clamp, fl
   return fog;
 }
 
+// CalculateVolumeFogBlend: a transparent surface's color and cover seen through
+// the fog. An additive one only dims, since the scene behind it has the fog's
+// light already.
+float4 ApplyVolumetricFog(float4 color, float4 fog, bool additive) {
+  color.rgb = lerp(color.rgb * fog.a + fog.rgb, color.rgb, additive ? 1.0 : 0.0);
+  color.a *= 1.0 - (additive ? 1.0 : 0.0) * (1.0 - fog.a);
+  return color;
+}
+
+// GetFurthestVolumetricFog2D: the volume's last slice, for the sky. light_scale:
+// the scene's m_fogParam[1].y. cubic: as in ReadVolumetricFog.
+float4 ReadFurthestFog(Texture2D<float4> volume, SamplerState linear_clamp, float2 clip_position, float light_scale, bool cubic) {
+  const float2 uv = float2(0.5 / 32.0 - 0.5 / (32.0 * 16.0), 0.5 / 4.0 - 0.5 / (4.0 * 64.0)) * clip_position + float2(0.5 / 32.0, 0.5 / 4.0) + float2(31.0 / 32.0, 3.0 / 4.0);
+  float4 fog = volume.Sample(linear_clamp, uv);
+  if (cubic) fog = FogVolumeSample(volume, linear_clamp, uv);
+  fog.rgb *= light_scale;
+  return fog;
+}
+
+// NApplyFurthestFog2: the far fog over the sky, less of it higher up. view_height:
+// the view ray's y. least, added: its share of the fog straight up and what the
+// horizon adds. falloff, start: how the rest falls with height.
+float3 ApplyFurthestFog(float3 color, float4 fog, float view_height, float least, float added, float falloff, float start) {
+  const float height = saturate((view_height - 1.0) * start);
+  const float amount = least + added * ((falloff * height + height) / (falloff * height + 1.0));
+  fog.rgb *= amount;
+  fog.a = 1.0 - (1.0 - fog.a) * amount;
+  return color * fog.a + fog.rgb;
+}
+
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_READ_HLSLI_

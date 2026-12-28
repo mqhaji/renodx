@@ -61,15 +61,6 @@ float SunReflection(float half_rise, float slope_offset_squared, float variance,
          / (8.0 * variance * half_rise * half_rise * half_rise * half_rise * in_view);
 }
 
-// DecodeNormalTexture: a normal map with x in alpha and y in green.
-float3 DecodeHnmNormal(float4 color) {
-  float3 normal;
-  normal.xyz = color.agb * 2.0 - 1.0;
-  const float tmp = saturate(1.0 - normal.x * normal.x - normal.y * normal.y) + 0.0001;
-  normal.z = tmp * rsqrt(tmp);
-  return normal;
-}
-
 // How far the sun's cascades have faded out with distance.
 float PastCascades(float view_z) {
   const float inverse_fade_range = g_psLight.m_lightParams[8].x;

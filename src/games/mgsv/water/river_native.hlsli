@@ -46,8 +46,8 @@ float3 OilColor(float3 normal) {
 // NCalcLocalNormal: two scrolling taps of the normal map, the second at 0.97 of
 // its scale.
 float3 CalcLocalNormal(float2 uv, float4 offset_uv, float scale0, float scale1) {
-  const float3 normal0 = DecodeHnmNormal(normal_texture.Sample(g_samplerLinear_Wrap, uv * scale0 + offset_uv.xy));
-  const float3 normal1 = DecodeHnmNormal(normal_texture.Sample(g_samplerLinear_Wrap, uv * scale1 * 0.97f + offset_uv.zw));
+  const float3 normal0 = DecodeNormalTexture(normal_texture.Sample(g_samplerLinear_Wrap, uv * scale0 + offset_uv.xy));
+  const float3 normal1 = DecodeNormalTexture(normal_texture.Sample(g_samplerLinear_Wrap, uv * scale1 * 0.97f + offset_uv.zw));
   return normalize(normal0 + normal1);
 }
 

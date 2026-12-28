@@ -19,7 +19,7 @@ float SumVariance(uint level, uint2 thread) {
   float sum = 0.0;
   for (uint index = 0u; index < THREAD_SAMPLES * THREAD_SAMPLES; ++index) {
     const uint2 place = thread + THREADS * uint2(index % THREAD_SAMPLES, index / THREAD_SAMPLES);
-    // x in alpha and y in green, as DecodeHnmNormal; their means are zero.
+    // x in alpha and y in green, as DecodeNormalTexture; their means are zero.
     const float2 slope = normal_map.Load(uint3((2u * place + 1u) * size / (2u * THREADS * THREAD_SAMPLES), level)).ag * 2.0 - 1.0;
     sum += 0.5 * dot(slope, slope);
   }
