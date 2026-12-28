@@ -17,7 +17,7 @@ struct PSSystem {
 struct PSScene {
   float4x4 m_projectionView;
   float4x4 m_projection;
-  float4x4 m_view;  // View space to world space, with the vector on the left. Not in every pass: see local_reflection.hlsli.
+  float4x4 m_view;  // View space to world space, with the vector on the left. The other way in some passes: see local_reflection.hlsli and material_steps.hlsli.
   float4x4 m_shadowProjection;
   float4x4 m_shadowProjection2;
   float4 m_eyepos;           // The camera's position in the world.
@@ -96,6 +96,12 @@ float3 ReconstructViewPos2(float2 inScreenSpacePos, float inDepth, float4 inProj
   viewPos.z = inProjectionParam.z / (inDepth - inProjectionParam.w);
   viewPos.xy = viewPos.xy * viewPos.z;
   return viewPos;
+}
+
+// The game's sRGB decode. Enhanced paths use renodx::color::srgb::Decode.
+float3 GammaDecode(float3 sRGB) {
+  const float3 mask = step(sRGB, 0.03928);
+  return mask * (sRGB / 12.92) + (1 - mask) * pow(max((sRGB + 0.055) / 1.055, 0.00001), 2.4);
 }
 
 // The game's sRGB encode. Enhanced paths use renodx::color::srgb::Encode.

@@ -1,25 +1,34 @@
-// Helpers for the material ports in native/. Each port also publishes its color
-// without the baked cube map. The game still receives its original three outputs.
-#ifndef MGSV_MATERIAL_CAPTURE_HLSLI_
-#define MGSV_MATERIAL_CAPTURE_HLSLI_
+// SPDX-License-Identifier: MIT
+#ifndef SRC_GAMES_MGSV_MATERIALS_MATERIAL_CAPTURE_HLSLI_
+#define SRC_GAMES_MGSV_MATERIALS_MATERIAL_CAPTURE_HLSLI_
 
-#include "material_record.hlsli"
+// The entry point of the material ports in native/. Beside the game's three
+// outputs, a port records the surface's color without the baked cube map and the
+// values this draw wrote (LoadCleanMaterial reads both). The file that includes
+// this one declares MaterialInput and EvaluateMaterial.
+
+#include "./material_record.hlsli"
 
 Texture2D<uint> material_capture_parameters : register(t20);
 
-// A per-pixel temporary, not shared GPU state. Each port runs the native material
-// code with its cube, then again with the cube's RGB set to zero. The compiler can
-// share the common texture and geometry work between the two runs.
-static bool material_clean_pass = false;
-
-float4 SampleMaterialCube(TextureCube<float4> image, SamplerState image_sampler, float3 direction) {
-  const float4 sampled = image.Sample(image_sampler, direction);
-  return float4(material_clean_pass ? 0.0 : sampled.rgb, sampled.a);
+void main(MaterialInput input,
+          out float4 albedo : SV_Target0,
+          out float4 normal : SV_Target1,
+          out float4 material : SV_Target2,
+          out float4 clean_material : SV_Target3,
+          out uint4 material_owner : SV_Target4) {
+  const MaterialOutput output = EvaluateMaterial(input, true);
+  albedo = output.albedo;
+  normal = output.normal;
+  material = output.material;
+  clean_material = float4(0.0, 0.0, 0.0, -1.0);
+  // Blended draws get no capture flag and keep this default: depth only, color unknown.
+  material_owner = uint4(0u, 0u, 0u, asuint(input.position.z));
+  const uint capture = material_capture_parameters.Load(int3(0, 0, 0));
+  if ((capture & 1u) == 0u) return;
+  // The compiler shares the texture and geometry work of the two evaluations.
+  clean_material = float4(renodx::color::srgb::Decode(saturate(EvaluateMaterial(input, false).albedo.rgb)), 1.0);
+  material_owner = uint4(PackMaterialUNorm(albedo), PackMaterialUNorm(normal), PackMaterialUNorm(material), asuint(input.position.z));
 }
 
-float4 SampleMaterialCubeLevel(TextureCube<float4> image, SamplerState image_sampler, float3 direction, float level) {
-  const float4 sampled = image.SampleLevel(image_sampler, direction, level);
-  return float4(material_clean_pass ? 0.0 : sampled.rgb, sampled.a);
-}
-
-#endif  // MGSV_MATERIAL_CAPTURE_HLSLI_
+#endif  // SRC_GAMES_MGSV_MATERIALS_MATERIAL_CAPTURE_HLSLI_
