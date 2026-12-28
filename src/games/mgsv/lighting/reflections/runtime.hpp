@@ -97,8 +97,8 @@ struct Pipelines {
     }
     Check(device11->CreateComputeShader(code[0].data(), code[0].size(), nullptr, &record_scene), "Create reflection scene record");
     mips.Create(device12, code[1], 2u, 2u, CONSTANT_BUFFERS);
-    trace.Create(device12, code[2], 11u, 4u, CONSTANT_BUFFERS);
-    resolve.Create(device12, code[3], 5u, 2u, CONSTANT_BUFFERS);
+    trace.Create(device12, code[2], 12u, 4u, CONSTANT_BUFFERS);
+    resolve.Create(device12, code[3], 5u, 3u, CONSTANT_BUFFERS);
   }
 };
 
@@ -149,6 +149,8 @@ struct Runtime {
   Microsoft::WRL::ComPtr<ID3D12Resource> farthest_depth;
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> raw;
   Microsoft::WRL::ComPtr<ID3D12Resource> filtered;
+  // The material response each pixel had in the last traced frame.
+  Microsoft::WRL::ComPtr<ID3D12Resource> response;
   // NRD's packed world normal and roughness, and view depth.
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> guides;
   std::unique_ptr<rendering::denoising::Runtime> denoiser;
@@ -328,6 +330,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
       texture = compute::CreateTexture(device12, scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT);
     }
     runtime.filtered = compute::CreateTexture(device12, scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    runtime.response = compute::CreateTexture(device12, scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT);
     runtime.guides[0] = compute::CreateTexture(device12, scene.width, scene.height, DXGI_FORMAT_R10G10B10A2_UNORM);
     runtime.guides[1] = compute::CreateTexture(device12, scene.width, scene.height, DXGI_FORMAT_R32_FLOAT);
     runtime.size = {scene.width, scene.height};
@@ -429,19 +432,19 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
           .occlusion_strength = scene.occlusion_strength,
           .debug_view = scene.debug_view};
   const auto& camera = scene.camera;
-  // The previous frame's scene record and environment can be read when the
-  // late pass recorded them for the camera the chain's motion leads to.
-  const bool previous_scene = scene.previous_valid && runtime.scene_camera.valid
+  // Whether the last traced frame is the one the chain's motion leads to.
+  const bool previous_traced = scene.previous_valid
+                               && runtime.previous_camera.reservation == scene.previous.reservation
+                               && runtime.previous_camera.owner_generation == scene.previous.owner_generation
+                               && runtime.previous_result.lock() == result;
+  // Its scene record, environment and material response can be read when the
+  // late pass recorded that frame too.
+  const bool previous_scene = previous_traced && runtime.scene_camera.valid
                               && runtime.scene_camera.reservation == scene.previous.reservation
-                              && runtime.scene_camera.owner_generation == scene.previous.owner_generation
-                              && runtime.previous_result.lock() == result;
-  // NRD's history continues from the last traced frame when that was the
-  // previous frame.
-  work.consecutive = scene.previous_valid && runtime.history_valid
-                     && runtime.previous_camera.reservation == scene.previous.reservation
-                     && runtime.previous_camera.owner_generation == scene.previous.owner_generation
+                              && runtime.scene_camera.owner_generation == scene.previous.owner_generation;
+  // NRD's history continues from it.
+  work.consecutive = previous_traced && runtime.history_valid
                      && runtime.previous_camera.reset_generation == scene.previous.reset_generation
-                     && runtime.previous_result.lock() == result
                      && work.occlusion_strength == runtime.previous_occlusion_strength;
   work.use_denoiser = runtime.denoiser_usable;
   work.constants = {.size = runtime.size,
@@ -522,7 +525,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   }
   dispatch.Mark("reflection depth mips");
   const bool sky_environment = shared.sky_environment.map != nullptr;
-  const std::array<ImageView, 11> trace_inputs = {{
+  const std::array<ImageView, 12> trace_inputs = {{
       {.resource = depth, .mip = 0u, .mips = mip_count},
       {.resource = runtime.scene.image.resource.Get()},
       {.resource = runtime.inputs[0].image.resource.Get()},
@@ -534,6 +537,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
       {.resource = shared.captured.resource.Get()},
       {.resource = sky_environment ? shared.sky_environment.map.Get() : runtime.sky_placeholders[0].Get(), .mip = 0u, .mips = sky_environment ? atmosphere::sky::ENVIRONMENT_MIPS : 1u},
       {.resource = sky_environment ? shared.sky_environment.level.Get() : runtime.sky_placeholders[1].Get()},
+      {.resource = runtime.response.Get()},
   }};
   const std::array<ImageView, 4> trace_outputs = {{{.resource = runtime.raw[0].Get()}, {.resource = runtime.raw[1].Get()}, {.resource = runtime.guides[0].Get()}, {.resource = runtime.guides[1].Get()}}};
   pass(runtime.pipelines.trace, trace_inputs, trace_outputs, runtime.size[0], runtime.size[1]);
@@ -560,7 +564,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
       {.resource = runtime.inputs[1].image.resource.Get()},
       {.resource = depth},
   }};
-  const std::array<ImageView, 2> resolve_outputs = {{{.resource = shared.outputs[0].resource.Get()}, {.resource = shared.outputs[1].resource.Get()}}};
+  const std::array<ImageView, 3> resolve_outputs = {{{.resource = shared.outputs[0].resource.Get()}, {.resource = shared.outputs[1].resource.Get()}, {.resource = runtime.response.Get()}}};
   pass(runtime.pipelines.resolve, resolve_inputs, resolve_outputs, runtime.size[0], runtime.size[1]);
   dispatch.Mark("reflection resolve");
 }

@@ -18,7 +18,7 @@ cbuffer ReflectionConstants : register(b3) {
   uint maximum_mip;
   float environment_occlusion_strength;
   // Bit 1: the NRD Validation debug view is active. Bit 2: the previous
-  // frame's lit scene and environment can be read. Bit 3: the sky environment
+  // frame's lit scene, environment and material response can be read. Bit 3: the sky environment
   // map can be read. Bit 4: the Sky Openness debug view is active; the trace
   // writes the openness in place of the visibility.
   uint reflection_flags;

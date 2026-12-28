@@ -38,6 +38,8 @@ Texture2D<float4> captured_environment : register(t8);
 // game's sky light over the map's (atmosphere/sky/sky_environment.cs_5_0.hlsl).
 Texture2D<float4> sky_environment : register(t9);
 Texture2D<float4> sky_environment_level : register(t10);
+// The share of even light each pixel's surface reflected in the previous frame.
+Texture2D<float4> previous_response : register(t11);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> reflected_light : register(u0);
 RWTexture2D<float4> environment_weight : register(u1);
@@ -170,17 +172,28 @@ void main(uint3 id: SV_DispatchThreadID) {
   const float view_root = sqrt(a2 + (1.0 - a2) * no_v * no_v);
 
   // A single nonnegative estimate includes both screen and environment light.
-  // Demodulate the environment by this receiver's material response and fog
-  // transmission; the resolve restores that response exactly once. The
+  // Demodulate the environment by the material response and fog transmission it
+  // was composed with; the resolve restores this receiver's response once. The
   // environment is the one composition gave this surface in the previous
   // frame. A surface that was not on screen then takes this frame's captured
   // environment light, which lacks the game's occlusion and the cubes its
   // materials and rain add, until the next frame.
+  // The previous pixel can show another surface at the same depth: jitter swaps
+  // a grass blade and the ground it stands on. Divided by the blade's much
+  // lower response, the ground's light would be many times too bright, and the
+  // denoiser would spread it over the ground.
   int2 previous_pixel;
   float4 environment = float4(0.0, 0.0, 0.0, -1.0);
-  if (FindPreviousPixel(pixel, previous_pixel)) environment = previous_environment.Load(int3(previous_pixel, 0));
-  if (!(environment.a >= 0.0) || !all(isfinite(environment))) environment = float4(captured_environment.Load(int3(pixel, 0)).rgb * (previous_signal_unit / signal_unit), 1.0);
-  const float3 energy = response.energy * material.a * environment.a;
+  float3 energy = 0.0;
+  if (FindPreviousPixel(pixel, previous_pixel)) {
+    environment = previous_environment.Load(int3(previous_pixel, 0));
+    energy = previous_response.Load(int3(previous_pixel, 0)).rgb;
+  }
+  if (!(environment.a >= 0.0) || !all(isfinite(environment)) || !any(energy > 0.0)) {
+    environment = float4(captured_environment.Load(int3(pixel, 0)).rgb * (previous_signal_unit / signal_unit), 1.0);
+    energy = response.energy * material.a;
+  }
+  energy *= environment.a;
   const float3 fallback = select(energy > 1e-20, environment.rgb / max(energy, 1e-20), 0.0);
   // How open the sky is over the mirror lobe: the environment's light there over
   // the sky map's, per color channel. That share of it becomes the map along

@@ -35,8 +35,8 @@ inline constexpr std::array PASS_NAMES = {"record_reflection_scene", "reflection
 static_assert(PASS_NAMES.size() == api::PASS_COUNT);
 // Binding layout each pass is created with (runtime.hpp Pipelines::Create).
 // A reload that needs more slots would need a new CPU binding layout.
-inline constexpr std::array<UINT, api::PASS_COUNT> SRV_COUNTS = {4u, 2u, 11u, 5u};
-inline constexpr std::array<UINT, api::PASS_COUNT> UAV_COUNTS = {2u, 2u, 4u, 2u};
+inline constexpr std::array<UINT, api::PASS_COUNT> SRV_COUNTS = {4u, 2u, 12u, 5u};
+inline constexpr std::array<UINT, api::PASS_COUNT> UAV_COUNTS = {2u, 2u, 4u, 3u};
 // Highest constant-buffer register: the scene record reads the geometry at b0; the
 // D3D12 passes add the camera history at b1, the reflection constants at b3 and the
 // exposure at b4.
