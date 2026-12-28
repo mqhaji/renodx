@@ -8,36 +8,15 @@
 #define MGSV_RAIN_SURFACE_HLSLI_
 
 #include "../atmosphere/rain_cover.hlsli"
+#include "../rendering/game_shader_common.hlsli"
 #include "material_record.hlsli"
 
-cbuffer cPSScene : register(b2) {
-  struct {
-    float4x4 m_projectionView;
-    float4x4 m_projection;
-    float4x4 m_view;
-    float4x4 m_shadowProjection;
-    float4x4 m_shadowProjection2;
-    float4 m_eyepos;
-    float4 m_projectionParam;
-    float4 m_viewportSize;
-    float4 m_exposure;
-    float4 m_fogParam[3];
-    float4 m_fogColor;
-    float4 m_cameraCenterOffset;
-    float4 m_shadowMapResolutions;
-  } g_psScene : packoffset(c0);
-}
+// What the rain pass's g_psMaterial.m_materials hold:
+//   [0]     albedo ratio, roughness ratio, roughness threshold, cover height scale
+//   [2].x   the view depth where the wetness starts to fade in
+//   [3].x   one over the length of that fade
+//   [3].y   the roughness ratio for the range above the threshold
 
-// [0] albedo ratio, roughness ratio, roughness threshold, cover height scale
-// [2].x where the wetness starts, from the camera; [3].x inverse length of its
-// fade-in; [3].y the roughness ratio for the range above the threshold
-cbuffer cPSMaterial : register(b4) {
-  struct {
-    float4 m_materials[8];
-  } g_psMaterial : packoffset(c0);
-}
-
-SamplerState g_samplerLinear_Clamp_s : register(s11);
 Texture2D<float4> inViewportCaptureMap : register(t0);
 Texture2D<float4> inAlbedoMap : register(t8);
 Texture2D<float4> inMaterialMap : register(t11);
@@ -85,7 +64,7 @@ void main(float4 screen : TEXCOORD0, float4 position : SV_Position0,
   float wetness = enhanced ? 1.0 : saturate(g_psMaterial.m_materials[3].x * (view_z - g_psMaterial.m_materials[2].x));
 #ifdef RAIN_COVER
   const float2 view_xy = g_psScene.m_projectionParam.xy * (screen.xy - g_psScene.m_cameraCenterOffset.xy) * view_z;
-  wetness *= ReadRainOpenness(inViewportCaptureMap, g_samplerLinear_Clamp_s, mul(float4(view_xy, view_z, 1.0), g_psScene.m_view).xyw, 0.04);
+  wetness *= ReadRainOpenness(inViewportCaptureMap, g_samplerLinear_Clamp, mul(float4(view_xy, view_z, 1.0), g_psScene.m_view).xyw, 0.04);
 #endif
 
   const float threshold = g_psMaterial.m_materials[0].z;

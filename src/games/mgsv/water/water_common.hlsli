@@ -3,24 +3,17 @@
 #define SRC_GAMES_MGSV_WATER_WATER_COMMON_HLSLI_
 
 // What the river and ocean shaders (river.hlsli, ocean.hlsli) have in common:
-// the game's samplers, inputs and shader library nodes, whose math is the
-// game's step for step, and what the mod adds to both on Enhanced.
+// the game's inputs and shader library nodes, whose math is the game's step for
+// step, and what the mod adds to both on Enhanced.
 
 #include "../atmosphere/fog/fog_read.hlsli"
+#include "../rendering/game_shader_common.hlsli"
 #include "../shared.h"
-#include "./water_constants.hlsli"
 
-SamplerState g_samplerPoint_Clamp : register(s9);
-SamplerState g_samplerLinear_Wrap : register(s10);
-SamplerState g_samplerLinear_Clamp : register(s11);
-SamplerState g_samplerAnisotropic_Wrap : register(s12);
-// With DLSS or FSR, the samplers that the game's shader reads at automatic
-// levels carry a mip bias (reconstruction/mip_bias.hpp), which Direct3D adds to
-// SampleLevel's level too. The levels the mod chooses are read through samplers
-// that shader leaves alone: this one, and on rivers the one above. At a chosen
+// Levels the mod chooses are read through g_samplerAnisotropic_Clamp and, on
+// rivers, g_samplerAnisotropic_Wrap. The game's water shaders leave those alone,
+// so they carry no mip bias (rendering/game_shader_common.hlsli). At a chosen
 // level their filter is linear.
-SamplerState g_samplerAnisotropic_Clamp : register(s13);
-SamplerComparisonState g_samplerComparisonLess_Linear_Clmap : register(s15);
 
 Texture2D<float4> fog_volume : register(t12);
 Texture2D<float4> depth_texture : register(t13);
@@ -132,34 +125,11 @@ float CascadeShadow(float4 shadow_position, float view_z) {
   return saturate(shadow - g_psLight.m_lightParams[8].w);
 }
 
-// GetVolumetricFog2D: the fog volume's in-scattering and transmittance at a
-// pixel's view depth, 128 depth slices laid out as 32 x 4 tiles, the two
-// nearest slices blended. The game reads each with one bilinear tap; cubic
-// reads them as the mod's other ports do.
+// The fog at a pixel's view depth.
 float4 FogAt(float2 pixel, float view_z, bool cubic) {
   float2 clip_position = pixel / g_psSystem.m_renderInfo.xy;
   clip_position = clip_position * float2(2.0, -2.0) + float2(-1.0, 1.0);
-
-  float slice = saturate(g_psScene.m_fogParam[1].x * log2(view_z));
-  slice *= (128.0 - 1.0);
-  const float2 tile_size = float2(1.0 / 32.0, 1.0 / 4.0);
-  // The game's half-texel inset is for its tiles of 16 x 64 cells.
-  const float2 uv = float2(0.5 / 32.0 - 0.5 / (32.0 * 16.0), 0.5 / 4.0 - 0.5 / (4.0 * 64.0)) * clip_position + float2(0.5 / 32.0, 0.5 / 4.0);
-  const float2 slices = floor(float2(slice, clamp(slice + 1, 0, 128.0 - 1.0)));
-  float4 tiles;
-  tiles.xz = frac(slices.xy / 32.0) * 32.0;
-  tiles.yw = floor(slices.xy / 32.0);
-  const float4 tile_uv = uv.xyxy + tile_size.xyxy * tiles.xyzw;
-  const float4 slice_blend = frac(slice);
-  float4 near_slice = fog_volume.Sample(g_samplerLinear_Clamp, tile_uv.xy);
-  float4 far_slice = fog_volume.Sample(g_samplerLinear_Clamp, tile_uv.zw);
-  if (cubic) {
-    near_slice = FogVolumeSample(fog_volume, g_samplerLinear_Clamp, tile_uv.xy);
-    far_slice = FogVolumeSample(fog_volume, g_samplerLinear_Clamp, tile_uv.zw);
-  }
-  float4 fog = (1.0 - slice_blend) * near_slice + slice_blend * far_slice;
-  fog.xyz *= g_psScene.m_fogParam[1].y;
-  return fog;
+  return ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position, view_z, g_psScene.m_fogParam[1].xy, cubic);
 }
 
 // On Vanilla, the game's sRGB encode (GammaCorrection).

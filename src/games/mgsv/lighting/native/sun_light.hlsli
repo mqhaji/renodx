@@ -13,17 +13,6 @@
 #include "../shadows/terrain_shadows.hlsli"
 #include "./light_common.hlsli"
 
-struct PSObject {
-  float4x4 m_viewWorld;
-  float4x4 m_world;
-  float4 m_useWeightCount;
-  float4 m_localParam[4];
-};
-
-cbuffer cPSObject : register(b5) {
-  PSObject g_psObject;
-}
-
 Texture2D<float> cloud_shadow_map : register(t24);
 
 #ifdef SUN_CASCADES

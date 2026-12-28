@@ -5,7 +5,9 @@
 #include "../../atmosphere/sky/atmosphere.hlsli"
 #include "../../materials/brdf.hlsli"
 #include "../../materials/material_record.hlsli"
+#include "../../rendering/game_shader_common.hlsli"
 #include "../../shared.h"
+
 // Mod additions to the game's six deferred composition shaders for enhanced
 // indirect lighting. captured_environment is the environment specular the
 // native light draws added, in linear light; its alpha is 0 where nothing was
@@ -21,10 +23,6 @@ Texture2D<float4> material_palette : register(t21);
 // is not drawn.
 Texture2D<float4> sky_environment : register(t22);
 Texture2D<float4> sky_environment_level : register(t23);
-// With DLSS or FSR the samplers the game's shaders use can carry a mip bias
-// (reconstruction/mip_bias.hpp), which Direct3D adds to SampleLevel's level too.
-// Those shaders leave this one alone.
-SamplerState sky_environment_sampler : register(s13);
 // The share of the sky's light that reaches the surface, per color channel
 // (gtvbgi_add.cs_5_0.hlsl).
 Texture2D<float3> sky_openness : register(t24);
@@ -58,9 +56,8 @@ bool UsesEnhancedIndirectLighting() {
 // the sky is (sssr_trace.cs_6_8.hlsl). Alpha -1 means nothing can be replaced.
 // The caller then multiplies it by its fog transmission, which leaves that
 // transmission in alpha.
-bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float4 projection, float2 center_offset, float4x4 view_to_world,
-                             float native_visibility, float3 native_specular, float3 native_albedo, float3 diffuse,
-                             out float3 light, out float4 environment_output, float3 wet_cube = 0.0) {
+bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float native_visibility, float3 native_specular,
+                             float3 native_albedo, float3 diffuse, float3 rain_color, out float3 light, out float4 environment_output) {
   light = 0.0;
   environment_output = float4(0.0, 0.0, 0.0, -1.0);
   if (!UsesEnhancedIndirectLighting()) return false;
@@ -71,7 +68,7 @@ bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float4 pr
                                                      native_albedo, resolved_normal.Load(int3(pixel, 0)),
                                                      resolved_material.Load(int3(pixel, 0)), scene_depth.Load(int3(pixel, 0)).x);
   const SpecularMaterial surface = LoadSpecularMaterial(material_palette, material);
-  const float3 view = normalize(float3((float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - center_offset) * projection.xy, 1.0));
+  const float3 view = normalize(float3((float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - g_psScene.m_cameraCenterOffset.xy) * g_psScene.m_projectionParam.xy, 1.0));
   float3 reflected = 0.0;
   if (surface.valid && all(isfinite(material.normal))) {
     reflected = surface.rate * GetSpecularResponse(surface.f0, abs(dot(material.normal, view)), surface.roughness).energy;
@@ -84,17 +81,18 @@ bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float4 pr
   const float4 captured = captured_environment.Load(int3(pixel, 0));
   const float3 rounding = max(abs(captured.rgb), abs(native_specular)) * (2.0 / 1024.0) + 1.2e-7;
   if (captured.a < 0.5 || !all(isfinite(captured)) || !all(isfinite(native_specular)) || any(captured.rgb > native_specular + rounding)) {
-    light += native_visibility * native_specular + cube + wet_cube;
+    light += native_visibility * native_specular + cube + rain_color;
     return true;
   }
-  float3 environment = native_visibility * captured.rgb + cube + wet_cube;
+  float3 environment = native_visibility * captured.rgb + cube + rain_color;
   if (surface.valid && captured.a >= 1.5 && sky_environment_level.Load(int3(0, 0, 0)).a > 0.5) {
-    const float3 mirror = mul(reflect(view, material.normal), (float3x3)view_to_world);
-    const float3 sky = sky_environment.SampleLevel(sky_environment_sampler, SkyEnvironmentUv(mirror), SkyEnvironmentMip(surface.roughness * surface.roughness)).rgb;
+    const float3 mirror = mul(reflect(view, material.normal), (float3x3)g_psScene.m_view);
+    const float3 sky = sky_environment.SampleLevel(g_samplerAnisotropic_Clamp, SkyEnvironmentUv(mirror), SkyEnvironmentMip(surface.roughness * surface.roughness)).rgb;
     environment = max(sky_openness.Load(int3(pixel, 0)) * reflected * sky, cube);
   }
   light += max(native_specular - captured.rgb, 0.0) + environment;
   if (material.albedo_known) environment_output = float4(environment, 1.0);
   return true;
 }
-#endif
+
+#endif  // MGSV_SPECULAR_COMPOSITION_HLSLI_

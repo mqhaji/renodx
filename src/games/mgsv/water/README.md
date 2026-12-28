@@ -19,7 +19,7 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 | `river_cube_sky.cs_5_0.hlsl` | Where the game's river cube shows sky, once per cube |
 | `river_ripple_loss.cs_5_0.hlsl` | How much of a normal map's ripples each level loses, once per map |
 | `ocean.hlsli` | The Fourier ocean's shader |
-| `water_common.hlsli`, `water_constants.hlsli` | What the rivers and the sea have in common, and the constants of the game's draws |
+| `water_common.hlsli` | What the rivers and the sea have in common |
 | `native/` | A file per port that sets its variant |
 
 [The surface record](../rendering/surface_record.hpp) is in `rendering/`, because reconstruction reads it.

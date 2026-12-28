@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MIT
+#ifndef SRC_GAMES_MGSV_RENDERING_GAME_SHADER_COMMON_HLSLI_
+#define SRC_GAMES_MGSV_RENDERING_GAME_SHADER_COMMON_HLSLI_
+
+// What the game's pixel shaders have in common: constants, samplers and library
+// functions, by the names in the source embedded in the shaders' debug data.
+// Constants carry a note where their meaning is known. m_lightParams, m_materials
+// and m_localParam hold something else in each shader.
+
+struct PSSystem {
+  float4 m_param;
+  float4 m_renderInfo;    // xy: the view's size in pixels.
+  float4 m_renderBuffer;  // zw: one over the render targets' size in pixels.
+  float4 m_dominantLightDir;
+};
+
+struct PSScene {
+  float4x4 m_projectionView;
+  float4x4 m_projection;
+  float4x4 m_view;  // View space to world space, with the vector on the left.
+  float4x4 m_shadowProjection;
+  float4x4 m_shadowProjection2;
+  float4 m_eyepos;           // The camera's position in the world.
+  float4 m_projectionParam;  // From clip space and depth to view space (ReconstructViewPos2).
+  float4 m_viewportSize;
+  float4 m_exposure;            // z: the exposure that lights are multiplied by.
+  float4 m_fogParam[3];         // [0]: fog by distance, its scale, offset, least and most. [1].xy: the fog volume (ReadVolumetricFog).
+  float4 m_fogColor;            // Of the fog by distance.
+  float4 m_cameraCenterOffset;  // xy: the projection's center in clip space.
+  float4 m_shadowMapResolutions;
+};
+
+struct PSLight {
+  float4 m_lightParams[11];
+};
+
+struct PSMaterial {
+  float4 m_materials[8];
+};
+
+struct PSObject {
+  float4x4 m_viewWorld;
+  float4x4 m_world;
+  float4 m_useWeightCount;
+  float4 m_localParam[4];
+};
+
+cbuffer cPSSystem : register(b0) {
+  PSSystem g_psSystem;
+}
+
+cbuffer cPSScene : register(b2) {
+  PSScene g_psScene;
+}
+
+cbuffer cPSLight : register(b3) {
+  PSLight g_psLight;
+}
+
+cbuffer cPSMaterial : register(b4) {
+  PSMaterial g_psMaterial;
+}
+
+cbuffer cPSObject : register(b5) {
+  PSObject g_psObject;
+}
+
+// With DLSS or FSR, the samplers that a game shader reads at automatic levels
+// carry a mip bias (reconstruction/mip_bias.hpp), which Direct3D adds to
+// SampleLevel's level too. Read a level the mod chooses through one that the
+// game's shader leaves alone.
+SamplerState g_samplerPoint_Wrap : register(s8);
+SamplerState g_samplerPoint_Clamp : register(s9);
+SamplerState g_samplerLinear_Wrap : register(s10);
+SamplerState g_samplerLinear_Clamp : register(s11);
+SamplerState g_samplerAnisotropic_Wrap : register(s12);
+SamplerState g_samplerAnisotropic_Clamp : register(s13);
+SamplerComparisonState g_samplerComparisonLess_Linear_Clmap : register(s15);  // The game's spelling.
+
+// The G-buffer keeps z as a square root, and of xy only the direction: their
+// length follows from z.
+float3 DecodeViewSpaceNormal(float4 encodeNormal) {
+  float3 viewSpaceNormal;
+  viewSpaceNormal.xy = encodeNormal.xy * 2.0 - 1.0;
+  viewSpaceNormal.z = (encodeNormal.z * encodeNormal.z) * 2.0 - 1.0;
+  float oneMinusZz = 1.0 - viewSpaceNormal.z * viewSpaceNormal.z;
+  viewSpaceNormal.xy = (viewSpaceNormal.xy * oneMinusZz) * rsqrt(oneMinusZz * dot(viewSpaceNormal.xy, viewSpaceNormal.xy) + 1.0e-007);
+  return viewSpaceNormal;
+}
+
+// The view-space position of a depth buffer value. inScreenSpacePos: in clip
+// space, less m_cameraCenterOffset. inProjectionParam: m_projectionParam.
+float3 ReconstructViewPos2(float2 inScreenSpacePos, float inDepth, float4 inProjectionParam) {
+  float3 viewPos;
+  viewPos.xy = inScreenSpacePos * inProjectionParam.xy;
+  viewPos.z = inProjectionParam.z / (inDepth - inProjectionParam.w);
+  viewPos.xy = viewPos.xy * viewPos.z;
+  return viewPos;
+}
+
+#endif  // SRC_GAMES_MGSV_RENDERING_GAME_SHADER_COMMON_HLSLI_

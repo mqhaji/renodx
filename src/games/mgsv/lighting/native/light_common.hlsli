@@ -4,47 +4,7 @@
 // Shared by the game's deferred light shaders. Function names follow the source
 // embedded in the shaders' debug data.
 
-struct PSScene {
-  float4x4 m_projectionView;
-  float4x4 m_projection;
-  float4x4 m_view;
-  float4x4 m_shadowProjection;
-  float4x4 m_shadowProjection2;
-  float4 m_eyepos;
-  float4 m_projectionParam;
-  float4 m_viewportSize;
-  float4 m_exposure;
-  float4 m_fogParam[3];
-  float4 m_fogColor;
-  float4 m_cameraCenterOffset;
-  float4 m_shadowMapResolutions;
-};
-
-struct PSLight {
-  float4 m_lightParams[11];
-};
-
-struct PSMaterial {
-  float4 m_materials[8];
-};
-
-cbuffer cPSScene : register(b2) {
-  PSScene g_psScene;
-}
-
-cbuffer cPSLight : register(b3) {
-  PSLight g_psLight;
-}
-
-cbuffer cPSMaterial : register(b4) {
-  PSMaterial g_psMaterial;
-}
-
-SamplerState g_samplerPoint_Wrap : register(s8);
-SamplerState g_samplerPoint_Clamp : register(s9);
-SamplerState g_samplerLinear_Wrap : register(s10);
-SamplerState g_samplerLinear_Clamp : register(s11);
-SamplerComparisonState g_samplerComparisonLess_Linear_Clmap : register(s15);
+#include "../../rendering/game_shader_common.hlsli"
 
 Texture2D g_NormalTexture : register(t0);
 Texture2D g_SpecularTexture : register(t1);
@@ -53,23 +13,6 @@ Texture2D g_ShadowTexture : register(t3);
 Texture3D g_lut2 : register(t8);
 Texture2D g_lut1 : register(t9);
 Texture2D g_MaterialTexture : register(t10);
-
-float3 DecodeViewSpaceNormal(float4 encodeNormal) {
-  float3 viewSpaceNormal;
-  viewSpaceNormal.xy = encodeNormal.xy * 2.0 - 1.0;
-  viewSpaceNormal.z = (encodeNormal.z * encodeNormal.z) * 2.0 - 1.0;
-  float oneMinusZz = 1.0 - viewSpaceNormal.z * viewSpaceNormal.z;
-  viewSpaceNormal.xy = (viewSpaceNormal.xy * oneMinusZz) * rsqrt(oneMinusZz * dot(viewSpaceNormal.xy, viewSpaceNormal.xy) + 1.0e-007);
-  return viewSpaceNormal;
-}
-
-float3 ReconstructViewPos2(float2 inScreenSpacePos, float inDepth, float4 inProjectionParam) {
-  float3 viewPos;
-  viewPos.xy = inScreenSpacePos * inProjectionParam.xy;
-  viewPos.z = inProjectionParam.z / (inDepth - inProjectionParam.w);
-  viewPos.xy = viewPos.xy * viewPos.z;
-  return viewPos;
-}
 
 void NGetGeometryParam(float2 inTexcoord, out float3 outViewSpaceNormal, out float outMaterialIndex, out float outSpecularMap,
                        out float outRoughness, out float outTranslucent, out float outDepth) {

@@ -39,4 +39,32 @@ float4 FogVolumeSample(Texture2D<float4> volume, SamplerState linear_clamp, floa
          + far_weight.y * (near_weight.x * volume.SampleLevel(linear_clamp, float2(near_uv.x, far_uv.y), 0.0) + far_weight.x * volume.SampleLevel(linear_clamp, far_uv, 0.0));
 }
 
+// GetVolumetricFog2D: the fog's light and transmittance at a clip-space position
+// and view depth. The volume's 128 depth slices are laid out as 32 x 4 tiles;
+// the two nearest blend. The game reads each with one bilinear lookup; cubic
+// reads them through FogVolumeSample. fog_param: the scene's m_fogParam[1].xy,
+// one over the log of the far depth and the light's scale.
+float4 ReadVolumetricFog(Texture2D<float4> volume, SamplerState linear_clamp, float2 clip_position, float view_z, float2 fog_param, bool cubic) {
+  float slice = saturate(fog_param.x * log2(view_z));
+  slice *= (128.0 - 1.0);
+  const float2 tile_size = float2(1.0 / 32.0, 1.0 / 4.0);
+  // The game's half-texel inset is for its tiles of 16 x 64 cells.
+  const float2 uv = float2(0.5 / 32.0 - 0.5 / (32.0 * 16.0), 0.5 / 4.0 - 0.5 / (4.0 * 64.0)) * clip_position + float2(0.5 / 32.0, 0.5 / 4.0);
+  const float2 slices = floor(float2(slice, clamp(slice + 1, 0, 128.0 - 1.0)));
+  float4 tiles;
+  tiles.xz = frac(slices.xy / 32.0) * 32.0;
+  tiles.yw = floor(slices.xy / 32.0);
+  const float4 tile_uv = uv.xyxy + tile_size.xyxy * tiles.xyzw;
+  const float4 slice_blend = frac(slice);
+  float4 near_slice = volume.Sample(linear_clamp, tile_uv.xy);
+  float4 far_slice = volume.Sample(linear_clamp, tile_uv.zw);
+  if (cubic) {
+    near_slice = FogVolumeSample(volume, linear_clamp, tile_uv.xy);
+    far_slice = FogVolumeSample(volume, linear_clamp, tile_uv.zw);
+  }
+  float4 fog = (1.0 - slice_blend) * near_slice + slice_blend * far_slice;
+  fog.xyz *= fog_param.y;
+  return fog;
+}
+
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_READ_HLSLI_

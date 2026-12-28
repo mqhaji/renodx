@@ -3,7 +3,7 @@
 #define SRC_GAMES_MGSV_WATER_PANORAMA_HLSLI_
 
 #include "../atmosphere/sky/atmosphere.hlsli"
-#include "./water_constants.hlsli"
+#include "../rendering/game_shader_common.hlsli"
 
 // The panorama (panorama.hpp): what the screen has shown around the
 // camera, kept by direction in the sky environment map's layout and carried

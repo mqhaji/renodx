@@ -28,7 +28,7 @@ namespace mgsv::water {
 // Texels along a side of the panorama (panorama.hlsli): about 290 per radian.
 inline constexpr UINT PANORAMA_TEXELS = 1024u;
 // The water draws' pixel shader constant buffers that the panorama's update
-// reads too (water_constants.hlsli): b0 to b5.
+// reads too (rendering/game_shader_common.hlsli): b0 to b5.
 inline constexpr UINT PANORAMA_CONSTANT_BUFFERS = 6u;
 
 // Records the panorama's update (panorama.cs_5_0.hlsl) from the scene depth and
