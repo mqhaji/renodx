@@ -2,7 +2,7 @@
 #ifndef SRC_GAMES_MGSV_ATMOSPHERE_SKY_SKY_LIGHT_HLSLI_
 #define SRC_GAMES_MGSV_ATMOSPHERE_SKY_SKY_LIGHT_HLSLI_
 
-// The sky's light for what the game draws forward, water and glass, from the inputs
+// The sky's light for what the game draws forward, water, glass and liquids, from the inputs
 // the host binds to those draws on Enhanced.
 
 #include "../../rendering/game_shader_common.hlsli"
@@ -32,6 +32,24 @@ float3 SkyLevelLight(Texture2D<float4> sky_level) {
     light[channel] = dot(sky_level.Load(int3(3 + 4 * channel, 0, 0)).zw + sky_level.Load(int3(4 + 4 * channel, 0, 0)).zw, 1.0);
   }
   return max(light, 0.0) * g_psScene.m_exposure.z;
+}
+
+// How open the sky is at the draw, from 0 to 1. The engine's ambient light on a surface that
+// faces up is what its light probes let through of the sky's.
+float GetSkyOpenness() {
+  return saturate(dot(g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz, 1.0) * g_psScene.m_exposure.z / max(dot(SkyLevelLight(sky_level), 1.0), 1e-6));
+}
+
+// The share of light that a drop of water reflects (Schlick), 2% of it head on.
+float GetWaterFresnel(float cosine) {
+  return 0.02 + 0.98 * pow(1.0 - saturate(cosine), 5.0);
+}
+
+// The light a round drop of water sends to the eye, averaged over the drop, as a share of what
+// a white surface that faces the light shows. Fitted to rays traced through a sphere.
+// light_cosine: between the way the eye looks and the way to the light.
+float GetDropScatter(float light_cosine) {
+  return 4.05 * exp(9.0 * (light_cosine - 1.0)) + 0.025;
 }
 
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_SKY_SKY_LIGHT_HLSLI_

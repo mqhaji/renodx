@@ -167,10 +167,8 @@ GlassOutput main(GlassInput input) {
     float3 mirrored = cube * (diffuse + ambient) + specular;
     const float4 cube_sky_mean = GetCubeSkyMean();
     if (cube_sky_mean.a > OPEN_AIR_CUBE_SKY) {
-      // The engine's ambient light on a surface that faces up is what its light probes let
-      // through of the sky's.
       const float3 upward_ambient = g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz;
-      const float openness = saturate(dot(upward_ambient, 1.0) * g_psScene.m_exposure.z / max(dot(SkyLevelLight(sky_level), 1.0), 1e-6));
+      const float openness = GetSkyOpenness();
       const float3 surroundings = RelightCube(cube, cube_sky_mean, upward_ambient + sun_light * (openness * saturate(sun_direction.y)), true);
       mirrored = specular + lerp(surroundings, ReadSky(mirror, mirror_width) * (openness / g_psScene.m_exposure.z), GetCubeSkyShare(mirror, mirror_width));
     }

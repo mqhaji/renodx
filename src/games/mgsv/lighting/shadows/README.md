@@ -7,7 +7,7 @@ Shadows selects Vanilla or Enhanced. Enhanced combines PCSS filtering of native 
 | Location | Contents |
 |---|---|
 | [lighting/native/](../native/) | Replacements for the game's existing light shaders, including the environment-capture variant; these run in native passes. [local_light.hlsli](../native/local_light.hlsli) holds the spot and point lights and [sun_light.hlsli](../native/sun_light.hlsli) the sun and moon, over [light_common.hlsli](../native/light_common.hlsli); each shader's file defines its variant |
-| [cascade_shadow.hlsli](cascade_shadow.hlsli) | The game's sun shadow on water and glass, step for step |
+| [cascade_shadow.hlsli](cascade_shadow.hlsli) | The game's sun shadow on water, glass and liquids, step for step |
 | [contact/](contact/) | Added Bend setup, depth-range, classify, clear, and trace compute shaders, with their shared declarations |
 | [pcss.hlsli](pcss.hlsli), [screen_space_shadows.hlsli](screen_space_shadows.hlsli) | Shared shadow-map filtering and contact-mask application used by the native replacements |
 | [screen_space_shadows.hpp](screen_space_shadows.hpp), [settings.hpp](settings.hpp) | Resource ownership, command recording, state restoration, and controls |

@@ -79,7 +79,8 @@ The game lights its clouds for the sky it draws, and the physical sky is not tha
 - **Reflections.** Rays that leave the screen take the sky from the map in place of the sky in the game's environment light, by an estimate of how open the sky is at the pixel ([reflection guide](../../lighting/reflections/README.md)).
 - **Ambient light.** With Global Illumination on Enhanced, the sky's share of the game's ambient light becomes the map's light, and the light probes' share is scaled by the change of the sky's light at the surface's facing and toward where the probes' light comes from ([lighting guide](../../lighting/indirect/README.md)). Ambient occlusion and the bounce light follow.
 - **Draws lit forward.** The game gives particles, liquids, glass and rivers two ambient colors for the place each is at, the light from above and the light from below. With Global Illumination on Enhanced each is multiplied by the map's light over the game's sky light on a level surface that faces that way, as the light probes' share is on the ground. The game works these colors out on the CPU, so the two factors (`environment_level` texels 15 and 16) are read back at Present and arrive a few frames late. The sky changes too slowly for that to show.
-- **Glass.** With Global Illumination on Enhanced, windows and lenses mirror the map where the game's cube map shows sky ([design](../../docs/DESIGN.md#45-forward-drawn-surfaces)). They and the water read it through `sky_light.hlsli`.
+- **Glass.** With Global Illumination on Enhanced, windows and lenses mirror the map where the game's cube map shows sky ([design](../../docs/DESIGN.md#45-forward-drawn-surfaces)). They, the water and liquids read it through `sky_light.hlsli`.
+- **Liquids.** With Global Illumination on Enhanced, splashes and spray mirror the map and raindrops near the camera let its light through, in place of one gray cube map ([design](../../docs/DESIGN.md#45-forward-drawn-surfaces)).
 - **Sky Debug View.** The sky draw shows the map along the view and the whole map in the corner.
 
 ## Choices and trade-offs
@@ -151,7 +152,7 @@ The game lights its clouds for the sky it draws, and the physical sky is not tha
 ## Limits
 
 - The painted cloud layers and the small cloud sprites are not in the map, so reflections and the ambient light do not see them. An overcast sky is mostly painted layers; its level in the map comes from the overcast deck and the far fog.
-- What liquids reflect stays the game's. The Fourier ocean keeps the game's fixed colors unless Water is on Enhanced, which lights it from the map's level texels and reflects the map (`water/ocean.hlsli`).
+- The Fourier ocean keeps the game's fixed colors unless Water is on Enhanced, which lights it from the map's level texels and reflects the map (`water/ocean.hlsli`).
 - With Global Illumination on Vanilla the ambient light is the game's bake, and nothing reads the map's light.
 - The moon is always full, and the moon is always opposite the sun, as the engine places it.
 - The map's ground is flat and one color. Under the horizon the visible sky repeats the horizon.

@@ -2,8 +2,8 @@
 #ifndef SRC_GAMES_MGSV_LIGHTING_SHADOWS_CASCADE_SHADOW_HLSLI_
 #define SRC_GAMES_MGSV_LIGHTING_SHADOWS_CASCADE_SHADOW_HLSLI_
 
-// The sun's or moon's shadow in what the game draws forward, water and glass, step
-// for step as the game's shaders take it.
+// The sun's or moon's shadow in what the game draws forward, water, glass and liquids,
+// step for step as the game's shaders take it.
 
 #include "../../rendering/game_shader_common.hlsli"
 
