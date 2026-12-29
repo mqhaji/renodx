@@ -3,16 +3,13 @@
 #define SRC_GAMES_MGSV_ATMOSPHERE_SKY_ATMOSPHERE_HLSLI_
 
 // The physical sky: Hillaire's 2020 tables ("A Scalable and Production Ready
-// Sky and Atmosphere Rendering Technique") on the engine's planet, with the
-// air of Bruneton's 2017 reference atmosphere, without ozone, and the
-// engine's haze. Light is carried at the game's sky wavelengths, 680, 550 and
-// 440 nm, as the red, green and blue of linear BT.709 under a white sun (the
-// sun above the air is (1, 1, 1) at one lux), the colors its weather tints
-// were authored on; true colors (CIE) have about a third more red against
-// green and blue, which those tints turn lavender, and ozone turns dusk pink.
-// Distances are in kilometers. The transmittance and multiple scattering
-// tables are for one unit of irradiance per wavelength from the light above
-// the air; the sky view tables carry the sun's and moon's levels.
+// Sky and Atmosphere Rendering Technique") on the engine's planet, for two
+// airs. The sky drawn is real air (SkyRealAir). The game's air (SkyGameAir) is
+// the one its weather colors were authored on: its mean color holds the drawn
+// sky to most of the game's color (SkyTint), and the sun and moon shine through
+// it. Distances are in kilometers. The transmittance and multiple scattering
+// tables are for one unit of irradiance per wavelength from the light above the
+// air; the sky view tables are linear BT.709 at the sun's and moon's levels.
 
 static const float SKY_GROUND_RADIUS = 6360.0;
 static const float SKY_TOP_RADIUS = 6420.0;
@@ -30,17 +27,15 @@ static const uint2 SKY_MULTIPLE_SCATTERING_SIZE = uint2(32u, 32u);
 static const uint2 SKY_VIEW_SIZE = uint2(192u, 108u);
 
 // The values table's texels (sky_view.cs_6_8.hlsl writes them). The first:
-// toward the sun, y up, and in w the cosine-weighted mean luminance of the
-// sky above the horizon. The second: the sun's and moon's lux, for their
-// discs, and in w 1 once the tables are written. The third's w: the camera's
-// radius the sky view tables are for.
+// toward the sun, y up, and in w the camera's radius the sky view tables are
+// for. The second: the sun's and moon's lux, for their discs, and in w 1 once
+// the tables are written. The last two: the cosine-weighted mean color above
+// the horizon of the sky drawn and of the game's air.
 static const int3 SKY_VALUES_SUN = int3(0, 0, 0);
 static const int3 SKY_VALUES_DISCS = int3(1, 0, 0);
-static const int3 SKY_VALUES_CAMERA = int3(2, 0, 0);
+static const int3 SKY_VALUES_MEAN = int3(2, 0, 0);
+static const int3 SKY_VALUES_GAME_MEAN = int3(3, 0, 0);
 
-// Bruneton 2017's Rayleigh scattering per km at the ground, 1.24062e-6 /
-// lambda^4 per m (lambda in um) over 8 km; the game uses the same.
-static const float3 SKY_RAYLEIGH = float3(5.802e-3, 13.558e-3, 33.101e-3);
 static const float SKY_RAYLEIGH_HEIGHT = 8.0;
 // The engine's haze, in every weather (the game's fog adds each weather's
 // haze): scattering per km at the ground, the same at every wavelength, the
@@ -53,19 +48,55 @@ static const float SKY_MIE_ANISOTROPY = 0.67;
 // The tables' ground, and the ambient light's until the scene's is measured.
 static const float SKY_GROUND_ALBEDO = 0.1;
 
-// The air at a radius: what it scatters and takes out of a beam, per km.
-struct SkyMedium {
-  float3 rayleigh;
-  float3 mie;
-  float3 extinction;
+// What an air scatters and absorbs per km by wavelength, besides the engine's
+// haze: the Rayleigh scattering at the ground, and ozone at its layer's middle.
+struct SkyAir {
+  float4 rayleigh;
+  float4 ozone;
+  // The wavelengths' colors in linear BT.709 under a white sun (the sun above
+  // the air is (1, 1, 1) at one lux).
+  float4x3 colors;
 };
 
-SkyMedium SkyMediumAt(float radius) {
+// Bruneton 2017's air at 630, 560, 490 and 430 nm: Rayleigh scattering of
+// 1.24062e-6 / lambda^4 per m, lambda in um, and 300 DU of ozone. The colors
+// are fitted to this air's sky at 69 wavelengths under the CIE 1931 observer.
+SkyAir SkyRealAir() {
+  SkyAir air;
+  air.rayleigh = float4(7.875e-3, 12.615e-3, 21.521e-3, 36.288e-3);
+  air.ozone = float4(1.7277e-3, 2.2925e-3, 0.4845e-3, 0.0454e-3);
+  air.colors = float4x3(
+      0.872929, -0.049958, -0.018571,
+      0.421854, 0.791573, -0.142492,
+      -0.420362, 0.381934, 0.495731,
+      0.125579, -0.123549, 0.665332);
+  return air;
+}
+
+// The air of the game's baked sky: the same Rayleigh scattering at 680, 550 and
+// 440 nm, taken as red, green and blue, and no ozone.
+SkyAir SkyGameAir() {
+  SkyAir air;
+  air.rayleigh = float4(5.802e-3, 13.558e-3, 33.101e-3, 0.0);
+  air.ozone = 0.0;
+  air.colors = float4x3(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
+  return air;
+}
+
+// The air at a radius: what it scatters and takes out of a beam, per km.
+struct SkyMedium {
+  float4 rayleigh;
+  float mie;
+  float4 extinction;
+};
+
+SkyMedium SkyMediumAt(SkyAir air, float radius) {
   const float height = max(radius - SKY_GROUND_RADIUS, 0.0);
   SkyMedium medium;
-  medium.rayleigh = SKY_RAYLEIGH * exp(-height / SKY_RAYLEIGH_HEIGHT);
+  medium.rayleigh = air.rayleigh * exp(-height / SKY_RAYLEIGH_HEIGHT);
   medium.mie = SKY_AEROSOL_SCATTERING * exp(-height / SKY_AEROSOL_HEIGHT);
-  medium.extinction = medium.rayleigh + medium.mie / SKY_AEROSOL_ALBEDO;
+  // The ozone layer lies between 10 and 40 km.
+  medium.extinction = medium.rayleigh + medium.mie / SKY_AEROSOL_ALBEDO + air.ozone * saturate(1.0 - abs(height - 25.0) / 15.0);
   return medium;
 }
 
@@ -126,17 +157,17 @@ void SkyTransmittanceRay(float2 uv, out float radius, out float zenith_cosine) {
 
 // Transmittance along a ray to the top of the air, 0 where the planet is in
 // the way.
-float3 SkyTransmittance(Texture2D<float4> table, SamplerState linear_clamp, float radius, float zenith_cosine) {
+float4 SkyTransmittance(Texture2D<float4> table, SamplerState linear_clamp, float radius, float zenith_cosine) {
   if (SkyHitsGround(radius, zenith_cosine)) return 0.0;
-  return table.SampleLevel(linear_clamp, SkyTransmittanceUv(radius, zenith_cosine), 0.0).rgb;
+  return table.SampleLevel(linear_clamp, SkyTransmittanceUv(radius, zenith_cosine), 0.0);
 }
 
 // Light scattered toward a point once per unit scattering, for every order
 // from the second on (Hillaire 2020, section 5.5), by the point's radius and
 // the light's zenith cosine there.
-float3 SkyMultipleScattering(Texture2D<float4> table, SamplerState linear_clamp, float radius, float light_zenith_cosine) {
+float4 SkyMultipleScattering(Texture2D<float4> table, SamplerState linear_clamp, float radius, float light_zenith_cosine) {
   const float2 unit = float2(light_zenith_cosine * 0.5 + 0.5, (radius - SKY_GROUND_RADIUS) / (SKY_TOP_RADIUS - SKY_GROUND_RADIUS));
-  return table.SampleLevel(linear_clamp, float2(SkyUnitToUv(unit.x, SKY_MULTIPLE_SCATTERING_SIZE.x), SkyUnitToUv(unit.y, SKY_MULTIPLE_SCATTERING_SIZE.y)), 0.0).rgb;
+  return table.SampleLevel(linear_clamp, float2(SkyUnitToUv(unit.x, SKY_MULTIPLE_SCATTERING_SIZE.x), SkyUnitToUv(unit.y, SKY_MULTIPLE_SCATTERING_SIZE.y)), 0.0);
 }
 
 // The phase functions, by the cosine of the angle between a ray and the
@@ -225,17 +256,15 @@ float3 SkyChange(Texture2D<float4> map, SamplerState linear_clamp, float3 direct
 static const float3 SKY_FLOOR_COLOR = float3(0.003284, 0.00411, 0.00624);
 
 // The sky's light along a direction, y up, without the discs, from the sky
-// view tables and their values. Below the horizon the game repeats the
-// horizon. The game adds a flat floor of sky light (floor_level, its sky
-// material's 7.x), which carries the dusk and night levels it authored; it is
-// added here at the same mean luminance in the physical sky's shape.
+// view tables and their values, before the sky's color (SkyTint). Below the
+// horizon the game repeats the horizon. floor_level: the game's, its sky
+// material's 7.x, which carries the dusk and night light it authored.
 float3 SkyRadiance(Texture2D<float4> sky_view, Texture2D<float4> mie_view, Texture2D<float4> values, SamplerState linear_clamp, float floor_level, float3 view) {
-  const float3 toward_sun = values.Load(SKY_VALUES_SUN).xyz;
-  const float mean_luminance = values.Load(SKY_VALUES_SUN).w;
+  const float4 sun = values.Load(SKY_VALUES_SUN);
   const float3 above = float3(view.x, max(0.0, view.y), view.z);
-  const float2 uv = SkyViewUv(values.Load(SKY_VALUES_CAMERA).w, above.y, SkyLightAzimuthCosine(view, toward_sun));
-  const float3 scattered = sky_view.SampleLevel(linear_clamp, uv, 0.0).rgb + mie_view.SampleLevel(linear_clamp, uv, 0.0).rgb * SkyMiePhase(dot(above, toward_sun), SKY_MIE_ANISOTROPY);
-  return max(0.0, scattered) * (1.0 + floor_level * dot(SKY_FLOOR_COLOR, float3(0.2126, 0.7152, 0.0722)) / max(mean_luminance, 1e-20));
+  const float2 uv = SkyViewUv(sun.w, above.y, SkyLightAzimuthCosine(view, sun.xyz));
+  const float3 scattered = sky_view.SampleLevel(linear_clamp, uv, 0.0).rgb + mie_view.SampleLevel(linear_clamp, uv, 0.0).rgb * SkyMiePhase(dot(above, sun.xyz), SKY_MIE_ANISOTROPY);
+  return max(0.0, scattered) + SKY_FLOOR_COLOR * floor_level;
 }
 
 // The game's horizon lift, materials the sky draw's: the view raised by
@@ -260,8 +289,23 @@ float SkyBeamShare(float sky_share) {
 
 // The game's sky color (SetSkyColor's tint, orange at a low sun), materials
 // the sky draw's.
-float3 SkyTint(float4 materials[8]) {
+float3 SkyGameTint(float4 materials[8]) {
   return float3(materials[0].w, materials[4].w, materials[6].w);
+}
+
+// How much of the game's color the sky takes; the rest is real air's.
+static const float SKY_GAME_COLOR_SHARE = 0.75;
+
+// The color the sky is multiplied by, materials the sky draw's: like a filter
+// of SKY_GAME_COLOR_SHARE of the thickness that would give its mean the color
+// of the game's air under the game's sky color, at that sky's brightness.
+float3 SkyTint(Texture2D<float4> values, float4 materials[8]) {
+  const float3 luminance = float3(0.2126, 0.7152, 0.0722);
+  const float3 flat_light = SKY_FLOOR_COLOR * materials[7].x;
+  const float3 game = (values.Load(SKY_VALUES_GAME_MEAN).rgb + flat_light) * SkyGameTint(materials);
+  const float3 mean = max(values.Load(SKY_VALUES_MEAN).rgb + flat_light, 1e-20);
+  const float3 filter = pow(max(game / mean, 0.0), SKY_GAME_COLOR_SHARE);
+  return filter * (dot(game, luminance) / max(dot(mean * filter, luminance), 1e-20));
 }
 
 // How much of its far fog the game lays over the sky along the lifted view.
@@ -270,12 +314,12 @@ float SkyFogAmount(float4 materials[8], float3 view) {
   return materials[1].w + materials[5].w * height * (1.0 + materials[6].x) / (1.0 + materials[6].x * height);
 }
 
-// The sky under the game's sky color and far fog, as the sky draw lays them:
-// fog is the fog volume's far slice there, scale the scene's fog scale
+// The sky under its color (tint) and the game's far fog, as the sky draw lays
+// them: fog is the fog volume's far slice there, scale the scene's fog scale
 // (m_fogParam[1].y), view lifted.
-float3 SkyTintAndFog(float3 color, float4 fog, float scale, float4 materials[8], float3 view) {
+float3 SkyTintAndFog(float3 color, float3 tint, float4 fog, float scale, float4 materials[8], float3 view) {
   const float amount = SkyFogAmount(materials, view);
-  return color * SkyTint(materials) * (1.0 - (1.0 - fog.a) * amount) + fog.rgb * scale * amount;
+  return color * tint * (1.0 - (1.0 - fog.a) * amount) + fog.rgb * scale * amount;
 }
 
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_SKY_ATMOSPHERE_HLSLI_

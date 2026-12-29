@@ -8,7 +8,7 @@
 // (SkyEnvironmentDirection), filled in the sky draw's command list ahead of
 // the draw (atmosphere/sky/runtime.hpp).
 //
-// Both skies are taken along the lifted view, before the sky color and the
+// Both skies are taken along the lifted view under their sky colors, before the
 // far fog, which they share. The game's is its sky shader's
 // (Sky_Draw_TppBaked): the in-scatter table with its Rayleigh and Mie phases,
 // the overcast gray, the light's level and the flat floor, without the sprite.
@@ -88,6 +88,8 @@ void main(uint3 id: SV_DispatchThreadID) {
     game += max(0.0, lerp(rayleigh, overcast, sky_object_rows[10].x) + mie) * min(1000.0, m_exposure.z * sky_materials[3].w)
             + SKY_FLOOR_COLOR * sky_materials[7].x * m_exposure.z;
   }
+  physical *= SkyTint(sky_values, sky_materials);
+  game *= SkyGameTint(sky_materials);
   // No change where the game's sky has no light to compare with.
   change[id.xy] = all(game > 0.0) ? float4(clamp(physical / game, 0.25, 4.0), 1.0) : 0.0;
 }

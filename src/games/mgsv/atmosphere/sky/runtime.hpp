@@ -59,7 +59,7 @@
 // (atmosphere/clouds/runtime.hpp) and in the environment map's fill.
 namespace mgsv::atmosphere::sky {
 
-// The sky draw's slots for the sky view, Mie view, transmittance and values tables (sky.hlsli).
+// The sky draw's slots for the sky view, Mie view, game transmittance and values tables (sky.hlsli).
 inline constexpr UINT TABLE_SLOT = 4u;
 // The slot past the game's t8 the sky draw reads the environment map at, for
 // the Sky Debug View.
@@ -103,7 +103,7 @@ struct Runtime {
   };
   // Shared with D3D11.
   enum Table : uint8_t {
-    TRANSMITTANCE,
+    GAME_TRANSMITTANCE,
     SKY_VIEW,
     MIE_VIEW,
     VALUES,
@@ -114,9 +114,12 @@ struct Runtime {
   std::array<compute::Pipeline, PASS_COUNT> pipelines;
   uint32_t shader_revision = 0u;
   bool pipelines_ready = false;
+  // The game's air has the same two tables; its transmittance is shared.
+  Microsoft::WRL::ComPtr<ID3D12Resource> transmittance;
   Microsoft::WRL::ComPtr<ID3D12Resource> multiple_scattering;
+  Microsoft::WRL::ComPtr<ID3D12Resource> game_multiple_scattering;
   std::array<compute::SharedInput, TABLE_COUNT> tables;
-  // In the sky draw's order: sky view, Mie view, transmittance, values.
+  // In the sky draw's order: sky view, Mie view, game transmittance, values.
   BoundViews views;
   // What the tables hold, and what the list being recorded will write.
   std::optional<TableConstants> recorded;
@@ -205,7 +208,7 @@ inline bool Prepare(bridge_api::Bridge* bridge) {
           {"sky_multiple_scattering", __sky_multiple_scattering},
           {"sky_view", __sky_view},
       }};
-      constexpr std::array<std::array<UINT, 2>, Runtime::PASS_COUNT> views = {{{0u, 1u}, {1u, 1u}, {2u, 3u}}};
+      constexpr std::array<std::array<UINT, 2>, Runtime::PASS_COUNT> views = {{{0u, 2u}, {2u, 2u}, {4u, 3u}}};
       for (size_t index = 0u; index < shaders.size(); ++index) {
         runtime.pipelines[index] = {};
         runtime.pipelines[index].Create(device12, rendering::live_shaders::Bytes(shaders[index].first, shaders[index].second), views[index][0], views[index][1]);
@@ -216,15 +219,17 @@ inline bool Prepare(bridge_api::Bridge* bridge) {
     }
     if (runtime.multiple_scattering == nullptr) {
       // Twilight values fall below half-float precision.
-      runtime.tables[Runtime::TRANSMITTANCE] = compute::CreateSharedInput(bridge, 256u, 64u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      runtime.tables[Runtime::GAME_TRANSMITTANCE] = compute::CreateSharedInput(bridge, 256u, 64u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.tables[Runtime::SKY_VIEW] = compute::CreateSharedInput(bridge, 192u, 108u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.tables[Runtime::MIE_VIEW] = compute::CreateSharedInput(bridge, 192u, 108u, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      runtime.tables[Runtime::VALUES] = compute::CreateSharedInput(bridge, 3u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      constexpr std::array<Runtime::Table, BOUND_TABLES> bound = {Runtime::SKY_VIEW, Runtime::MIE_VIEW, Runtime::TRANSMITTANCE, Runtime::VALUES};
+      runtime.tables[Runtime::VALUES] = compute::CreateSharedInput(bridge, 4u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      constexpr std::array<Runtime::Table, BOUND_TABLES> bound = {Runtime::SKY_VIEW, Runtime::MIE_VIEW, Runtime::GAME_TRANSMITTANCE, Runtime::VALUES};
       for (size_t index = 0u; index < bound.size(); ++index) {
         bridge_api::Check(bridge->device11->CreateShaderResourceView(runtime.tables[bound[index]].texture.Get(), nullptr, &runtime.views[index]),
                           "Create sky table view");
       }
+      runtime.transmittance = compute::CreateTexture(device12, 256u, 64u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      runtime.game_multiple_scattering = compute::CreateTexture(device12, 32u, 32u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.multiple_scattering = compute::CreateTexture(device12, 32u, 32u, DXGI_FORMAT_R32G32B32A32_FLOAT);
     }
   } catch (const std::exception& error) {
@@ -266,16 +271,20 @@ inline bool Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
     const std::array buffers = {arena->Upload(&constants, sizeof(constants))};
     auto* device12 = bridge->device12.Get();
     const auto image = [](const auto& resource) { return compute::ImageView{.resource = resource.Get()}; };
-    const auto transmittance = image(runtime.tables[Runtime::TRANSMITTANCE].image.resource);
+    const auto transmittance = image(runtime.transmittance);
     const auto multiple_scattering = image(runtime.multiple_scattering);
+    const auto game_transmittance = image(runtime.tables[Runtime::GAME_TRANSMITTANCE].image.resource);
+    const auto game_multiple_scattering = image(runtime.game_multiple_scattering);
     if (!recorded.has_value()) {
-      compute::DispatchPass(device12, dispatch.commands, arena, runtime.pipelines[Runtime::TRANSMITTANCE_PASS], buffers, {}, std::array{transmittance}, 256u, 64u);
+      compute::DispatchPass(device12, dispatch.commands, arena, runtime.pipelines[Runtime::TRANSMITTANCE_PASS], buffers, {},
+                            std::array{transmittance, game_transmittance}, 256u, 64u);
       compute::DispatchPass(device12, dispatch.commands, arena, runtime.pipelines[Runtime::MULTIPLE_SCATTERING_PASS], buffers,
-                            std::array{transmittance}, std::array{multiple_scattering}, 32u, 32u);
+                            std::array{transmittance, game_transmittance}, std::array{multiple_scattering, game_multiple_scattering}, 32u, 32u);
     }
     // Only the sky rows and the first row under the horizon are read: below
     // the horizon the sky draw repeats it.
-    compute::DispatchPass(device12, dispatch.commands, arena, runtime.pipelines[Runtime::VIEW_PASS], buffers, std::array{transmittance, multiple_scattering},
+    compute::DispatchPass(device12, dispatch.commands, arena, runtime.pipelines[Runtime::VIEW_PASS], buffers,
+                          std::array{transmittance, multiple_scattering, game_transmittance, game_multiple_scattering},
                           std::array{image(runtime.tables[Runtime::SKY_VIEW].image.resource), image(runtime.tables[Runtime::MIE_VIEW].image.resource),
                                      image(runtime.tables[Runtime::VALUES].image.resource)},
                           192u, 55u);

@@ -241,7 +241,7 @@ float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_l
     fog.rgb *= m_fogParam[1].y;
   }
   if (as_light) fog.rgb *= m_exposure.z / max(fog_light_exposure, 1e-20);
-  color = SkyTintAndFog(color, fog, 1.0, sky_materials, lifted);
+  color = SkyTintAndFog(color, SkyTint(sky_values, sky_materials), fog, 1.0, sky_materials, lifted);
 
   [branch]
   if (direction.y > 0.0 && cloud_materials[1].w > 0.0) {

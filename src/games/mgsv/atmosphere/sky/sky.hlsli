@@ -7,8 +7,8 @@
 // sprite: the tables computed on D3D12 (atmosphere/sky/runtime.hpp) for the sun
 // and the moon at the game's sky levels, which its exposure and far fog are
 // authored for, and the sun and moon as discs of the game's sprites' size. The
-// weather's flat floor of sky light is kept as a level, in the physical sky's
-// shape. The game's horizon lift, sky color, far fog, dither and tone map stay.
+// weather's flat floor of sky light, horizon lift, far fog, dither and tone map
+// stay, and most of its sky color (SkyTint).
 #include "../../rendering/game_shader_common.hlsli"
 #include "../../tonemap/tonemap.hlsli"
 #include "../fog/fog_read.hlsli"
@@ -23,7 +23,7 @@ Texture2D<float4> g_tex_fog : register(t12);
 // sky_transmittance.cs_6_8.hlsl).
 Texture2D<float4> sky_view : register(t4);
 Texture2D<float4> sky_mie_view : register(t5);
-Texture2D<float4> sky_transmittance : register(t6);
+Texture2D<float4> sky_game_transmittance : register(t6);
 Texture2D<float4> sky_values : register(t7);
 // The sky environment map (sky_environment.cs_5_0.hlsl), for the Sky Debug View.
 Texture2D<float4> sky_environment : register(t9);
@@ -40,10 +40,11 @@ static const float SKY_MOON_LEVEL = 0.5;
 // The share of the moon texture's width its disc covers.
 static const float SKY_MOON_TEXTURE_RADIUS = 0.454;
 
-// The disc of the angular radius around the body that casts the lux, through
-// the air along the view, darkened toward its limb as the cosine of the
-// surface's angle from the view to the power limb. rgb: its light on the
-// pixel; a: the share of the pixel it covers.
+// The disc of the angular radius around the body that casts the lux, darkened
+// toward its limb as the cosine of the surface's angle from the view to the
+// power limb. It shines through the game's air: a low sun through real air has
+// no blue in linear BT.709, so it would clip to yellow, not white. rgb: its
+// light on the pixel; a: the share of the pixel it covers.
 float4 SkyDisc(float3 view, float3 body, float radius, float camera_radius, float lux, float3 limb, float3 color) {
   // Precise at small angles, unlike acos of the dot product. The edge spans
   // two pixels.
@@ -53,7 +54,7 @@ float4 SkyDisc(float3 view, float3 body, float radius, float camera_radius, floa
   const float from_center = min(angle / radius, 1.0);
   const float surface_cosine = sqrt(max(1.0 - from_center * from_center, 1e-8));
   const float solid_angle = 2.0 * SKY_PI * (1.0 - cos(radius));
-  const float3 transmittance = SkyTransmittance(sky_transmittance, g_samplerLinear_Clamp, camera_radius, view.y);
+  const float3 transmittance = SkyTransmittance(sky_game_transmittance, g_samplerLinear_Clamp, camera_radius, view.y).rgb;
   // (limb + 2) / 2 keeps the disc's mean radiance at lux over its solid angle.
   return float4(coverage * lux / solid_angle * pow(surface_cosine, limb) * (limb + 2.0) * 0.5 * color * transmittance, coverage);
 }
@@ -79,9 +80,10 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
 
   const float3 view = SkyLiftedView(normalize(view_ray), materials, g_psScene.m_eyepos.y);
   const float2 discs_lux = sky_values.Load(SKY_VALUES_DISCS).xy;
-  const float camera_radius = sky_values.Load(SKY_VALUES_CAMERA).w;
+  const float camera_radius = sky_values.Load(SKY_VALUES_SUN).w;
   const float3 toward_sun = sky_values.Load(SKY_VALUES_SUN).xyz;
   const float3 toward_moon = -toward_sun;
+  const float3 tint = SkyTint(sky_values, materials);
   const float3 sky = SkyRadiance(sky_view, sky_mie_view, sky_values, g_samplerLinear_Clamp, materials[7].x, view);
 
   // The moon's photo, normalized to its mean, on a disc facing the camera
@@ -115,9 +117,9 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   // shown below its beam's level stays as it is until they dim the beam under
   // it.
   const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
-  const float3 air = SkyTintAndFog(min(sky * g_psScene.m_exposure.z, 65504.0), fog, g_psScene.m_fogParam[1].y, materials, view);
+  const float3 air = SkyTintAndFog(min(sky * g_psScene.m_exposure.z, 65504.0), tint, fog, g_psScene.m_fogParam[1].y, materials, view);
   const float beams = dot(sun_disc.rgb + moon_disc.rgb, 1.0) / max(dot(discs, 1.0), 1e-20) * SkyBeamShare(sprite.a * (1.0 - (1.0 - fog.a) * SkyFogAmount(materials, view)));
-  float3 color = air + min(discs * g_psScene.m_exposure.z, 65504.0) * SkyTint(materials) * min(beams, 1.0);
+  float3 color = air + min(discs * g_psScene.m_exposure.z, 65504.0) * tint * min(beams, 1.0);
   // The beams over the pixel's light.
   float beams_share = (1.0 - saturate(dot(air, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beams, 1.0);
 
