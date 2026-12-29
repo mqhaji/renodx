@@ -125,3 +125,7 @@ The buttons under the probe's entry in the Add-ons tab freeze one draw or chain,
 - **Capture reflection resolve** belongs to the retired D3D11 reflections. Use `Stability` for the current ones.
 
 `RunStabilityFixture` is an export that checks the capture code in a separate process, on hardware and WARP, without the game.
+
+## Offline tools
+
+The offline Python and PowerShell scripts for shader verification and the engine reference notes in [../mgsv/notes/README.md](../mgsv/notes/README.md) live under [tools/README.md](tools/README.md), so all development scripts stay out of `src/games/mgsv/` and are removed together with this add-on before an upstream pull request.
