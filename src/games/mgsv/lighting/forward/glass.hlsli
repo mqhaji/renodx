@@ -47,8 +47,6 @@ Texture2D<float4> scene_behind : register(t21);
 static const float OPEN_AIR_CUBE_SKY = 0.37;
 // The least that glass reflects head on: 4% at each side of a pane.
 static const float GLASS_F0 = 0.04;
-// A lamp's radius in meters. The game stores none.
-static const float LAMP_RADIUS = 0.1;
 
 struct GlassInput {
   float4 position : SV_Position;
@@ -72,14 +70,6 @@ float2 GetLightFactors(float3 normal, float3 light_direction, float3 eye_directi
   const float HN = max(dot(normalize(light_direction - eye_direction), normal), 0.0001);
   const float4 factors = lit(LN, HN, specular_power);
   return float2(factors.y, factors.y * factors.z);
-}
-
-// The mirrored image of a round light over what a white surface that faces it shows. radius:
-// the light's, and width: a pixel's across the mirrored directions, both in radians.
-float GetMirroredLight(float3 mirror, float3 light_direction, float radius, float width) {
-  const float3 offset = mirror - light_direction;
-  const float variance = 0.25 * (radius * radius + width * width);
-  return exp(-0.5 * dot(offset, offset) / variance) / (2.0 * variance);
 }
 
 // GetFresnelSpecularFactor: Schlick's approximation.

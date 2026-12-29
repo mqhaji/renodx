@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#ifndef RENODX_GAMES_MGSV_ENGINE_FIRE_MATERIALS_HPP_
-#define RENODX_GAMES_MGSV_ENGINE_FIRE_MATERIALS_HPP_
+#ifndef RENODX_GAMES_MGSV_ENGINE_PARTICLE_MATERIALS_HPP_
+#define RENODX_GAMES_MGSV_ENGINE_PARTICLE_MATERIALS_HPP_
 
 #include <windows.h>
 
@@ -19,19 +19,21 @@
 #include "build.hpp"
 #include "image.hpp"
 
-// Tells the self-lit particle shaders which particles are flames and embers. The
+// Tells the particle shaders which particles are flames, embers and shards of glass. The
 // engine sets up a particle's material when its effect loads. Two kinds of node
 // give off light: FxDynamicLuminanceMaterialNode has a brightness on the screen
 // and is the only user of the _DL shaders, FxConstantMaterialNode has a luminance
 // in cd/m2. The hooks recognize fire by the material's texture and bind what the
 // shaders need as one more material constant. Other materials share the shaders
 // of the second kind and would not set that constant, so its flames get the _DL
-// shaders.
-namespace mgsv::engine::fire_materials {
+// shaders. TppLiquidMaterial2Node draws shards as it draws splashes, and leaves a
+// value of its fourth constant at 0. Shards are marked there.
+namespace mgsv::engine::particle_materials {
 
 inline constexpr std::array REQUIRED_ENTRIES = {
     engine::Entry::FX_SELF_LIT_SETUP_MATERIAL,
     engine::Entry::FX_CONSTANT_SETUP_MATERIAL,
+    engine::Entry::FX_LIQUID_SETUP_MATERIAL,
     engine::Entry::FX_GET_SHADER_POOL,
     engine::Entry::FX_CREATE_TEXTURE_OBJECT,
     engine::Entry::FX_MATERIAL_BIND_SHADER,
@@ -169,6 +171,12 @@ inline constexpr std::array EMBER_TEXTURES = {
     EmberTexture{.path = 0x10F41D7436508u, .brightest = 0.925f},                   // splash/fx_splfir01_iy_alp
 };
 
+// The textures of all 24 liquid materials that are shards of glass.
+inline constexpr std::array<uint64_t, 2> SHARD_TEXTURES = {
+    0x29D169C677B44u,  // dust/fx_dstgls06n_ks_alp_clp
+    0x2B01C666376E9u,  // dust/fx_dstgls06n_ts_alp_clp
+};
+
 // A shader of FxConstantMaterialNode and its _DL versions, without and with the
 // fog volume. They take the same vertices and have the same pixel shader.
 struct ShaderVersions {
@@ -195,6 +203,7 @@ struct HookState {
   std::shared_mutex mutex;
   SetupMaterial setup_self_lit = nullptr;
   SetupMaterial setup_constant = nullptr;
+  SetupMaterial setup_liquid = nullptr;
   GetShaderPool get_shader_pool = nullptr;
   CreateTextureObject create_texture_object = nullptr;
   BindShader bind_shader = nullptr;
@@ -224,10 +233,19 @@ struct Setup {
 };
 static thread_local Setup current_setup;
 
+// Likewise a TppLiquidMaterial2Node's set-up.
+struct LiquidSetup {
+  bool running = false;
+  bool glass = false;
+};
+static thread_local LiquidSetup current_liquid_setup;
+
 // The game's _DL shaders read constants 0, two exposure values and the brightness
 // at each, and 1, the frames of an animated texture.
 inline constexpr int BRIGHTNESS_SLOT = 0;
 inline constexpr int FIRE_SLOT = 2;
+// A liquid's fourth constant: the bias, power and scale of its reflection, and 0.
+inline constexpr int LIQUID_REFLECTION_SLOT = 3;
 
 static bool __fastcall HookCreateTextureObject(void* manager, void* texture, const uint64_t* path) {
   const CallScope scope;
@@ -236,6 +254,8 @@ static bool __fastcall HookCreateTextureObject(void* manager, void* texture, con
     current_setup.flame = (flame != FLAME_TEXTURES.end() ? &*flame : nullptr);
     const auto ember = std::ranges::find(EMBER_TEXTURES, *path & PATH_MASK, &EmberTexture::path);
     current_setup.ember = (ember != EMBER_TEXTURES.end() ? &*ember : nullptr);
+  } else if (current_liquid_setup.running && std::ranges::find(SHARD_TEXTURES, *path & PATH_MASK) != SHARD_TEXTURES.end()) {
+    current_liquid_setup.glass = true;
   }
   return hooks.create_texture_object(manager, texture, path);
 }
@@ -262,6 +282,10 @@ static int __fastcall HookBindShader(void* material, void* shader, void* fogged_
 
 static int __fastcall HookBindParameter(void* material, int slot, const float* value) {
   const CallScope scope;
+  if (current_liquid_setup.glass && slot == LIQUID_REFLECTION_SLOT) {
+    alignas(16) const std::array reflection = {value[0], value[1], value[2], GLASS_MATERIAL_MARK};
+    return hooks.bind_parameter(material, slot, reflection.data());
+  }
   if (current_setup.constant && current_setup.material != nullptr) {
     // An FxConstantMaterialNode has the texture's frames in constant 0.
     ++slot;
@@ -331,10 +355,18 @@ static void __fastcall HookSetupConstant(uint8_t* setup_info, void* properties) 
   SetUpMaterial(hooks.setup_constant, true, setup_info, properties);
 }
 
+static void __fastcall HookSetupLiquid(uint8_t* setup_info, void* properties) {
+  const CallScope scope;
+  current_liquid_setup = {.running = true};
+  hooks.setup_liquid(setup_info, properties);
+  current_liquid_setup = {};
+}
+
 inline auto GetFunctions() {
   return std::array{
       renodx::utils::detour::Function(&hooks.setup_self_lit, HookSetupSelfLit),
       renodx::utils::detour::Function(&hooks.setup_constant, HookSetupConstant),
+      renodx::utils::detour::Function(&hooks.setup_liquid, HookSetupLiquid),
       renodx::utils::detour::Function(&hooks.create_texture_object, HookCreateTextureObject),
       renodx::utils::detour::Function(&hooks.bind_shader, HookBindShader),
       renodx::utils::detour::Function(&hooks.bind_parameter, HookBindParameter),
@@ -349,11 +381,12 @@ inline void OnInitDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::hooks.mutex);
   if (internal::hooks.installed) return;
   if (!engine::Verified(REQUIREMENT)) {
-    reshade::log::message(reshade::log::level::warning, "MgsvFire: the effect material entries did not verify; fire keeps the game's brightness.");
+    reshade::log::message(reshade::log::level::warning, "MgsvParticles: the effect material entries did not verify; fire keeps the game's brightness.");
     return;
   }
   internal::hooks.setup_self_lit = reinterpret_cast<internal::SetupMaterial>(engine::Address(engine::Entry::FX_SELF_LIT_SETUP_MATERIAL));
   internal::hooks.setup_constant = reinterpret_cast<internal::SetupMaterial>(engine::Address(engine::Entry::FX_CONSTANT_SETUP_MATERIAL));
+  internal::hooks.setup_liquid = reinterpret_cast<internal::SetupMaterial>(engine::Address(engine::Entry::FX_LIQUID_SETUP_MATERIAL));
   internal::hooks.get_shader_pool = reinterpret_cast<internal::GetShaderPool>(engine::Address(engine::Entry::FX_GET_SHADER_POOL));
   internal::hooks.create_texture_object = reinterpret_cast<internal::CreateTextureObject>(engine::Address(engine::Entry::FX_CREATE_TEXTURE_OBJECT));
   internal::hooks.bind_shader = reinterpret_cast<internal::BindShader>(engine::Address(engine::Entry::FX_MATERIAL_BIND_SHADER));
@@ -361,11 +394,11 @@ inline void OnInitDevice(reshade::api::device* device) {
   try {
     renodx::utils::detour::Install(internal::GetFunctions());
   } catch (const std::system_error&) {
-    reshade::log::message(reshade::log::level::warning, "MgsvFire: effect material hook installation failed; fire keeps the game's brightness.");
+    reshade::log::message(reshade::log::level::warning, "MgsvParticles: effect material hook installation failed; fire keeps the game's brightness.");
     return;
   }
   internal::hooks.installed = true;
-  reshade::log::message(reshade::log::level::info, "MgsvFire: installed the effect material hooks.");
+  reshade::log::message(reshade::log::level::info, "MgsvParticles: installed the effect material hooks.");
 }
 
 inline void Detach() {
@@ -374,7 +407,7 @@ inline void Detach() {
   try {
     renodx::utils::detour::Uninstall(internal::GetFunctions());
   } catch (const std::system_error&) {
-    reshade::log::message(reshade::log::level::warning, "MgsvFire: effect material hook removal failed.");
+    reshade::log::message(reshade::log::level::warning, "MgsvParticles: effect material hook removal failed.");
     return;
   }
   while (internal::calls_in_flight.load(std::memory_order_acquire) != 0u) {
@@ -383,6 +416,6 @@ inline void Detach() {
   internal::hooks.installed = false;
 }
 
-}  // namespace mgsv::engine::fire_materials
+}  // namespace mgsv::engine::particle_materials
 
-#endif  // RENODX_GAMES_MGSV_ENGINE_FIRE_MATERIALS_HPP_
+#endif  // RENODX_GAMES_MGSV_ENGINE_PARTICLE_MATERIALS_HPP_

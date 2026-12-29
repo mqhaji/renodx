@@ -70,7 +70,7 @@ ParticleOutput DrawParticle(float4 particle, float2 pixel, float view_z, bool ad
     return output;
   }
   // The game's additive blending does not read alpha. Mod edit: flames that add draw
-  // with the blending that covers (engine/fire_materials.hpp), which adds at alpha 0.
+  // with the blending that covers (engine/particle_materials.hpp), which adds at alpha 0.
   const float2 cover = additive ? 0.0 : particle.a * fade;
   output.color = float4(particle.rgb * (particle.a * fade.x), cover.x);
   output.color_sub = float4(particle.rgb * (particle.a * fade.y), cover.y);

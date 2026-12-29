@@ -8,11 +8,13 @@
 static const int MGSV_REFLECTION_UNAVAILABLE = 0;
 static const int MGSV_REFLECTION_ENHANCED = 255;
 
-// What engine/fire_materials.hpp puts in w of a flame's third material constant,
+// What engine/particle_materials.hpp puts in w of a flame's third material constant,
 // below zero where the game states the flame's light in cd/m2.
 // The game has no such value, so without the hook no particle passes for a flame.
 #define FLAME_MATERIAL_MARK 1650.f
 #define EMBER_MATERIAL_MARK 1343.f  // Likewise of an ember.
+// Likewise in w of the fourth constant of a liquid that is a shard of glass, where the game has 0.
+#define GLASS_MATERIAL_MARK 1.f
 
 struct ShaderInjectData {
   float tone_map_type;

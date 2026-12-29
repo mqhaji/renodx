@@ -176,9 +176,10 @@ enum class Entry : uint8_t {
   // (engine/river_scroll.hpp).
   RIVER_SCROLL_UPDATE,
   WEATHER_RAIN_STRENGTH,
-  // The materials of particles that give off light (engine/fire_materials.hpp).
+  // The materials of particles (engine/particle_materials.hpp).
   FX_SELF_LIT_SETUP_MATERIAL,
   FX_CONSTANT_SETUP_MATERIAL,
+  FX_LIQUID_SETUP_MATERIAL,
   FX_GET_SHADER_POOL,
   FX_CREATE_TEXTURE_OBJECT,
   FX_MATERIAL_BIND_SHADER,
@@ -363,9 +364,10 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::TERRAIN_DECAL_SET_INPUT_RETURN, .name = "fox::gr::dg::plugins::TerrainRendering::TerrainDecalDrawOnJob: return from SetInputBuildParameters", .rva = 0x2755CAu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
     {.entry = Entry::RIVER_SCROLL_UPDATE, .name = "tpp::ef::PrimRiverModelUvScrollParam::Update", .rva = 0x6E9110u, .bytes = "40 53 48 83 EC 40 0F 28 C1 0F 29 74 24 30 F3 0F 10 35 ?? ?? ?? ?? 48 8B D9 F3 0F 59 41 10"},
     {.entry = Entry::WEATHER_RAIN_STRENGTH, .name = "tpp::ef::Utility::GetWeatherRainStrength", .rva = 0x6ADD80u, .bytes = "48 83 EC 28 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 35 F3 0F 10 88 D8 0E 00 00 0F 57 D2 F3 0F 5C 0D"},
-    // The materials of particles that give off light (engine/fire_materials.hpp).
+    // The materials of particles (engine/particle_materials.hpp).
     {.entry = Entry::FX_SELF_LIT_SETUP_MATERIAL, .name = "fox::fx::DynamicLuminanceMaterial: the material node's set-up", .rva = 0x1B519C0u, .bytes = "48 8B C4 55 57 41 54 41 56 41 57 48 8D 68 A1 48 81 EC 00 01 00 00 48 C7 45 B7 FE FF FF FF 48 89 58 18"},
     {.entry = Entry::FX_CONSTANT_SETUP_MATERIAL, .name = "fox::fx::ConstantMaterial: the material node's set-up", .rva = 0x1B4E1C0u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 A0 48 81 EC 60 01 00 00 48 C7 45 B0 FE FF FF FF 48 89 58 18"},
+    {.entry = Entry::FX_LIQUID_SETUP_MATERIAL, .name = "tpp::ef::TppLiquidMaterial2: the material node's set-up", .rva = 0x7927A0u, .bytes = "48 8B C4 55 56 57 41 54 41 55 41 56 41 57 48 8D 68 88 48 81 EC 40 01 00 00 48 C7 44 24 78 FE FF FF FF 48 89 58 18"},
     {.entry = Entry::FX_GET_SHADER_POOL, .name = "fox::fx::ShaderPoolManager::GetInstance", .rva = 0x1B1FA30u, .bytes = "48 8B 05 ?? ?? ?? ?? C3"},
     {.entry = Entry::FX_CREATE_TEXTURE_OBJECT, .name = "fox::fx::TextureManager::CreateTextureObject", .rva = 0x1B203B0u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 70 4D 8B E8"},
     {.entry = Entry::FX_MATERIAL_BIND_SHADER, .name = "fox::fx::MaterialObjectBase::BindShader", .rva = 0x1B20A30u, .bytes = "0F B7 44 24 28 48 89 51 18 0F B6 51 3E 80 E2 01 4C 89 41 20 48 C7 41 28 00 00 00 00 66 44 89 49 3A 66 89 41 3C E9"},
@@ -449,6 +451,8 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x625, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_SHADER},
     Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x70F, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_PARAMETER},
     Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x765, .displacement = 1u, .length = 5u, .target = Entry::FX_SET_NODE_DATA},
+    Reference{.source = Entry::FX_LIQUID_SETUP_MATERIAL, .instruction = 0x5A3, .displacement = 1u, .length = 5u, .target = Entry::FX_CREATE_TEXTURE_OBJECT},
+    Reference{.source = Entry::FX_LIQUID_SETUP_MATERIAL, .instruction = 0x88A, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_PARAMETER},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight

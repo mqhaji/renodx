@@ -14,7 +14,7 @@
 //
 // The game gives them a brightness on the screen, whatever the exposure: the vertex
 // shader divides by it. Mod edit: flames, fireballs and embers give off the light of real
-// ones instead (effects/fire.hlsli). engine/fire_materials.hpp tells which particles they are,
+// ones instead (effects/fire.hlsli). engine/particle_materials.hpp tells which particles they are,
 // and draws the flames whose light the game states in cd/m2 with these shaders too.
 
 #include "../../shared.h"

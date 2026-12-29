@@ -56,7 +56,6 @@
 #include "effects/fire.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
-#include "engine/fire_materials.hpp"
 #include "engine/fxaa.hpp"
 #include "engine/game_frame.hpp"
 #include "engine/image.hpp"
@@ -64,6 +63,7 @@
 #include "engine/local_lights.hpp"
 #include "engine/module_check.hpp"
 #include "engine/motion_vectors.hpp"
+#include "engine/particle_materials.hpp"
 #include "engine/post_filter.hpp"
 #include "engine/render_targets.hpp"
 #include "engine/river_scroll.hpp"
@@ -466,7 +466,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::level_of_detail::REQUIREMENT,
                  mgsv::engine::sky_state::REQUIREMENT,
                  mgsv::engine::river_scroll::REQUIREMENT,
-                 mgsv::engine::fire_materials::REQUIREMENT,
+                 mgsv::engine::particle_materials::REQUIREMENT,
              }) {
           if (mgsv::engine::Verified(requirement)) continue;
           unavailable.append(unavailable.empty() ? "" : ", ").append(requirement.feature);
@@ -542,7 +542,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       break;
     case DLL_PROCESS_DETACH:
-      mgsv::engine::fire_materials::Detach();
+      mgsv::engine::particle_materials::Detach();
       mgsv::engine::river_scroll::Detach();
       mgsv::engine::sky_state::Detach();
       mgsv::engine::shadow_range::Detach();
@@ -634,7 +634,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   // before the engine runs its check and creates its first target.
   UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::engine::module_check::OnInitDevice);
   UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::engine::render_targets::OnInitDevice);
-  UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::engine::fire_materials::OnInitDevice);
+  UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::engine::particle_materials::OnInitDevice);
   UseEvent<reshade::addon_event::destroy_device>(fdw_reason, mgsv::engine::render_targets::OnDestroyDevice);
   UseEvent<reshade::addon_event::init_device>(fdw_reason, mgsv::lighting::shadows::screen_space::OnInitDevice);
   UseEvent<reshade::addon_event::destroy_device>(fdw_reason, mgsv::lighting::shadows::screen_space::OnDestroyDevice);

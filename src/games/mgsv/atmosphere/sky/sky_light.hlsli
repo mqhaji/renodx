@@ -16,6 +16,8 @@ Texture2D<float> cloud_shadow_map : register(t19);
 
 // The sky environment map's texels per radian, about.
 static const float SKY_TEXELS_PER_RADIAN = 72.0;
+// A lamp's radius in meters. The game stores none.
+static const float LAMP_RADIUS = 0.1;
 
 // The sky along a direction, y up, over a width in radians, in exposed light.
 float3 ReadSky(float3 direction, float width) {
@@ -38,6 +40,14 @@ float3 SkyLevelLight(Texture2D<float4> sky_level) {
 // faces up is what its light probes let through of the sky's.
 float GetSkyOpenness() {
   return saturate(dot(g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz, 1.0) * g_psScene.m_exposure.z / max(dot(SkyLevelLight(sky_level), 1.0), 1e-6));
+}
+
+// The mirrored image of a round light over what a white surface that faces it shows. radius:
+// the light's, and width: a pixel's across the mirrored directions, both in radians.
+float GetMirroredLight(float3 mirror, float3 light_direction, float radius, float width) {
+  const float3 offset = mirror - light_direction;
+  const float variance = 0.25 * (radius * radius + width * width);
+  return exp(-0.5 * dot(offset, offset) / variance) / (2.0 * variance);
 }
 
 // The share of light that a drop of water reflects (Schlick), 2% of it head on.

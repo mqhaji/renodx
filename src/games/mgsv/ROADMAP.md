@@ -20,7 +20,7 @@ The order follows what each item needs from the others; the map behind it is in 
 
 **Next, in this order (2026-12-28):**
 
-1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, shards and the glass that metallic archaea cover, which ends the fixes for forward-drawn surfaces.
+1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, the effects' glass models and the glass that metallic archaea cover, which ends the fixes for forward-drawn surfaces.
 2. **[Coverage](#coverage)**: the situations, settings and graphics cards nobody has run yet. The mod changes most of the frame and has been tested on one computer.
 3. **[Exposure and bloom](#exposure-and-bloom)**. They are visible in every frame, and stages 5 and 8 are simpler once the scene is stored without the exposure.
 4. **[Stage 7's trials](#stage-7-the-scene-on-d3d12)**, which run outside the game and decide whether the traced stages are affordable. Stage 5's offline study can run beside them.
@@ -89,7 +89,7 @@ How each lighting method treats these surfaces is in the design: [raster](docs/D
 
 The sky, the fog and the light on the ground are the mod's, but [surfaces the game draws forward](#surfaces-the-game-draws-forward) take some of the game's light, so the two can disagree in one picture. These fixes are for the raster method and need no traced scene. Daylight that matches the ground's, sun shadows on all lit particles and reflections on glass and liquids are built ([design](docs/DESIGN.md#45-forward-drawn-surfaces)).
 
-- **Reflections on the last glass.** The shards of broken glass (`Prim_TppFxGlassMat*`) and the glass that metallic archaea cover (`MetalicBacteriaGlass`) still mirror the game's cubes. They take the method of the other glass. A screen trace is not planned for them. **Gate:** shards agree with the window they came from.
+- **Reflections on the last glass.** The glass models of effects (`Prim_TppFxGlassMat*`) and the glass that metallic archaea cover (`MetalicBacteriaGlass`) still mirror the game's cubes. They take the method of the other glass. A screen trace is not planned for them. The shards that fly from a shot window are drawn by the liquid shaders and are done. **Gate:** the pieces agree with the window they came from.
 
 ## Coverage
 
@@ -100,7 +100,7 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 - **Frame generation.** A change of the game's resolution while a generator exists, the windowed modes, cutscenes, and SDR output with FSR.
 - **Reconstruction.** Death and reload, display changes, and transitions into thermography and other special views.
 - **Story missions.** The prologue is the only one tested. Its cutscenes, lights and fires differ from free roam, and others may too.
-- **Forward-drawn surfaces.** Glass at Mother Base, in the helicopter and in the ACC, steam, the marsh, wind-blown sand under a closed sky, lit forward models, blood, splashes under a roof, candles, and story fires after the prologue.
+- **Forward-drawn surfaces.** Glass at Mother Base, in the helicopter and in the ACC, steam, the marsh, wind-blown sand under a closed sky, lit forward models, blood and shards of glass at night, splashes under a roof, candles, and story fires after the prologue.
 - **Water.** Three of the six river shaders have been seen drawing: the model with ripples, and the two-layer river with ripples and its overlay. The others log their first draw.
 - **Shadows.** The shadowed spotlight variants other than the one at Mother Base's lamps.
 - **Tunnels.** The terrain's shadow on the ground and in the fog takes the terrain as unbroken, and the engine cuts holes in it for tunnels. Whether a tunnel's mouth is shaded wrongly has not been looked at.
