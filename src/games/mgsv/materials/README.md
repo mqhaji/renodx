@@ -1,123 +1,131 @@
-# Material inputs and BRDF conversion
+# Materials
 
-This folder records the cube-free color of the materials that bake a cube map into albedo, and translates the available specular parameters for enhanced reflections. It does not replace every native lighting model. Direct lighting, wrapped diffuse/translucency and skin scattering still have their own native calculations, and water and glass, which are drawn forward, have ports of their own. A normalized reflection BRDF alone does not make the entire frame physically based.
+How the game stores a surface, how the mod reads it, and the BRDF the enhanced lighting uses. The code here records the true color of materials that bake a cube map into their albedo, decodes a pixel into one material record, and wets surfaces in rain. The sun's and lamps' light keeps the game's lighting model, and glass and water have ports of their own.
 
-## Follow the data
+## Constraints
 
-1. **Load assets and select a technique.** Models supply material parameter arrays and textures. The CPU selects the shader technique, including applicable preblended-reflection variants. Terrain separately supplies material selection, weights, indices, and packed textures. The global material palette is a texture asset loaded by `ShaderTextures::SetMaterialTexture`.
-2. **Pack technique-specific constants.** `ShaderTechnique::BuildPackedParameter` maps source parameter components to the technique's float4 registers. `MaterialResource::BindParameter` updates those mapped components. `CommandBuffer::SetMaterial` binds the selected shader, packs its constants into pixel b4, and binds its textures. A b4 offset has meaning only within that technique; it is not a universal material structure.
-3. **Evaluate material shaders.** SRM textures, artist constants, layers, dirt, incidence color, and family-specific code produce the three native G-buffer outputs. Some material shaders also bake a local cubemap into their albedo output. These results are already processed; sampling the source SRM again would discard those adjustments.
-4. **Record cube materials.** Most material shaders run as the game compiled them, and their albedo is already free of baked light. The 59 ports in `native/` are the shaders that add a local cube map to albedo. Each keeps its native outputs and also writes a record: the color it would have written without the cube, how much of it is the cover of a lamp, the three values it did write, and its depth. They are written after the source embedded in the game's shaders: `native/material_steps.hlsli` has the steps of its material graphs, `native/blin.hlsli` chains them into the standard material (55 shaders) and `native/metallic_bacteria.hlsli` into the one that metallic archaea spread over (three), with a file per shader that defines the steps it has. The burning material is a single file. `material_capture.hlsli` holds their entry point, which writes the record. Later writers never update a record, and the G-buffer itself is never altered. `material_record.hlsli` decides what a cube record means. No record, or a record left by a surface that is no longer visible, means the visible albedo needs no correction. A record whose albedo still matches within one UNORM code supplies the cube-free color. A record whose albedo was changed afterwards, for example by a decal, leaves the cube's remaining share unknown, and that pixel keeps native reflections. A record belongs to the visible surface when its depth matches exactly, or, for a cube draw that does not write depth, when all three stored values still match. The two rain ports carry a matching record to the wet values. They read copies of the records made just before the rain draw, because that draw writes the originals.
-5. **Decode the material once.** `material_record.hlsli` turns a pixel's final native albedo, normal and material values into the material record: linear albedo without a baked cube where a record allows (and a flag where it is unknown), the view normal, the native material values and the material ID. `LoadSpecularMaterial` adds RGB normal-incidence reflectance, isotropic GGX roughness and the separate native reflection multiplier from the palette associated with that scene's submitted specular allocation. A lamp or reflector with a colored cover (six of the ports) is one surface to the game, whose palette entry is the reflector's metal: where the cover's mask is opaque the reflectance is that of plastic, and where it is clear the metal's is tinted by the cover's color. The diffuse hand-off decodes each pixel once and writes what the reflection trace and resolve consume; they do not reinterpret the native channels independently. The diffuse trace and its filters decode only the hand-off's normal copies. The diffuse copy before skin scattering and the deferred composition ports use the same decode. A ray hit is to fill the same record from mesh data.
-6. **Keep lighting separate from material data.** The late scene is decoded from extended sRGB to linear incoming-radiance estimates. The saved environment image contains already shaded light, not raw probes or material parameters. Composition replaces its contribution once. See the [reflection pipeline](../lighting/reflections/README.md) for its fallback and visibility rules.
+- **One decode.** Every enhanced pass reads a surface through `material_record.hlsli`. Do not interpret the channels anew in a pass.
+- **Material values stay the game's.** No material is given another color, reflectance or class because of how it looks. That needs a list of what uses the material first.
+- **Read the final G-buffer.** Material shaders, dirt, decals and rain have already changed it. Sampling the source textures again discards that, and applying it twice is as wrong.
+- **A field means what its writer put there.** Channel uses differ between shader families, and nothing tells metals from paint but the palette. Do not infer a class or an index of refraction from brightness.
+- **Lit color is not material data.** The game's environment light, floor reflections and wet cube are already shaded and cannot be turned back into incoming light.
+- **Report a missing shader variant** instead of guessing its layout.
+
+## From asset to pixel
+
+1. **Technique.** Models bring parameters and textures, and the CPU picks the shader technique, including those with a baked reflection. Terrain brings its own selection, weight and packed textures. The palette is a texture of 256 materials.
+2. **Constants.** Parameters are packed into pixel b4 for that technique only; an offset in b4 has no meaning elsewhere.
+3. **Material shader.** SRM textures, artist constants, layers and dirt give three G-buffer outputs. Some shaders also add a local cube map to albedo.
+4. **Cube materials.** The 59 shaders that do so are ported in `native/`. Each keeps its outputs and also writes a record: its color without the cube, how much of it is a lamp's cover, what it wrote, and its depth. The other G-buffer shaders run unchanged, since their albedo has no light in it.
+5. **The material record.** Linear albedo without a cube (with a flag where that is unknown), view normal, the game's material values and the material ID. `LoadSpecularMaterial` adds reflectance, GGX roughness and the reflection multiplier from the palette.
+
+**When a cube record counts.** It belongs to the visible surface when its depth matches exactly, or, for a draw without depth, when all three stored values do. If the albedo still matches within one step it gives the cube-free color. If a decal changed the albedo afterwards, the cube's share is unknown and the pixel keeps the game's reflection. Without a record the albedo needs no correction. The two rain ports carry records over to the wet values, reading copies because the draw writes the originals.
+
+**Covers.** A lamp or reflector with a colored cover (six ports) is one surface to the game, whose palette entry is the reflector's metal. Where the cover is opaque it reflects like plastic, and where it is clear the metal is tinted by it.
+
+The ports follow the game's embedded source: `native/material_steps.hlsli` has the steps of its material graphs, `native/blin.hlsli` chains them into the standard material (55 shaders) and `native/metallic_bacteria.hlsli` into the archaea's (three); the burning material is one file. `material_capture.hlsli` writes the record.
 
 ## Packed fields
 
-The following are shader-visible RGBA channels, after any view conversion. BGRA readback byte order is different. The material and palette inputs are data: do not apply an sRGB decode to them. Native albedo is sampled through an sRGB view; captured clean color is linear.
+RGBA as a shader sees them; BGRA readback differs. Material and palette are data without sRGB. Albedo is read through its sRGB view.
 
-| Input | Meaning and source | Use in the enhanced opaque reflection model |
+| Input | Meaning | Use |
 |---|---|---|
-| Material R | Final native roughness after the material shader and later wet/decal changes | One input to the native power-width conversion |
-| Material G | Native specular/reflection multiplier | Applied once, separately from RGB F0; some special shaders bake a view/light-dependent adjustment here |
-| Material B | Normalized 8-bit palette index | Rounded to the nearest entry in the 256-entry palette |
-| Material A | Native translucency/material-specific output | Preserved for native lighting; not a metallic value or a general transmission BSDF |
-| Normal RGB | View normal encoded as `(Nx/2+1/2, Ny/2+1/2, sqrt(Nz/2+1/2))` | Decoded for the reflection frame |
-| Normal A | `CalcedReflectionTh`, often derived from SRM B and material-specific reflection code | Not used as a second roughness channel; it is not universal roughness |
-| Palette row 0 RGB | Native `SPECULER_COLOR` | Specular tint multiplied by the authored F0 |
-| Palette row 0 A | Native `TANSLUCENT` | Native wrapped diffuse/translucency; not specular roughness |
-| Palette row 1 R | Native `F0` | Authored scalar normal-incidence reflectance |
-| Palette row 1 G | Native `Roughness_Threshold`: in the cube materials with `_fvr` in their names, whose cube fades as roughness grows, the roughness where it is weakest; no audited deferred light reads it | Not used |
-| Palette row 1 B | Native `ReflectionDependDiffuse`, 0.9 for most metals: the part of albedo that a cube material replaces with its cube, which the lights then light like albedo; no audited deferred light reads it | Not used; the sky's openness per color channel does this for the sky's reflection |
-| Palette row 1 A | Native `ANISO_ROUGHNESS` | Second input to native specular width; must not be ignored |
-| Native `g_lut1` | 64×64 Fresnel lookup | Native consumers retain it; enhanced GGX evaluates Schlick from authored F0 |
-| Native `g_lut2` | 64×16×16 power lookup | Native direct-light consumers use both roughness inputs; its captured values inform the analytical conversion |
+| Material R | Final roughness, after wetness and decals | First roughness input |
+| Material G | Specular multiplier; some shaders bake a view-dependent factor into it | Applied once, apart from F0 |
+| Material B | Palette index, which the engine calls `MaterialID` | Nearest of 256 entries |
+| Material A | Translucency or a material's own value | Kept for the game's lighting; not metalness or transmission |
+| Normal RGB | `(Nx/2+1/2, Ny/2+1/2, sqrt(Nz/2+1/2))` in view space | Decoded |
+| Normal A | `CalcedReflectionTh`, often from SRM B | Not a second roughness; not used |
+| Palette row 0 RGB, A | `SPECULER_COLOR`; `TANSLUCENT` | Tint times F0; the game's wrapped diffuse |
+| Palette row 1 R | `F0` | Reflectance at normal incidence |
+| Palette row 1 G, B | `Roughness_Threshold`, `ReflectionDependDiffuse` | Used only by cube materials, in their baking; no deferred light reads them |
+| Palette row 1 A | `ANISO_ROUGHNESS` | Second roughness input; it must not be ignored |
+| `g_lut1` | 64x64 Fresnel table, Schlick within one step | The game's lights; ours evaluate Schlick |
+| `g_lut2` | 64x16x16 highlight table over `(NoH², roughness², aniso roughness²)` | The game's lights |
 
-The palette index also tells foliage apart: at the Afghanistan hillside, index 43 marked every grass, bush and tree-leaf pixel and nothing else (checked with a debug marker in game, 2026-12-08), and the diffuse gather treats it as foliage. In the same frames Material A was about 0.4 on tree leaves and 0 on grass and bushes.
+- **Foliage** is index 43: every grass, bush and tree-leaf pixel at the Afghanistan hillside and nothing else.
+- **Skin** is 10 and 110: the diffuse copy marks them in its alpha, and the scatter passes blur only those pixels.
+- **Hair** has no marker. Its two shaders write a highlight for the current view and light into Material G, so its reflection rate holds only from the camera, and a ray that hits hair must know it from the mesh.
 
-The engine treats the palette index as a material ID (its shaders name Material B `MaterialID`): the diffuse copy before skin scattering marks IDs 10 and 110 as skin in its alpha (ported in `lighting/indirect/CopyBuffer_0xD71E843E.ps_5_0.hlsl`), and the two scattering passes blur only pixels with that mark (read in their bytecode, 0x6DAF0C4A and 0xB2601810). Hair has no marker. The two `fox3ddf_hair` shaders write an anisotropic highlight for the current view and the main light into Material G (embedded source of 0x44D87FFC and 0x7F96745B), so their reflection rate is right only from the camera; a ray that hits hair has to know it from the mesh's shader.
+### Shader families
 
-The ordinary `fox3ddf_blin` writer takes specular rate from SRM R, roughness from SRM G, and `CalcedReflectionTh` from SRM B. This is a producer-specific mapping, not permission to assume every shader's input textures or output alpha mean the same thing. Terrain can blend the SRM/material selection differently, and hair has additional directional work.
-
-The native albedo and clean-color result are also not guaranteed to be intrinsic diffuse reflectance. Incidence tint, dirt, native diffuse allocation, baked lighting, and specialized shaders can alter them. Do not infer conductor/dielectric class or IOR from their brightness. The palette supplies a specular-color workflow; a physical metallic workflow would need an explicit material classification and conversion.
-
-## What native lighting calculates
-
-The direct-specular shaders read the palette tint, translucency, F0, and anisotropic-roughness value. They evaluate Fresnel from `g_lut1`, and sample `g_lut2` at half-texel-adjusted squared coordinates `(NoH², material_roughness², palette_aniso_roughness²)`. The returned R/G components are squared, then divided. This response is multiplied by specular rate, palette tint, light color, shadows, and a `saturate(4 * NoL)` error mask. Finite-light direction adjustments occur before the half-vector calculation. Native diffuse uses its separate wrapped/translucent `NoL` expression; it is not the Lambert term of our GGX model.
-
-The captured power lookup is closely described by `p = 2^(12 - 11*r)`, `q = 2^(12 - 11*max(r,a))`, and `((sqrt(p*q) + 2) / 8) * NoH^q`, where `r` is final material roughness and `a` is palette row 1 alpha. This is a numerical reconstruction of the captured lookup, not recovered generator source. Quantization and trilinear interpolation make the actual table differ from the continuous formula. Its extra amplitude when `a > r` must not be copied into physical reflectance. Although the field is named anisotropic roughness, this deferred lookup receives no tangent or azimuth; its width and gain do not provide enough data for a true anisotropic GGX frame.
-
-The captured Fresnel lookup agrees with endpoint-grid Schlick within one 8-bit code. The native shader's normalized texture coordinates and UNORM storage introduce interpolation/quantization differences. Enhanced reflections use `F0_rgb = saturate(palette_tint * palette_F0)` directly. They use RGB Schlick with a white grazing limit rather than multiplying a scalar Fresnel result by tint at every angle. This is a standard specular-color microfacet approximation, not recovered conductor optical constants.
-
-Environment lighting uses another approximation: the sun/environment path samples a prepared directional atlas and applies a native roughness fade, Fresnel floor, palette tint, and artist gains. Material shaders can add their own local cube; rain composition can add a wet-ground cube independently of accumulated specular. Native SSR and the dedicated floor trace have additional Fresnel, distance, edge, mip, and gain controls. Those already shaded terms cannot be decoded back into unique incident radiance or a unique physical BRDF. Spherical harmonics supply diffuse environment lighting; they do not replace the missing directional specular environment.
-
-## Chosen GGX conversion
-
-The enhanced reflection model uses `r_native = max(material.R, palette_row_1.A)`, then `q = 2^(12 - 11*r_native)` and `r_ggx = (2 / (q + 2))^(1/4)`. Here the microfacet slope parameter is `alpha = r_ggx²`. This first normalizes the inferred native power lobe, then matches its NDF peak to isotropic GGX. It retains the native width relationship, including palette broadening, without importing the native lookup's extra gain.
-
-Peak matching is an explicit conversion convention. Matching median scattering angle or half-width produces different valid approximations; none recovers ground-truth surface statistics from artist parameters. GGX has longer tails than Blinn-Phong, so it can produce broader visible reflection energy even with matched peaks. Enhanced reflections retain those tails rather than narrowing them to imitate the old SSR. An exact physical calibration would require surface measurements or authored GGX material data.
-
-Zero RGB reflectance disables the interface in this model. A qualified surface with no interface produces a valid black replacement, including zero fallback weight; it is not treated as missing material data. The native rate remains a separate artistic multiplier; it is not folded into F0, roughness, or metallicness. Native direct lighting keeps its original material response. Matching all lighting to one BSDF later requires changing those consumers too, including diffuse/specular allocation, transmission, and special material classes.
-
-The specular lobe is GGX with height-correlated Smith masking and Schlick Fresnel. The light that one bounce loses inside the microsurface is given back by scaling that lobe (Turquin 2019), so the whole response keeps the lobe's shape. The scaled lobe is not reciprocal; the Kulla/Conty term it replaced was, but returned that light in the shape of a diffuse lobe, further from simulated microsurfaces in Turquin's comparison. The compensation corrects microsurface energy loss; it is not another scene bounce or diffuse GI pass.
-
-`GetSpecularResponse` ([brdf.hlsli](brdf.hlsli)) gives what a surface reflects of even light, by one bounce and by all of them, from two functions of the view angle and roughness fitted to the integrals: within 0.02 over the roughness the game's materials can have, the energy within 0.016. The reflection trace, its resolve and the deferred composition all use it. Each ray samples visible GGX normals; its weight is Fresnel times the masking of the light over the one-bounce response, since the compensation is the same over the whole lobe and returns in the resolve. No valid above-one importance weight is clipped.
-
-The interface and the diffuse light under it share what arrives. Where Enhanced composes a pixel's light, diffuse light keeps one less what the interface reflects (OpenPBR's albedo scaling), so under even light a white surface returns what it receives and no more ([specular_composition.hlsli](../lighting/compose/specular_composition.hlsli)). The sun's and lamps' highlights keep the game's lobe and gain, so this holds for the environment and not for them. The bounce-light gather still takes a surface as albedo times its light: it has no reflections, and that light stands for both lobes.
-
-## Shader families and exceptions
-
-The November 15 audit scanned 1,589 shader assembly dumps. It identified 220 material G-buffer writers. The 59 that sample a material cube have ports in `native/`; the other 161 run unmodified. It compared material data flow across those families and the 17 direct-specular permutations. These counts describe the available dump, not every possible shader in the game. Registry membership is checked separately from live execution and visual quality.
-
-| Writer family | Dump variants | Material behavior that matters |
-|---|---:|---|
-| Ordinary, layered, dirty, reflector, and base variants | 141 | Technique-specific constants; SRM/layer blends; optional material cube; dirty roughness and incidence-color changes |
-| Terrain | 14 | Selection/weight/index textures and packed or virtual material sampling; consumes the final blended outputs |
-| Skin and eyes | 12 | Incidence tint and family-specific roughness/rate; later native scattering is separate from a physical skin BSDF |
-| Foliage, waves, and translucent variants | 20 | Alpha-tested coverage, vertex/material controls, and native translucency; opaque screen depth does not describe leaf transmission |
-| Metallic-bacteria variants excluding hair | 9 | Specialized incidence/specular color and layer operations; not a generic metallic mask |
-| Hair including metallic-bacteria hair | 3 | Tangent/light/view-dependent anisotropic modulation can already be baked into material G |
-| Cloth | 4 | Family-specific layer/material operations; no separate physical cloth sheen lobe is recovered |
-| Micro-normal/roughness variants | 5 | Extra normal/roughness processing before the final G-buffer write |
-| Decals in the three-target writer set | 12 | Blend into albedo, normal, and material without writing depth; a changed albedo over a cube material leaves its record unknown; other decal/overlay passes have different target layouts |
-
-Hair is a particularly important limit: the native writer evaluates a tangent-shifted directional specular factor using view and main light, then stores its result in the rate channel. That channel is no longer intrinsic reflectance. The current reflection model preserves it as native modulation; it cannot undo it from the final G-buffer. A true hair BSDF needs separate strand/tangent and absorption parameters. Likewise, leaf transmission, physical skin, layered water, glass refraction, and cloth sheen need explicit providers rather than guesses from palette IDs. Forward ocean/glass/effects are not made into opaque GGX receivers merely because their color appears in the reflection source.
-
-Rain's two G-buffer variants, `0x2C230875` and `0xC3538951`, rewrite the whole view's roughness and albedo from ratios the CPU binds as the rain sets in, and preserve the remaining material fields. The first also reads the map of rain shelters. The game's data smooths every material above a roughness of 0.2 by one ratio and leaves the albedo ratio at 1, so nothing darkens. With Global Illumination on Enhanced both run the wetness model in `rain_surface.hlsli`, which keeps the game's rain strength and shelters:
-
-- **Darkening.** A porous material takes up water, and the film over it reflects 0.475 of the light coming out of it back down (Lekner and Dorf 1988), so it looks darker and more saturated. Porosity comes from the dry roughness (Lagarde 2013). Materials whose palette reflectance is 0.09 or more, which are metal and its paint, take up none, and neither do skin and leaves.
-- **Film.** The roughness follows the game's rule, but gloss (1 minus roughness) grows at most 2.5 times (Lagarde 2013). Sand has a roughness of 1, and the game's rule alone made Afghanistan's flats mirror the sky.
-- **Reflection.** The rain composition adds the sky the wet surface mirrors in place of the game's fixed cube; see the [reflections guide](../lighting/reflections/README.md).
-
-The game also fades the wetness out within the last 3 to 5 meters before the camera; the model does not. A list the game replays keeps the port after the mode is turned off, so the port reads the mode when it runs and then gives the game's result. Dirt and rust families also blend roughness, rather than merely changing color. Decals can alter albedo, normal, material, or only a subset through blending. Use the final native images; never reapply these adjustments from guessed constants in reflection preparation.
-
-## CPU and shader evidence
-
-These are retail addresses in the inspected executable, not the development executable addresses printed inside some database decompiles. Available function prefixes were compared with installed executable bytes. Development names/bodies help interpret the retail code; prefix matching alone does not verify every instruction or every runtime path. No CPU hooks were added for this material checkpoint.
-
-| Retail function | Role |
+| G-buffer writers | What matters |
 |---|---|
-| `0x140200200` / `0x140297D30`, `GrTools::SetMaterialTexture` / `ShaderTextures::SetMaterialTexture` | Select and load the global palette texture asset |
-| `0x140297C00` / `0x140297BD0`, material-file loader / `Shader::GetMaterialParameters` | Load and expose the separate 8 KiB CPU material table |
-| `0x140269990`, preblend-reflection technique selection | Checks model material IDs against that CPU table to select a VR technique; the CPU table is not a replacement for the GPU palette binding |
-| `0x140268A00` / `0x140268B90`, `ShaderTechnique::BuildPackedParameter` | Pack components according to the selected technique |
-| `0x14027A1C0` / `0x14027B020`, parameter binding / packed parameter retrieval | Update mapped material components and return the packed values |
-| `0x14026C750` / `0x1402D7920`, model material initialization / command-buffer material binding | Associate model parameters/textures, select shaders, and bind b4 plus textures |
-| `0x1402853C0` / `0x1402DB910`, packed terrain texture / material configuration | Load terrain inputs and map material selections |
-| `0x140728180`, rain G-buffer update | Select the rain technique and bind wetness constants and the interrupt texture |
+| Ordinary, layered, dirty, reflector | Layer blends, an optional cube, dirt that changes roughness and color |
+| Terrain | Selection and weight textures; read only the blended result |
+| Skin and eyes | Tint by incidence; scattering comes later |
+| Foliage, waves, translucent | Alpha tests; opaque depth says nothing about transmission through a leaf |
+| Metallic archaea | A color of their own by incidence; not a mask for metal |
+| Hair | A highlight baked into Material G |
+| Cloth | No separate sheen can be recovered |
+| Decals | Change albedo, normal and material without depth, or only some of them |
 
-Representative consumer shaders are `SunLight_DL` (`0xB067B01D`), its CS/ES variants, `SSLighting2_Sun_LargestCascade` (`0x0C708B4B`), `SSLighting2_Point` (`0x80F0A0BC`), and `SSLighting2_Spot` (`0x08292A5E`). Their specular-capable variants use the three-input power lookup. NoSpec variants intentionally omit it. `SunLight_ES` (`0x34B04FB1`) exports environment specular, `SSLighting2_SH_SkyLight_Encode` (`0x4FBDBB39`) supplies diffuse sky lighting, and the two late reflection compositors consume already shaded scene/reflection inputs. The dedicated floor trace is `LocalReflectionTPP` (`0xA621C684`); it traces a floor-plane reflection against screen depth, not a separately rendered camera.
+## The game's lighting model
 
-Local audit scripts, complete shader inventories, original lookup bytes, byte comparisons, and numerical results are under `build/analysis/mgsv/mgsv-material-calibration-20261115/` and `build/analysis/mgsv/mgsv-material-reflections-20261107/`. These ignored files are investigation evidence, not runtime dependencies. Refresh the inventory when new dumps or shader families appear. A missing permutation must be reported rather than silently assigned a guessed material layout.
+**Highlights** of the sun and lamps: Fresnel from `g_lut1`, the lobe from `g_lut2`, times the multiplier, tint, light, shadow and `saturate(4 * NoL)`. The table is close to `p = 2^(12 - 11*r)`, `q = 2^(12 - 11*max(r, a))`, `((sqrt(p*q) + 2) / 8) * NoH^q`, with `r` the material's roughness and `a` the palette's. Its extra gain where `a > r` is not reflectance. Despite the name, there is no direction in it, so it cannot give an anisotropic lobe.
 
-## Validation and future changes
+**Diffuse** has its own wrapped term with translucency.
 
-Validate packing and conversion against native inputs before judging a screenshot. Exercise both roughness inputs independently, colored and zero F0, invalid inputs, and cube materials under rain and decals. Test the BRDF separately with constant illumination, angular quadrature, reciprocity, grazing views, and sharp/rough limits. Then compare fixed-camera gameplay for coverage, alignment, expected material response, and performance. A denoiser cannot repair an incorrect material interpretation or estimator.
+**Environment light** reads a directional atlas with fades and gains, and cube materials and rain add theirs on top. Spherical harmonics give only diffuse light.
 
-Future raster, RT, and PT providers should consume one explicitly defined material record, with raw parameters kept separate from already shaded fallback light. Add material class, tangent/sidedness, transmission, and measured/authored parameters when their producers are established. Share a BSDF and its sampling/PDF/integrals across those providers rather than translating the same native inputs differently for each backend. NRD and optional Ray Reconstruction operate on the resulting lighting signals; they do not determine the material model.
+## The enhanced BRDF
+
+- **Roughness.** `r = max(material.R, palette_row_1.A)`, `q = 2^(12 - 11*r)`, `r_ggx = (2 / (q + 2))^(1/4)`, with `alpha = r_ggx²`. This matches the peak of the game's lobe with a GGX lobe. It keeps the authored width, and leaves the table's gain out.
+- **Reflectance.** `F0 = saturate(palette_tint * palette_F0)` per color, with Schlick to white at grazing angles. Zero means no interface: a valid black reflection, not missing data.
+- **Lobe.** GGX with height-correlated Smith masking. The light one bounce loses inside the microsurface is given back by scaling the lobe (Turquin 2019).
+- **Response to even light.** `GetSpecularResponse` ([brdf.hlsli](brdf.hlsli)) is one fit, within 0.02 over the roughness the game can have, for the trace, the resolve and composition.
+- **Diffuse under it.** Diffuse light keeps one less what the interface reflects (OpenPBR's albedo scaling), so under even light a white surface returns what it receives ([specular_composition.hlsli](../lighting/compose/specular_composition.hlsli)).
+
+The sun's and lamps' highlights keep the game's lobe and gain, so energy is conserved for the environment, not for them. The bounce-light search takes a surface as albedo times its light, which stands for both lobes.
+
+## Wet surfaces
+
+The game's rain draws (`TppRainFilterGBufferMaterial`, `0x2C230875` and `0xC3538951`) rewrite the view's roughness and albedo from ratios the CPU sets as rain starts, and the first reads the map of rain shelters. With Global Illumination on Enhanced both run the model in `rain_surface.hlsli`, which takes from the game when and where it is wet:
+
+- **Darkening.** A porous material takes up water, and the film over it sends 0.475 of the light coming out back down (Lekner and Dorf 1988), so it looks darker and more saturated. Porosity comes from the dry roughness (Lagarde 2013). Materials with a reflectance of 0.09 or more, which are metal and its paint, take up none, and neither do skin and leaves.
+- **Film.** Roughness follows the game's rule, but gloss (1 minus roughness) grows at most 2.5 times.
+- **Reflection.** The rain composition (`DR_TonemapRainFilter`) adds the sky the surface mirrors ([reflections](../lighting/reflections/README.md#the-environment)).
+
+The game fades wetness out in the last 3 to 5 meters before the camera; the model does not. A replayed list keeps the port after the mode is turned off, so the port reads the mode when it runs.
+
+## Decisions
+
+- **Physical wetness instead of the game's.** Its data smooths every rough material by one ratio, darkens nothing, and reflects one cube at a fixed brightness that glows at night. That is a stand-in for a wet look, not an authored one.
+- **The gloss limit.** Sand has a roughness of 1, and the game's rule alone made Afghanistan's flats mirror the sky.
+- **Wetness has no control of its own.** It feeds the reflections, which Global Illumination owns.
+- **Matching the lobe's peak.** Matching half-width or median angle is as valid; none recovers a real surface from artist values. GGX's longer tails stay.
+- **Turquin's scaled lobe, not Kulla/Conty.** The latter is reciprocal but returns the light as a diffuse lobe, further from simulated surfaces.
+- **The game's highlights stay for direct light.** Changing them means changing every light's diffuse and specular share, transmission and special classes together.
+- **No metalness is derived.** The game has a specular-color workflow, and guessing a class per material would reauthor it.
+
+## What is missing
+
+A true hair model needs strand direction and absorption. Leaf transmission, skin, layered water and cloth sheen need explicit data too, not guesses from palette IDs. When their writers are established, add material class, tangent, sidedness and transmission to the one record, so that raster, ray-traced and path-traced lighting share it with one BSDF ([design](../docs/DESIGN.md)).
+
+## Where the engine does it
+
+Retail addresses, image base `0x140000000`; the names are from the development executable, matched by code.
+
+| Function | Role |
+|---|---|
+| `0x140200200`, `0x140297D30` | `SetMaterialTexture`: selects and loads the palette |
+| `0x140297C00`, `0x140297BD0` | Load and expose the separate 8 KiB CPU material table |
+| `0x140269990` | Picks a baked-reflection technique from that table; it does not replace the GPU palette |
+| `0x140268A00`, `0x140268B90` | `ShaderTechnique::BuildPackedParameter` |
+| `0x14027A1C0`, `0x14027B020` | Update and return packed parameters |
+| `0x14026C750`, `0x1402D7920` | Set up a model's material and bind it |
+| `0x1402853C0`, `0x1402DB910` | Terrain textures and materials |
+| `0x140728180` | Picks the rain technique and binds the wetness |
+
+The shader inventory, lookup tables and scripts are in the ignored `build/analysis/mgsv/mgsv-material-calibration-20261115/` and `mgsv-material-reflections-20261107/`. Refresh the inventory when new dumps appear.
+
+## Checking a change
+
+Check packing and conversion against the game's inputs before judging a picture: both roughness inputs separately, colored and zero F0, invalid inputs, and cube materials under rain and decals. Test the BRDF by itself under constant light, at grazing views and at sharp and rough limits. Then compare in the game. A denoiser cannot repair a wrong material.
 
 ## References
 
 - [Walter et al., Microfacet Models for Refraction through Rough Surfaces (2007)](https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf): normalized microfacet distributions and their different shapes; GGX and Phong do not have an exact one-parameter correspondence.
-- [Tokuyoshi and Eto, Bounded VNDF Sampling for the Smith-GGX BRDF (2024)](https://gpuopen.com/download/publications/Bounded_VNDF_Sampling_for_the_Smith-GGX_BRDF.pdf): visible-normal sampling that sends few rays below the surface.
 - [Turquin, Practical multiple scattering compensation for microfacet models (2019)](https://blog.selfshadow.com/publications/turquin/ms_comp_final.pdf): the scaled lobe.
 - [OpenPBR Surface specification](https://academysoftwarefoundation.github.io/OpenPBR/): albedo scaling between a layer and what lies under it.

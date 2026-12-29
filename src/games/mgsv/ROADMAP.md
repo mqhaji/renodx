@@ -1,31 +1,21 @@
 # MGSV RenoDX roadmap
 
-This page lists the work that is not done yet, in the order it should happen, and what each stage must show before the next one starts. How the planned parts work, why they were chosen, and the planned settings are in the [design](docs/DESIGN.md). What is built, with its limits and what was tried and dropped, is in the feature guides.
-
-## Direction
+The work that is not done yet, in the order it should happen, and what each stage must show before the next one starts. How the planned parts work and why they were chosen is in the [design](docs/DESIGN.md), with the [rules](docs/DESIGN.md#rules) they follow. What is built, with its limits and what was dropped, is in the [feature guides](README.md#guides).
 
 The goal is a path-traced method with DLSS Ray Reconstruction as the highest-quality option, an affordable raster method as the default, and a ray-traced method in between.
 
-- **Path tracing quality is not reduced for the other methods.** Path tracing is designed for the best result. The other methods may reuse its parts, never the reverse.
-- **The raster method stays affordable.** It needs a D3D12 GPU, as reconstruction already does, but no ray-tracing hardware, and it does not wait for the traced methods' scene capture. It may trace in software where that is cheap. Its default tier costs at most about 1 ms of GPU time more than today's Global Illumination; more expensive work belongs to its Ultra tier or to the traced methods.
-- **Information before sampling.** Screen-space lighting is limited by what it cannot see. Seeing more takes rays against the real scene, so that work belongs to the ray-traced method; the raster method keeps the game's authored light wherever the screen cannot show what is there.
-- **Each direction counted once.** Linear light, energy conserved, no strength above 100%. Where our lighting has information it replaces the game's ambient light; where it has none, the game's look stays.
-- **Shaders say what, the engine says when.** Shader CRC32s identify shaders and never change (a shader many draws share also needs the draw's role); new work attaches where the engine itself starts or ends a pass, and is verified against the executable and against captures before it is relied on.
-- **Every new feature has a Vanilla setting.**
-- **Measured, not assumed.** Speed claims are measured at a fixed camera in the ACC title, at the hillside and at Mother Base, with frame time and GPU time separated. Image changes are judged side by side.
-
 ## Overview
-
-The order follows what each item needs from the others; the map behind it is in `build/analysis/mgsv/mgsv-dependencies-20261121/`, and the research behind the stages is in `build/analysis/mgsv/mgsv-roadmap-research-20261210/`. Stages keep their numbers when the order changes, because the design and the guides refer to them.
 
 **Next, in this order (2026-12-28):**
 
-1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, the glass that metallic archaea cover, which ends the fixes for forward-drawn surfaces.
+1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, which ends the fixes for forward-drawn surfaces.
 2. **[Coverage](#coverage)**: the situations, settings and graphics cards nobody has run yet. The mod changes most of the frame and has been tested on one computer.
 3. **[Exposure and bloom](#exposure-and-bloom)**. They are visible in every frame, and stages 5 and 8 are simpler once the scene is stored without the exposure.
 4. **[Stage 7's trials](#stage-7-the-scene-on-d3d12)**, which run outside the game and decide whether the traced stages are affordable. Stage 5's offline study can run beside them.
 5. **[Stage 5](#stage-5-the-physical-medium)**, because it is visible, needs only what is built, and gives stage 8's rays their fog.
 6. The rest of stage 7, then stages 8 and 9.
+
+Stages keep their numbers when the order changes, because other pages refer to them.
 
 | Stage | Contents | State | Depends on |
 |---|---|---|---|
@@ -36,12 +26,14 @@ The order follows what each item needs from the others; the map behind it is in 
 | 5. The physical medium | Fog and clouds lit from the sky's tables, with multiple scattering | Not started | 2 |
 | 6. Frame generation | FSR and DLSS Frame Generation, Reflex | Built; [checks](#coverage) open | — |
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | Read-only census done | New engine entries |
-| 8. Ray-traced lighting | Ray-traced shadows, light sampling, SHaRC, diffuse rays, reflections on real rays, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
+| 8. Ray-traced lighting | Shadows, light sampling, a radiance cache, diffuse rays, reflections, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
 | Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on glass and liquids (built), reflections on the last glass | In progress | 2 |
 | Exposure and bloom | Exposure applied after the scene, bloom by convolution | Not started | — |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
 | Lowest priority | XeSS, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | Not started | — |
+
+The research behind the order and the stages is in `build/analysis/mgsv/mgsv-dependencies-20261121/` and `build/analysis/mgsv/mgsv-roadmap-research-20261210/`.
 
 ## Waiting for the owner
 
@@ -64,32 +56,30 @@ Decisions later work needs:
 
 ## Surfaces the game draws forward
 
-Our lighting runs on the G-buffer: GI before skin scattering, reflections at the engine's reflection pass. Everything below computes its lighting inside its forward shader. The sky, the clouds and the forward models draw before the reflection pass and appear in today's reflections; the rest draws after it. They share a small set of inputs: an ambient color pair (up and down) that the engine derives for each object from its light probes, the sun with its shadow map, at most three nearby lights without shadows, and authored cube maps chosen by area, trigger volumes and weather, which never show the live scene. None of it receives our GI, our reflections or our contact shadows. The ambient pair of every lit group except the oceans is written by one engine job, so replacing the pair there reaches all of them without porting their shaders, as the [daylight fix](#fixes-for-forward-drawn-surfaces) does. Found in eight full RenderDoc frames and read in the executable; the per-shader details are in the [engine reference](docs/render-engine.html#notes).
+Our lighting runs on the G-buffer. The surfaces below compute their lighting inside their forward shaders instead, so none of them receives our GI, screen reflections or contact shadows. They share a small set of inputs: an ambient color pair (up and down) that the engine derives for each object from its light probes, the sun with its shadow map, at most three nearby lights without shadows, and authored cube maps that never show the live scene. The sky, the clouds and the forward models draw before the engine's reflection pass and appear in our reflections; the rest draws after it.
 
-| Group | Examples | Depth | Lit by today |
-|---|---|---|---|
-| Sky | Baked sky, cloud layers, ray-marched clouds, cloud dome, stars, moon | no | Baked time-of-day tables and the engine's cloud model |
-| Emissive forward models | Lamps, signs, screens (`fox3dfw_constant_*`) | writes | Unlit: a texture times a material color and the exposure |
-| Lit forward models | Lambert and glass materials, rain on cabin glass | writes | The ambient pair, the sun with one shadow cascade, three point lights; glass adds a cube map of the area. With Global Illumination and Sky set to Enhanced, glass reflects today's sky and lights instead |
-| Ocean | Fourier ocean (Mother Base, ACC) | writes | Constant colors in the shader scaled by the sun color; the sun's shadow in the high-detail rings; no reflection of the scene |
-| Rivers, ponds, marsh | River and marsh meshes | no | Rivers: the ambient pair and the sun; a cube map authored per river, faded by the sun's shadow; a refracted copy of the scene. Marsh: the sun without shadow, two point lights and a cube map set per marsh; no refraction |
-| Particles, unlit | Fire, glows, tracers, beams, rain streaks | no | Unlit; flames, sparks and glows divide by the exposure to hold their brightness on screen. With Fire set to Enhanced, flames and fireballs give off a real fire's light instead |
-| Particles, lit | Smoke, dust, debris | some | The up color of the ambient pair, the sun without a facing term, zero to three point lights |
-| Liquids and rain drops | Splashes, spray, rain | no | Varies by shader: the simplest take one point light and no sun shadow; some variants add the sun's shadow, more point lights, a fixed cube map or a refracted scene copy. With Global Illumination and Sky set to Enhanced, splashes, spray and the streaks near the camera take today's sky and lights in place of the cube |
-| Screen-space effects | Heat haze, optical camouflage, footprints, sand wind, scorch marks and embers around fires | no | They bend or tint the finished scene; the scorch marks read the G-buffer, and with Fire set to Enhanced their embers give off real embers' light |
-| Flare-bomb discs | Dark discs under characters while a flare bomb burns | no | An unlit disc standing in for the shadow the flare's light would cast; not drawn otherwise |
-| Night vision and thermography | Thermography models, grass, collectibles | writes | Unlit flat colors |
-| After post-processing starts | Target markers, lens drops, screen filters, HUD | no | Screen effects; they stay as they are in every method |
+| Group | Examples | Writes depth | Lit by the game with | Changed by the mod |
+|---|---|---|---|---|
+| Sky | Baked sky, cloud layers, ray-marched clouds, stars, moon | no | Baked time-of-day tables and the engine's cloud model | [Sky](atmosphere/sky/README.md), [clouds](atmosphere/clouds/README.md) |
+| Emissive models | Lamps, signs, screens (`fox3dfw_constant_*`) | yes | Unlit: a texture times a material color and the exposure | — |
+| Lit forward models | Lambert and glass materials, rain on cabin glass | yes | The ambient pair, the sun with one shadow cascade, three point lights; glass adds a cube map of the area | [Glass](lighting/forward/README.md) |
+| Ocean | Fourier ocean (Mother Base, ACC) | yes | Fixed colors scaled by the sun's color | [Water](water/README.md) |
+| Rivers, ponds, marsh | River and marsh meshes | no | Rivers: the ambient pair, the sun, a cube map per river and a refracted copy of the scene. Marsh: the sun without shadow, two point lights and a cube map | [Water](water/README.md), except the marsh |
+| Particles, unlit | Fire, glows, tracers, beams | no | Unlit; flames, sparks and glows divide by the exposure to hold their brightness on screen | [Fire](effects/README.md) |
+| Particles, lit | Smoke, dust, debris | some | The up color of the ambient pair, the sun without a facing term, up to three point lights | [Effects](effects/README.md#smoke-and-dust) |
+| Liquids and raindrops | Splashes, spray, rain | no | Varies by shader, from one point light to the sun's shadow, more lights, a fixed cube map and a refracted scene copy | [Effects](effects/README.md#splashes-and-raindrops) |
+| Screen-space effects | Heat haze, optical camouflage, footprints, sand wind, scorch marks | no | They bend or tint the finished scene; the scorch marks read the G-buffer | Embers in scorch marks |
+| Flare-bomb discs | Dark discs under characters while a flare bomb burns | no | An unlit disc standing in for the shadow the flare's light would cast | — |
+| Night vision and thermography | Thermography models, grass, collectibles | yes | Unlit flat colors | — |
+| After post-processing starts | Target markers, lens drops, screen filters, HUD | no | Screen effects; they stay as they are in every method | — |
 
-Skid marks are not on this list: they are G-buffer decals and already receive our lighting. The fog nearly all of these shaders apply comes from one small image the engine fills once per frame (128 depth slices of 16 by 64 cells, no shadow maps); particles without a volumetric-fog variant, the scattering effect and the sky apply fog differently or not at all. Replacing what is written in that image changes fog for the rest at once.
-
-How each lighting method treats these surfaces is in the design: [raster](docs/DESIGN.md#45-forward-drawn-surfaces), [water](docs/DESIGN.md#6-water), [ray-traced](docs/DESIGN.md#9-ray-traced-method) and [path-traced](docs/DESIGN.md#10-path-traced-method).
+Skid marks are G-buffer decals and already receive our lighting. Found in eight full RenderDoc frames and read in the executable; the details per shader are in the [engine reference](docs/render-engine.html#notes).
 
 ## Fixes for forward-drawn surfaces
 
-The sky, the fog and the light on the ground are the mod's, but [surfaces the game draws forward](#surfaces-the-game-draws-forward) take some of the game's light, so the two can disagree in one picture. These fixes are for the raster method and need no traced scene. Daylight that matches the ground's, sun shadows on all lit particles and reflections on glass and liquids are built ([design](docs/DESIGN.md#45-forward-drawn-surfaces)).
+These fixes bring the surfaces above into line with the mod's sky, fog and ground light in the raster method. Daylight that matches the ground's, sun shadows on all lit particles, and reflections on glass and liquids are built.
 
-- **Reflections on the last glass.** The glass that metallic archaea cover (`MetalicBacteriaGlass`) still mirrors the game's cubes. It takes the method of the other glass. A screen trace is not planned for it. The effects' glass (`Prim_TppFxGlassMat*`) needs nothing: none of the game's effect files uses its material (`TppGlassMaterialNode`). The shards that fly from a shot window are drawn by the liquid shaders and are done. **Gate:** the pieces agree with the window they came from.
+- **Reflections on the last glass.** The glass that metallic archaea cover (`MetalicBacteriaGlass`) still mirrors the game's cubes. It takes the method of the other glass, without a screen trace. The effects' glass (`Prim_TppFxGlassMat*`) needs nothing: none of the game's effect files uses its material (`TppGlassMaterialNode`). **Gate:** the pieces agree with the window they came from.
 
 ## Coverage
 
@@ -99,7 +89,7 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 - **Cheaper settings.** The defaults were measured on that card alone. If a slower one cannot hold them, Lighting Quality ([stage 4](#stage-4-raster-lighting-and-materials)) moves ahead of stage 7.
 - **Frame generation.** A change of the game's resolution while a generator exists, the windowed modes, cutscenes, and SDR output with FSR.
 - **Reconstruction.** Death and reload, display changes, and transitions into thermography and other special views.
-- **Story missions.** The prologue and the openings of ten missions (episodes 1, 11, 12, 13, 20, 28, 29, 30, 31 and 43) have been seen. They showed one fault, too much light under a [cloudy night sky](atmosphere/sky/README.md), which is corrected. Their later scenes have not been run, among them the battle with Sahelanthropus.
+- **Story missions.** The prologue and the openings of ten missions (episodes 1, 11, 12, 13, 20, 28, 29, 30, 31 and 43) have been seen. Their later scenes have not, among them the battle with Sahelanthropus.
 - **Forward-drawn surfaces.** Glass at Mother Base, in the helicopter and in the ACC, steam, the marsh, wind-blown sand under a closed sky, lit forward models, blood and shards of glass at night, splashes under a roof, candles, and story fires after the prologue.
 - **Water.** Three of the six river shaders have been seen drawing: the model with ripples, and the two-layer river with ripples and its overlay. The others log their first draw.
 - **Shadows.** The shadowed spotlight variants other than the one at Mother Base's lamps.
@@ -110,46 +100,42 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 
 ## Exposure and bloom
 
-- **Exposure after the scene.** The engine multiplies light by the exposure inside every scene shader, so each pass that keeps light from one frame to the next has to divide it out again. An Enhanced exposure option has the scene written without it and applies it where post-processing starts, before or after reconstruction, whichever tests better; Vanilla keeps the game's. The engine sets the value once per view, before any pass runs (read in the executable, `build/analysis/mgsv/mgsv-roadmap-research-20261210/sky/EXPOSURE.md`), so one hook there should reach every shader. First the exceptions are listed: the shaders that divide by it (flames, glows), the fog's separate exposure, the light meter, and targets whose format cannot hold unexposed light. **Gate:** with the game's adaptation unchanged, the image at a still camera equals today's, and lighting settles no slower after a sudden change of brightness.
+- **Exposure after the scene.** The engine multiplies light by the exposure inside every scene shader, so each pass that keeps light from one frame to the next has to divide it out again. An Enhanced exposure option has the scene written without it and applies it where post-processing starts, before or after reconstruction, whichever tests better; Vanilla keeps the game's. The engine sets the value once per view, before any pass runs, so one hook there should reach every shader (read in the executable, `build/analysis/mgsv/mgsv-roadmap-research-20261210/sky/EXPOSURE.md`). First the exceptions are listed: the shaders that divide by it (flames, glows), the fog's separate exposure, the light meter, and targets whose format cannot hold unexposed light. **Gate:** with the game's adaptation unchanged, the image at a still camera equals today's, and lighting settles no slower after a sudden change of brightness.
 - **Bloom by convolution.** The game's blur chain gives way to a convolution of the scene with a measured or computed lens kernel, by Fourier transform on D3D12. The clip at 100 times diffuse white in the first reduction, a stopgap for the sun, goes with it, and the sun's star comes from the kernel's aperture instead of a sprite. The chain stays for Vanilla. **Gate:** energy in equals energy out, no flicker from small bright lights in motion, and the cost measured against the chain it replaces.
 
-## Stages 2, 3 and 6: what is left
+## Stages 2 and 6: what is left
 
-**Atmosphere** ([fog](atmosphere/fog/README.md), [clouds](atmosphere/clouds/README.md), [sky](atmosphere/sky/README.md)). The sky's light under roofs and the clouds' light belong to stage 5. Besides those:
-
-- The painted cloud layers in the sky environment map, and a fill of the map where the game draws no generative clouds (the ACC).
-- The game's painted light shafts under the African canopy, dimmed by the fog's sun visibility as lit particles are. Their texture's path hash is known from one place ([design](docs/DESIGN.md#15-open-questions)).
-- The Enhanced clouds in reflections and other views.
-
-**Water** ([guide](water/README.md)). The reflection weight, normal, roughness and hit distance join the surface record in stage 8. A sharp reflection of the platforms in the sea waits for the traced methods.
-
-**Frame generation** ([guide](presentation/README.md)). Less latency with FSR, which has no limiter of its own, and a camera-cut signal from the engine, which would also serve the upscalers and denoisers: today a cut is found from the camera alone, and a cut to a nearby view is missed.
+- **Clouds in the sky environment map.** The painted cloud layers, and a fill of the map where the game draws no generative clouds (the ACC).
+- **The Enhanced clouds** in reflections and other views.
+- **The game's [painted light shafts](docs/DESIGN.md#atmosphere)** under the African canopy, dimmed by the fog's sun visibility.
+- **Less latency with FSR Frame Generation**, which has no limiter of its own.
+- **Camera cuts from the engine**, for frame generation, the upscalers and the denoisers. Today a cut is found from the camera alone, and a cut to a nearby view is missed. The engine sets its cut flag only in cutscene code, but every map change passes through a black fade with the loading flag set, and the pause word, the title flag and the active camera can be read each frame.
 
 ## Stage 4: raster lighting and materials
 
-What stage 8 builds on is done: the signal formats, the material record and the energy terms, with multiple bounces, shadows, wet surfaces and the main D3D12 block ([indirect light](lighting/indirect/README.md), [reflections](lighting/reflections/README.md), [shadows](lighting/shadows/README.md), [materials](materials/README.md)). What the raster method still lacks is off the screen, which only stages 7 and 8 bring. The rest makes it cheaper or adds options, and waits until a measurement or a later stage asks for it. No single pass measured on 2026-12-27 leaves a saving above 5% of the frame.
+What stage 8 builds on is done. The rest makes the raster method cheaper or adds options, and waits until a measurement or a later stage asks for it. No single pass measured on 2026-12-27 leaves a saving above 5% of the frame.
 
-- **A cheaper gather.** An offline study of where the error at 24 to 32 steps comes from, on inputs captured again. A schedule that keeps the near steps, or a gap test on a pyramid of two depths, is built only if the study shows a saving of at least 5% of the frame. One slice per frame at the default is the owner's choice, since it trades noise for cost.
-- **Variable ray density** for reflections, only for the lower Lighting Quality tiers, without a pass that reuses neighbors' rays. Its ceiling at the default tier is a few percent of the frame.
-- **Lighting Quality.** One ladder named by what is lit, mapped to the gather's slices and steps and to the ray density; the tuning controls it replaces are retired ([settings](docs/DESIGN.md#11-settings)).
+- **A cheaper [gather](docs/DESIGN.md#raster-method).** An offline study shows where the error at 24 to 32 steps comes from. A schedule that keeps the near steps, or a gap test on a pyramid of two depths, is built only if it saves at least 5% of the frame. One slice per frame at the default is the owner's choice, since it trades noise for cost.
+- **Variable ray density** for reflections, only for the lower Lighting Quality tiers and without a pass that reuses neighbors' rays. Its ceiling at the default tier is a few percent of the frame.
+- **Lighting Quality.** One ladder mapped to the gather's slices and steps and to the ray density, in place of the tuning controls ([settings](docs/DESIGN.md#settings)).
 - **Lobe shapes**, only with a side-by-side the owner accepts. EON needs a diffuse roughness that the G-buffer does not hold, and GGX in the direct-light shaders would widen highlights well past the game's.
-- **Moving characters and vehicles in reflections** have not been compared with a separate reflection block. If their delay shows, reflections go back to a block of their own and the frame makes three round trips.
+- **Moving characters and vehicles in reflections**, whose [one frame of delay](docs/DESIGN.md#what-runs-on-d3d11-and-what-runs-on-d3d12) has not been compared with a separate reflection block.
 
 **Gate for each:** against today's default, no more error against a converged reference, no more flicker at a still camera, the uniform-light test passes, and the cost is lower.
 
 ## Stage 5: the physical medium
 
-With the tables from stage 2, the fog's medium and light become physical: the game's three scattering terms read as one medium that scatters the sun's color and the sky's light by direction, with multiple scattering, which stage 2 left authored because the game's surface light, drawn sky and fog do not agree with each other (the fog's sky color is the sky light divided by about 2 at noon and by far more in rain and at night). The scattered share of the fog's sun light, which stage 2 leaves unshadowed, gets its own soft shadow from the sky's visibility per cell. Until then that share still follows the lobe toward the sun. The clouds are relit with the light record, the fog's phase function and multiple scattering before it. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
+The fog's medium and the clouds' light become [physical](docs/DESIGN.md#atmosphere), lit from the sky's tables with multiple scattering. The scattered share of the fog's sun light, which is unshadowed today, gets a soft shadow from the sky's visibility per cell, and the sky's light under roofs is settled here. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
 
 **Offline first.** The fog reference in `build/analysis/mgsv/fog-shadow-reference-20261211/` is extended to the new medium, so its colors and the horizon are compared with the game's for every weather before anything runs in the game.
 
-**Settings.** Sky and Fog become one Atmosphere setting (Vanilla or Enhanced) with this stage, because the physical medium needs the sky's tables. The sky environment map's far-fog path for Fog on Vanilla goes. Enhanced fog with the game's sky stays as the fallback for when the sky's Direct3D 12 path or engine hooks are unavailable. The fog's tuning controls stay under Atmosphere (Advanced). The new key starts from its default: values saved under the two old keys are not carried over.
+**Settings.** Sky and Fog become one Atmosphere setting (Vanilla or Enhanced), because the physical medium needs the sky's tables. The sky environment map's far-fog path for Fog on Vanilla goes. Enhanced fog with the game's sky stays as the fallback for when the sky's Direct3D 12 path or engine hooks are unavailable. The new key starts from its default: values saved under the two old keys are not carried over.
 
 **Exit:** fog, clouds and sky agree at the horizon in every weather; surfaces look right side by side with Vanilla.
 
 ## Stage 7: the scene on D3D12
 
-The prerequisite for every ray-traced feature, and the largest piece of reverse engineering left. It adds nothing visible by itself, so what could stop it is tried first. The list is in the [design](docs/DESIGN.md#8-the-scene-on-d3d12).
+The prerequisite for every ray-traced feature ([design](docs/DESIGN.md#the-scene-on-d3d12)), and the largest piece of reverse engineering left. It adds nothing visible by itself, so what could stop it is tried first.
 
 **Trials outside the game, before any scene code:**
 
@@ -159,45 +145,31 @@ The prerequisite for every ray-traced feature, and the largest piece of reverse 
 
 **Go or no-go:** the budget for time and memory is written here from these results. If the scene does not fit it at Mother Base and in Afghanistan, the instance policy changes before anything else is built.
 
-Most of the reading is now settled in the executable (`build/analysis/mgsv/mgsv-roadmap-research-20261210/rt_scene.md`):
+**What is settled about reading the scene** (read in the executable, `build/analysis/mgsv/mgsv-roadmap-research-20261210/rt_scene.md`, and checked by a read-only census in Afghanistan, Africa and Mother Base on 2026-12-27, the probe's `SceneCensus`):
 
-- **When to read.** The engine's scene semaphore is held until the end of the render build; at that point the scene lists are locked and this frame's bone data is written. A read-only census there (2026-12-27, the probe's `SceneCensus`) confirmed it: no read failed in Afghanistan, Africa or Mother Base, and every character draw checked, all in Afghanistan, used the bones read in the same frame. A frame is built, recorded and executed between the same two Presents, so a scene read needs no queue of older frames.
-- **Geometry and materials.** Models are keyed by their file's path hash, which holds across frames and runs, so no create or destroy hooks are needed. Each material technique carries its own texture, parameter and packing lists, which replace hand-written material descriptions.
-- **Skinned characters** from the engine's bone ring (model space, current slot), not from the draws' uploads, so characters off screen are included; the vertex shader's skinning formula is known. A per-model settled flag lets refits be skipped. The lists also hold a few hundred hidden skinned models, most of them parked at the world's origin, which the hidden mask tells apart.
-- **Vegetation.** Trees are hidden per block outside the main camera's view; the scene read ignores that hiding, or off-screen trees vanish from traced shadows and reflections. The census found little else that goes missing as the camera turns: nine objects, not identified. Most trees in view, near or far, are skinned models that leave the lists with their block, but their placements stay readable on the block's hidden instance streams. Grass wind values are on each stream's material modifier.
-- **Terrain** from the height route the mod already ships, with the engine's hole list (world boxes with a simple cut rule; still to be read near a tunnel, since it was empty at all three places of the census) and the whole-map color texture as hit albedo.
-- **Lights** with the engine's level-of-detail fade, so traced lamps fade where raster fades them; the shadow flag and source size are in the record the mod already reaches, and lamps that can be broken are linked to their lights in the level data.
-- **Acceleration structures.** Inline ray queries in compute for stages 7 and 8; static meshes built for fast tracing and compacted; skinned meshes updatable, refit only while they move, rebuilt for fast tracing once they settle; the top level rebuilt every frame. The instance policy follows from the trials. No software ray-tracing fallback: the raster method is the fallback. Opacity micromaps stay optional and last.
+- **When.** The engine's scene semaphore is held until the end of the render build; at that point the scene lists are locked and this frame's bone data is written. No read failed in the census, and every character draw checked, all in Afghanistan, used the bones read in the same frame. A frame is built, recorded and executed between the same two Presents, so a scene read needs no queue of older frames.
+- **Geometry and materials.** Models are keyed by their file's path hash, which holds across frames and runs, so no create or destroy hooks are needed. Each material technique carries its texture, parameter and packing lists, which replace hand-written material descriptions.
+- **Skinned characters** come from the engine's bone ring (model space, current slot), so characters off screen are included; the vertex shader's skinning formula is known. A settled flag per model lets refits be skipped. A few hundred hidden skinned models, most of them parked at the world's origin, are told apart by the hidden mask.
+- **Vegetation.** Trees are hidden per block outside the main camera's view. The scene read ignores that hiding, or off-screen trees vanish from traced shadows and reflections. Most trees in view are skinned models that leave the lists with their block, but their placements stay readable on the block's hidden instance streams. Grass wind values are on each stream's material modifier.
+- **Terrain** comes from the height data the mod already reads, with the engine's hole list and the whole-map color texture as hit albedo. The hole list holds world boxes with a simple cut rule and was empty at all three places of the census, so it still has to be read near a tunnel.
+- **Lights** take the engine's level-of-detail fade, so traced lamps fade where raster fades them. The shadow flag and source size are in the record the mod already reaches, and lamps that can be broken are linked to their lights in the level data.
+- **Tracing.** Inline ray queries in compute for stages 7 and 8. There is no software fallback: the raster method is the fallback. Opacity micromaps are optional and last.
 
 **Exit:** a debug view traces primary rays against the D3D12 scene and matches the G-buffer's depth and materials, including skinned characters and off-screen geometry, within the budget set after the trials.
 
 ## Stage 8: ray-traced lighting
 
-The raster method with real rays wherever a ray helps, on any ray-tracing GPU, denoised by NRD ([design](docs/DESIGN.md#9-ray-traced-method)).
-
-- **Shadows and direct light:** one ray toward the sun's disk, along the direction stage 2 decided; every local light can cast a shadow, chosen per pixel by sampling an explicit light table guided by where light was found, the approach NVIDIA's reference path tracer now uses; RTXDI's ReSTIR stays an experiment, since reused samples go against Ray Reconstruction's assumptions.
-- **The radiance cache:** SHaRC, built before diffuse indirect, holding diffuse light only.
-- **Diffuse indirect:** per-pixel rays as ray queries against the real scene, hits lit from SHaRC, resolved through the spherical-harmonic and NRD path stage 4 built, over the bitmask gather as the near layer; they replace the game's ambient light in the directions the gather finds open. NRD's history confidence is computed in the cache's update pass. Screen probes are the alternative if per-pixel rays miss their noise gate.
-- **Reflections:** rays below a roughness cutoff found by a sweep against the reference; above it, the pixel's diffuse spherical harmonics.
-- **Forward surfaces, particles and fog:** a small world probe volume, traced and scrolled with the camera, lights forward objects, particles and the fog's ambient light (never G-buffer pixels), where the engine's ambient pair falls back outside it. It reaches every lit forward group through the one engine job that writes their ambient colors. Water and glass trace from the surface record; emissive models without an engine light become lights; fog at ray hits comes from the fog model in closed form, with no marching in ray shaders; the fog volume takes its sun and sky visibility from rays.
-- **Water caustics:** the water surface rasterized from the sun, one refracted ray per texel, hits deposited as footprints into a cascaded map in light space that any point under water can read, including off-screen path vertices; path tracing reuses it. Glass caustics are dropped: flat panes focus nothing.
+The [ray-traced method](docs/DESIGN.md#ray-traced-method). SHaRC is built before diffuse indirect, and path tracing reuses it, the light table and the water caustics.
 
 **Exit:** each part is selectable, never darker or brighter than the raster method in a uniform-light test, stable in the fixed scenes, with its cost measured.
 
 ## Stage 9: path tracing
 
-The highest-quality method ([design](docs/DESIGN.md#10-path-traced-method)). It requires DLSS Ray Reconstruction; players on other GPUs get the ray-traced method's top tier and the reference mode.
-
-- Opaque pixels start from the G-buffer; everything in front of it (glass, water, emissive and blended models) is traced as real surfaces in up to three layers.
-- Direct light is sampled from the light table and shadowed by rays at every bounce; indirect light is one path per pixel ended in SHaRC; resampling of indirect light stays off unless it is shown to suit Ray Reconstruction.
-- Ray Reconstruction runs in the slot reconstruction uses today, before depth of field, with particles delivered through its transparency inputs and the skin scattering through its subsurface guide; fog is applied by composition to opaque surfaces and by the main block to the traced layers. Applying fog after Ray Reconstruction is tried in the sandstorm.
-- A reference accumulation mode gives the ground truth every other method is compared with.
+The [path-traced method](docs/DESIGN.md#path-traced-method), with the reference accumulation that gives the ground truth every other method is compared with.
 
 **Exit:** path tracing is selectable, stable in the fixed scenes, matches its accumulated reference, and its cost is measured against the other methods.
 
 ## Surface detail and post-processing
-
-Items from the 2026-12-06 surface and post plan that are not lighting. Level of detail at output width, a longer draw distance (the **Object Distance** slider), the dither, steady depth-of-field edges and the terrain's far shadows are built.
 
 - **Terrain relief.** Heights solved on the player's machine from the terrain's normal atlas, so no files derived from game textures ship.
 - **A sharpening slider** for reconstruction.
@@ -206,17 +178,16 @@ Items from the 2026-12-06 surface and post plan that are not lighting. Level of 
 
 ## Lowest priority
 
-- **XeSS.** A fourth upscaler in the existing reconstruction slot, using the same inputs as DLSS and FSR; its headers are under an open license. XeSS frame generation joins it here.
+- **XeSS.** A fourth upscaler in the existing reconstruction slot, using the same inputs as DLSS and FSR. XeSS Frame Generation joins it here: Intel's latency library is mandatory and cannot run beside Reflex, and FSR already serves Intel GPUs.
 - **Analytical TAA.** Previous-depth and disocclusion checks before any relaxation of its clipping. DLSS and FSR are the methods that matter.
 - **Projection coverage.** The three other hull shapes of the light probes (prism, half cylinder, half square; same pass and constants), terrain decals at Native input size, thermography's alternate branch, mirrors and other secondary views.
-- **A reactive mask for FSR 3.1.** Captures of reconstruction's input and output on 2026-12-15 show FSR 3.1 removing rain streaks and the flies around the player while the camera is still; DLSS keeps both. DLSS has no such input for current models, and FSR 4 does not need one.
+- **A reactive mask for FSR 3.1**, which removes rain streaks and the flies around the player while the camera is still (captured 2026-12-15). DLSS keeps both and has no such input for current models, and FSR 4 does not need one.
 - **A shadow for the flare bomb's light**, which today draws a dark disc under each character while it burns.
 
 ## Rules that carry through every stage
 
-- Keep custom work on one D3D12 queue unless a measurement shows a second queue helps; share only boundary images between the APIs.
-- The game keeps rendering on D3D11. Our passes run on D3D12 unless they are cheaper on D3D11, as when moving one would add a switch between the APIs or convert inputs that cannot be shared each frame. They are grouped so every method makes two round trips per frame, as the [design](docs/DESIGN.md#31-what-runs-on-d3d11-and-what-runs-on-d3d12) lists pass by pass; a new switch between the APIs needs a measurement that it pays for itself.
-- Keep native shaders running on D3D11 until a whole pass moves.
+- Our passes are placed by the design's [rule for D3D11 and D3D12](docs/DESIGN.md#what-runs-on-d3d11-and-what-runs-on-d3d12), on one D3D12 queue unless a measurement shows a second one helps. A new switch between the APIs needs a measurement that it pays for itself.
+- The game's shaders keep running on D3D11 until a whole pass moves.
 - Hooks stay loaded for the process lifetime; restart to replace or remove them.
-- The mod's D3D12 shaders target Shader Model 6.8, checked once when the game creates its swap chain. Optional hardware features beyond it are queried on the device and measured inside the pass that uses them.
-- Check each SDK's license before it is added to the repository (SHaRC, NRD, Ray Reconstruction, Streamline, FSR, XeSS; RTXDI only if its experiment is taken up). As read on 2026-12-10: SHaRC, NRD, RTXDI and the DLSS frame generation files are under NVIDIA's RTX SDKs license; Streamline's headers, FSR's headers and XeSS's upscaler and latency headers are under open licenses, with signed binaries under their vendors' terms; XeSS frame generation's headers are not open.
+- Hardware features beyond Shader Model 6.8 are optional: queried on the device, and measured inside the pass that uses them.
+- Check each SDK's license before it is added to the repository. As read on 2026-12-10: SHaRC, NRD, RTXDI and the DLSS Frame Generation files are under NVIDIA's RTX SDKs license, which forbids use that would place the SDK under an open-source license. Streamline's and FSR's headers and XeSS's upscaler and latency headers are under open licenses, with signed binaries under their vendors' terms. XeSS Frame Generation's headers are not open.

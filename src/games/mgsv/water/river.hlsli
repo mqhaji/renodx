@@ -134,7 +134,7 @@ static const float WATER_MAX_FOOTPRINT = 0.03;
 // The sun's light on a bed point over what a level surface would send there,
 // approximately: how much the refracted light's footprint shrinks or grows on
 // its way down (Wallace 2016), from four taps of the ripples' slope around
-// the surface point a level surface would send the light from (DESIGN, Water).
+// the surface point a level surface would send the light from (README.md).
 // In the surface's tangent frame: light is the direction to the sun, bed the
 // bed point from the pixel's surface point, uv_per_unit the uv's change along
 // the plane's axes.

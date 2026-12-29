@@ -1,16 +1,19 @@
 # Bloom
 
-**Bloom Type** selects Vanilla or Enhanced (the default). **Bloom** controls strength, including fullscreen lens flares. Zero removes their contribution. Both modes reuse the game's passes and bindings with RGBA16F outputs.
+**Bloom Type** selects Vanilla or Enhanced (the default). **Bloom** sets the strength, lens flares included; zero removes both. Both types use the game's passes and bindings with RGBA16F images.
 
-Vanilla preserves the native bloom equations and HDR bridge. Its first two reductions filter encoded color; the bright pass decodes it, and later images contain linear light. Explicit conversions and clamps preserve the native view behavior without reproducing 8-bit rounding.
+**Vanilla** keeps the game's equations. Its first two reductions filter encoded color, the bright pass decodes it, and later images hold linear light. The game's clamps stay; its 8-bit rounding does not.
 
-Enhanced blends `lerp(scene, filtered_light, strength * 0.1)` in linear light before grading. At 100, the result contains 90% sharp scene and 10% filtered light. Normalized filters redistribute light instead of adding the blurred image on top. The retained native lens flares are additive.
+**Enhanced** works in linear light throughout:
 
-The Enhanced path decodes scene color before the first reduction. The second reduction integrates cubic filter weights over each source pixel to keep small moving lights stable. Each blur averages four samples offset by a quarter of a working pixel on each axis, keeping the glow close to its source. Final reconstruction uses four-sample [cubic B-spline filtering](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering) to smooth the coarse grid without ringing. RGB stays unclipped through the blur; there is no brightness threshold or shadow mask.
+- **Blend.** `lerp(scene, filtered_light, strength * 0.1)` before grading. At 100 the result is 90% sharp scene and 10% filtered light, so light is spread and not added. There is no brightness threshold.
+- **First reductions.** Scene color is decoded before the first one. The second integrates cubic weights over each source pixel, which keeps small moving lights steady.
+- **Blur.** Each step averages four samples, a quarter of a working pixel off on each axis, which keeps the glow close to its source. Color stays unclipped.
+- **Reconstruction.** Four-sample [cubic B-spline filtering](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering) smooths the coarse grid without ringing.
+- **Lens flares** keep the game's arrangement, are added, and clip their source per channel.
 
-The working region remains 246x138 inside the native buffers. The preparation pass compensates for the half-texel offset in the unchanged [final copy](../../copy/CopyRenderBuffer_0x83272BCB.ps_5_0.hlsl). Lens flares retain their native arrangement and clip their source signal per channel. The fixed grid limits fine detail; this is a compact scattering approximation rather than a measured lens model.
+The working region is 246x138 at every resolution, inside the game's buffers, and the preparation pass makes up for the half-texel offset of the game's [final copy](../../copy/CopyRenderBuffer_0x83272BCB.ps_5_0.hlsl). The fixed grid limits fine detail: this is a compact model of scattering, not a measured lens.
 
-The engine creates the three bloom images as RGBA16F. The replacement shaders run only for draws of the identified bloom chain into those images, so unrelated draws using the same shaders keep their original path. A new image is cleared once before the chain writes its working region, and native clears reach it directly. One image is later reused for DoF controls, which retain their original 0-1 range without color conversion. Reconstruction's [post-processing support](../../reconstruction/README.md) handles output dimensions and the final crop when upscaling is active.
+The replacement shaders run only for the bloom chain's draws into the bloom images, since other draws use the same shaders. A new image is cleared once before use. Depth of field later reuses one of the images for its controls, which keep their 0 to 1 range and get no color conversion. Sizes under upscaling are part of [output-size post-processing](../../reconstruction/README.md#post-processing-at-output-size).
 
-Build `mgsv`, then compare both types in the ACC/menu, daylight, dark interiors, fog, and bright moving lights. Check zero, intermediate, and full strength, screen edges, flares, DoF, motion blur, and Native/FSR/DLSS quality changes.
-
+To check a change, compare both types in the ACC, daylight, dark interiors, fog and with bright moving lights, at zero, middle and full strength. Look at the screen's edges, flares, depth of field and motion blur, and switch the upscaling quality.

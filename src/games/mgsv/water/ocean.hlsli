@@ -19,8 +19,8 @@
 // water's color and foam under the sun's or moon's light and the sky's, in place
 // of the game's fixed colors. The sea reflects the sky environment map, and what
 // the screen has shown in front of it, by Fresnel's equations; one slope
-// variance drives that, the sun's glitter and the light in the water. DESIGN,
-// Water, has the reasons and what was tried.
+// variance drives that, the sun's glitter and the light in the water. README.md
+// has the reasons and what was tried.
 
 #include "../atmosphere/clouds/cloud_shadow.hlsli"
 #include "../shared.h"
@@ -60,7 +60,7 @@ static const float OCEAN_WAVE_VARIANCE = 0.16 * 0.16;
 static const float OCEAN_RIPPLE_VARIANCE = 0.057 * 0.057;
 static const float OCEAN_SLOPE_VARIANCE = OCEAN_WAVE_VARIANCE + OCEAN_RIPPLE_VARIANCE;
 // What a wave shows that stands in the way of another's reflection, as a share
-// of what that would reflect (DESIGN, Water).
+// of what that would reflect (README.md).
 static const float WAVE_SECOND_BOUNCE = 0.3;
 // The mean of the patch's crest mask and of its foam mask.
 static const float OCEAN_CREST_MEAN = 0.31;

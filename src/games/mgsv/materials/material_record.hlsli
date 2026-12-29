@@ -139,8 +139,7 @@ SpecularMaterial LoadSpecularMaterial(Texture2D<float4> palette, MaterialRecord 
   // tangent direction is supplied. Normalize that power lobe, then match its
   // peak to GGX: alpha^2 = 2 / (power + 2). This keeps the native width but not
   // the native gain. The two distributions have different tails, so this is an
-  // isotropic approximation, not recovered physical surface data. See README.md
-  // for the evidence and the limits on special materials.
+  // isotropic approximation, not recovered physical surface data (README.md).
   const float native_roughness = max(saturate(record.native.r), saturate(parameters.a));
   const float power = exp2(12.0 - 11.0 * native_roughness);
   result.roughness = pow(2.0 / (power + 2.0), 0.25);

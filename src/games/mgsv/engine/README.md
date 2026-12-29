@@ -1,6 +1,15 @@
 # Engine table: updating it for a new game executable
 
-This guide is for whoever, person or AI, moves the mod to a new build of `mgsvtpp.exe`. Everything the mod relies on inside the executable is in [build.hpp](build.hpp); [image.hpp](image.hpp) checks it once at startup. Game updates do not change the renderer: its code, structures and shaders stay the same, and a rebuilt executable only moves code and data to new addresses. Updating the mod therefore means finding the same code at its new addresses and editing the table, then building the mod again.
+This guide is for whoever, person or AI, moves the mod to a new build of `mgsvtpp.exe`. Everything the mod relies on inside the executable is in [build.hpp](build.hpp), and [image.hpp](image.hpp) checks it once at startup.
+
+Game updates do not change the renderer: its code, structures and shaders stay the same, and a rebuilt executable only moves them to new addresses. Updating the mod means finding the same code at its new addresses, editing the table and building again.
+
+## Decisions
+
+- **A table of addresses, not a search at startup.** A search would need a byte pattern for every entry that is unique in the whole executable, and a tool to keep the patterns current. Updates are rare and only move code, so a person or AI can move the table once per update.
+- **The check reads the executable file, not the loaded image**, because hooks, ours and other mods', change the code in memory.
+- **Features fail one at a time.** Each lists what it needs, so one wrong entry turns off one feature. Without the render-target entries the scene stays 8-bit.
+- **Every field is checked against an instruction that uses it**, so a changed structure is noticed instead of read wrongly.
 
 ## How to tell an update happened
 
@@ -18,7 +27,12 @@ An unedited executable does not start in that state. The game checks at startup 
 
 - `IMAGE_TIMESTAMP` and `IMAGE_SIZE`: the supported build's identity, from its PE header (`FileHeader.TimeDateStamp` and `OptionalHeader.SizeOfImage`).
 - `ENTRIES`: one row per address, in the order of the `Entry` enum. `.rva` is the address relative to the image base. `.bytes` are the bytes expected there, with `??` where a byte moves when code is relinked (call targets, references to global data). `.bytes_before` is nonzero when the bytes before the address identify it, as for a return address, whose bytes are the call that precedes it. The name gives the engine function, or the containing function and what the entry is inside it.
-- Kinds of entries, 135 in all: 78 functions listed in the executable's function table; 21 small leaf functions that have no unwind information and so are missing from that table (`CommandListNode::BeginRecord`, `GetMainViewport`, `GetBufferFormatFromParameter`, `ResidentResourceManager::GetResourceHandle`, `gn::swapchain::Present`, `LightSource::HasClippingBound`, `LightSource::SetClippingBound`, `PluginLocalLight::GetRejectionLengthBias`, `Viewport::CalcLodParameter` and the four level-of-detail getters after it, `SkyDrawContext::GetInterpolatedRayleighHeightScale`, `GetScriptVars`, `FadeIo::GetInstance`, `PluginFxaa::MainExec`, `PluginShadow::SetForcalLengthShadowRangeLimit`, `MaterialObjectBase::BindShader`, `MaterialObjectBase::BindParameter`, `ShaderPoolManager::GetInstance`); 6 identified by their own bytes inside a function or in data (two places inside functions, the three depth-of-field constants and the spherical-harmonic vertex counts); 17 identified by the bytes before them, mostly return addresses after a call; and 13 with no bytes, confirmed only through other entries (below). Some of the functions are never hooked and exist only so structure fields or other entries can be checked in their code.
+- An entry is one of these:
+  - A function listed in the executable's function table. Some are never hooked and exist only so that fields or other entries can be checked in their code.
+  - A small leaf function, which has no unwind information and is missing from that table: `CommandListNode::BeginRecord`, `GetMainViewport`, `GetBufferFormatFromParameter`, `ResidentResourceManager::GetResourceHandle`, `gn::swapchain::Present`, `LightSource::HasClippingBound`, `LightSource::SetClippingBound`, `PluginLocalLight::GetRejectionLengthBias`, `Viewport::CalcLodParameter` and the four level-of-detail getters after it, `SkyDrawContext::GetInterpolatedRayleighHeightScale`, `GetScriptVars`, `FadeIo::GetInstance`, `PluginFxaa::MainExec`, `PluginShadow::SetForcalLengthShadowRangeLimit`, `MaterialObjectBase::BindShader`, `MaterialObjectBase::BindParameter`, `ShaderPoolManager::GetInstance`.
+  - A place inside a function or in data, identified by its bytes: the depth-of-field constants, the spherical-harmonic vertex counts and two places inside functions.
+  - A place identified by the bytes before it, mostly a return address after a call.
+  - An entry without bytes, confirmed only through other entries (below).
 - `REFERENCES`: an instruction inside one entry that leads to another entry, a call or a load relative to the instruction pointer. At startup the displacement must lead exactly to the target. Entries without bytes (globals such as the render target manager and the shader manager, and functions reached only through a call) are confirmed this way.
 - `SLOTS`: a virtual table slot that must hold another entry's address.
 - `FIELDS`: every structure offset, stride, shift, mask and flag bit the mod uses. `.value` is the constant feature code reads through `engine::Value`. `.source`, `.instruction`, `.position` and `.size` name one instruction in a verified entry that encodes the same value; the check reads `.size` bytes at entry address + `.instruction` + `.position`.
@@ -45,12 +59,9 @@ Keep a copy of the supported executable outside the game folder before Steam rep
 
 ## Checking the result
 
-The log must show every entry and field verified, for example:
-
-```
-MgsvEngine: verified 135 of 135 engine entries and 100 of 100 structure fields in the supported executable.
-```
-
-and no `failed verification` lines. The hooks must install as before (`MgsvEngine: installed the module check hook`, `MgsvTargets: installed render target creation hooks`, `MgsvShadows: installed the native local-light hook`, `MgsvShadows: installed the light draw hooks`, `MgsvTaa: installed native projection hook`, the render-size and DoF hooks, `MgsvLod: installed the level-of-detail hooks`, `MgsvParticles: installed the effect material hooks`, the post-processing start hook, `MgsvTaa: installed the FXAA hook`, `MgsvVelocity: installed the native velocity hooks`, `MgsvUi: installed the native 2D renderer hook`, `MgsvShadows: installed the native sun direction hook` once Shadows is Enhanced and Sun / Moon Movement is Continuous, `MgsvShadows: installed the shadow range hooks` once Shadow Distance is above 1.0x, and `MgsvWater: installed the native river scroll hook` once Water is Enhanced), and the menu must show no red note. Then check in game that upscaling, shadows and Global Illumination behave as before.
+1. The log shows `MgsvEngine: verified N of N engine entries and M of M structure fields in the supported executable.` with both pairs equal, and no `failed verification` line.
+2. The same `installed ... hook` lines appear as in a log from the old build. Three hooks install only once they are needed: the sun direction (Shadows Enhanced and Sun / Moon Movement on Continuous), the shadow range (Shadow Distance above 1.0x) and the river scroll (Water Enhanced).
+3. The menu shows no red note.
+4. Upscaling, shadows and Global Illumination behave as before in the game.
 
 A failed entry is named in the log with its address and reason: its bytes differ, a reference between entries does not hold, its virtual table slot does not hold, or no verified entry refers to it. A failed field is named with its value and whether its instruction or its source entry failed.
