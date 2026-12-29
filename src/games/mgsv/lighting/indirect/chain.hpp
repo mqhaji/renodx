@@ -553,6 +553,7 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
                         image(held[0]), image(held[1]), image(held[2]), image(held[3]), shared(Block::RECEIVER_MOTION)},
              std::array{image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3])});
         dispatch.Mark("temporal");
+        rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_temporal_history", averaged[0].Get(), D3D12_RESOURCE_STATE_COMMON);
         if (denoise) {
           pass(Block::DENOISER_INPUTS,
                std::array{shared(Block::DEPTH), shared(Block::RECEIVER_NORMAL), traced(0u), shared(Block::RECEIVER_MOTION), traced(1u)},
@@ -568,12 +569,15 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
           resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_SH0)] = block.denoiser_images[5].Get();
           resources[static_cast<size_t>(nrd::ResourceType::OUT_DIFF_SH1)] = block.denoiser_images[6].Get();
           block.denoiser->Record(bridge.device12.Get(), dispatch.commands, &arena, settings, resources, {}, dispatch.timing);
+          rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_denoiser_signal", block.denoiser_images[3].Get(), D3D12_RESOURCE_STATE_COMMON);
+          rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_denoiser_out", block.denoiser_images[5].Get(), D3D12_RESOURCE_STATE_COMMON);
         }
         pass(Block::DENOISER_OUTPUT,
              std::array{image(block.denoiser_images[5]), image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3]),
                         shared(Block::RECEIVER_NORMAL), image(block.denoiser_images[6])},
              std::array{result(Block::RESULT), result(Block::DIRECTION), result(Block::OCCLUSION_DIRECTION)});
         dispatch.Mark("result");
+        rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_output", block.outputs[Block::RESULT].image.resource.Get(), D3D12_RESOURCE_STATE_COMMON);
         if (sky_prepared) {
           atmosphere::sky::Record(&bridge, dispatch, &arena);
         }

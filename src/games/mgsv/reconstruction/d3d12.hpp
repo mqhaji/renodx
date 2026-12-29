@@ -367,6 +367,10 @@ template <typename Record>
             compute::Transition(dispatch.commands, input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
           }
         }
+        rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_color", evaluation.color, D3D12_RESOURCE_STATE_COMMON);
+        rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_motion", evaluation.motion, D3D12_RESOURCE_STATE_COMMON);
+        rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_depth", evaluation.depth, D3D12_RESOURCE_STATE_COMMON);
+        rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_encoded_output", evaluation.output, D3D12_RESOURCE_STATE_COMMON);
       },
       runtime.color.allocation.get(), inputs.output.shared_texture.get(),
       rendering::d3d12_timing::CpuSubmission::IsTiming() ? &submission_timing : nullptr);

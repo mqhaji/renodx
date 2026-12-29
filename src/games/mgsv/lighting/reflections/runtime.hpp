@@ -524,6 +524,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
     pass(runtime.pipelines.mips, srvs, uavs, std::max(runtime.size[0] >> mip, 1u), std::max(runtime.size[1] >> mip, 1u));
   }
   dispatch.Mark("reflection depth mips");
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_depth_mips", depth, D3D12_RESOURCE_STATE_COMMON);
   const bool sky_environment = shared.sky_environment.map != nullptr;
   const std::array<ImageView, 12> trace_inputs = {{
       {.resource = depth, .mip = 0u, .mips = mip_count},
@@ -542,6 +543,10 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   const std::array<ImageView, 4> trace_outputs = {{{.resource = runtime.raw[0].Get()}, {.resource = runtime.raw[1].Get()}, {.resource = runtime.guides[0].Get()}, {.resource = runtime.guides[1].Get()}}};
   pass(runtime.pipelines.trace, trace_inputs, trace_outputs, runtime.size[0], runtime.size[1]);
   dispatch.Mark("reflection trace");
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_raw", runtime.raw[0].Get(), D3D12_RESOURCE_STATE_COMMON);
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_hit_info", runtime.raw[1].Get(), D3D12_RESOURCE_STATE_COMMON);
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_normal_roughness", runtime.guides[0].Get(), D3D12_RESOURCE_STATE_COMMON);
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_viewz", runtime.guides[1].Get(), D3D12_RESOURCE_STATE_COMMON);
   if (work.use_denoiser) {
     std::array<ID3D12Resource*, rendering::denoising::Runtime::RESOURCE_COUNT> resources = {};
     resources[static_cast<size_t>(nrd::ResourceType::IN_MV)] = runtime.inputs[2].image.resource.Get();
@@ -556,6 +561,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
     if (work.camera_capture) {
       work.camera_capture->sdk_constant_bytes = captured_bytes;
     }
+    rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_filtered", runtime.filtered.Get(), D3D12_RESOURCE_STATE_COMMON);
   }
   const std::array<ImageView, 5> resolve_inputs = {{
       {.resource = work.use_denoiser && work.debug_view != 16 ? runtime.filtered.Get() : runtime.raw[0].Get()},
@@ -567,6 +573,8 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   const std::array<ImageView, 3> resolve_outputs = {{{.resource = shared.outputs[0].resource.Get()}, {.resource = shared.outputs[1].resource.Get()}, {.resource = runtime.response.Get()}}};
   pass(runtime.pipelines.resolve, resolve_inputs, resolve_outputs, runtime.size[0], runtime.size[1]);
   dispatch.Mark("reflection resolve");
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_output", shared.outputs[0].resource.Get(), D3D12_RESOURCE_STATE_COMMON);
+  rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_response", runtime.response.Get(), D3D12_RESOURCE_STATE_COMMON);
 }
 
 // After the diffuse chain's submission: traced says whether this frame's

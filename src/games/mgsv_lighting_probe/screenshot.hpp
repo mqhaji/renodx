@@ -1,11 +1,17 @@
 #pragma once
 
+#include <d3d11.h>
+#include <sysinfoapi.h>
+#include <wrl/client.h>
+
 #include <atomic>
 #include <climits>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -13,19 +19,25 @@
 #include <include/reshade.hpp>
 #include <nlohmann/json.hpp>
 
-// Saves the presented frame, HUD and menus included, through ReShade's
-// screenshot copy, so game state can be checked without the window in front.
-// The back buffer's bytes go to <path>.bin unconverted, with <path>.json
-// giving size, format and color space.
+#include "command_lists.hpp"
+#include "lighting_controls.hpp"
+
+// Saves the presented frame (HUD and menus included) through ReShade's
+// screenshot copy, or captures the linear pre-tonemap scene color input at the
+// tonemap draw (`pre_tonemap = true`). Bytes go to <path>.bin with <path>.json.
 namespace mgsv_probe::screenshot {
 
 using Json = nlohmann::json;
+using Microsoft::WRL::ComPtr;
 
 inline constexpr uint32_t NOT_SEEN = UINT32_MAX;
+inline constexpr uint32_t TONEMAP_HASH = 0xE04D1471u;
+inline constexpr uint32_t TONEMAP_LUT_HASH = 0xC0C26E46u;
 
 struct State {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   std::atomic<bool> requested = false;
+  std::atomic<bool> pre_tonemap_armed = false;
   // The effect runtime has no color space query; the swapchain's arrives
   // with the present event, in either order with the runtime's.
   std::atomic<uint32_t> color_space = NOT_SEEN;
@@ -33,16 +45,215 @@ struct State {
   std::filesystem::path saved;
   std::string error;
   uint64_t taken = 0u;
+  uint64_t armed_at = 0u;
+  // Pre-tonemap capture state.
+  ComPtr<ID3D11DeviceContext> recording_context;
+  ComPtr<ID3D11Texture2D> recorded;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11Query> completion;
+  uint64_t finished_list_id = 0u;
+  bool query_issued = false;
+  uint32_t width = 0u;
+  uint32_t height = 0u;
+  uint32_t format = 0u;
+  uint32_t shader_hash = 0u;
 };
 
 inline State state;
 
-inline void Request(const std::filesystem::path& path) {
-  const std::lock_guard lock(state.mutex);
-  if (state.requested.load(std::memory_order_relaxed)) throw std::runtime_error("A screenshot is still waiting for the next frame");
+inline void Request(const std::filesystem::path& path, bool pre_tonemap = false) {
+  const std::unique_lock lock(state.mutex);
+  if (state.requested.load(std::memory_order_relaxed) || state.pre_tonemap_armed.load(std::memory_order_relaxed) || state.staging != nullptr) {
+    throw std::runtime_error("A screenshot is still waiting for the next frame");
+  }
   state.pending = path;
-  state.color_space.store(NOT_SEEN, std::memory_order_relaxed);
-  state.requested.store(true, std::memory_order_release);
+  state.error.clear();
+  state.recording_context.Reset();
+  state.recorded.Reset();
+  state.staging.Reset();
+  state.completion.Reset();
+  state.finished_list_id = 0u;
+  state.query_issued = false;
+  state.width = 0u;
+  state.height = 0u;
+  state.format = 0u;
+  state.shader_hash = 0u;
+  state.armed_at = GetTickCount64();
+  if (pre_tonemap) {
+    state.pre_tonemap_armed.store(true, std::memory_order_release);
+  } else {
+    state.color_space.store(NOT_SEEN, std::memory_order_relaxed);
+    state.requested.store(true, std::memory_order_release);
+  }
+}
+
+inline void OnDraw(ID3D11DeviceContext* context, const GUID& pixel_tag_guid) {
+  if (!state.pre_tonemap_armed.load(std::memory_order_acquire) || context == nullptr) return;
+  ComPtr<ID3D11PixelShader> shader;
+  context->PSGetShader(&shader, nullptr, nullptr);
+  if (shader == nullptr) return;
+  uint32_t hash = 0u;
+  UINT tag_bytes = sizeof(hash);
+  if (FAILED(shader->GetPrivateData(pixel_tag_guid, &tag_bytes, &hash)) || tag_bytes != sizeof(hash)) return;
+  if (hash != TONEMAP_HASH && hash != TONEMAP_LUT_HASH) return;
+
+  ComPtr<ID3D11ShaderResourceView> srv;
+  context->PSGetShaderResources(0u, 1u, &srv);
+  if (srv == nullptr) return;
+  ComPtr<ID3D11Resource> resource;
+  srv->GetResource(&resource);
+  ComPtr<ID3D11Texture2D> source;
+  if (resource == nullptr || FAILED(resource.As(&source))) return;
+
+  const std::unique_lock lock(state.mutex);
+  if (!state.pre_tonemap_armed.load(std::memory_order_relaxed)) return;
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(&device);
+  if (device == nullptr) return;
+
+  D3D11_TEXTURE2D_DESC desc = {};
+  source->GetDesc(&desc);
+  D3D11_TEXTURE2D_DESC staging_desc = desc;
+  staging_desc.Usage = D3D11_USAGE_STAGING;
+  staging_desc.BindFlags = 0u;
+  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  staging_desc.MiscFlags = 0u;
+  staging_desc.MipLevels = 1u;
+  staging_desc.ArraySize = 1u;
+  ComPtr<ID3D11Texture2D> staging;
+  constexpr D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_EVENT};
+  ComPtr<ID3D11Query> completion;
+  if (FAILED(device->CreateTexture2D(&staging_desc, nullptr, &staging))
+      || FAILED(device->CreateQuery(&query_desc, &completion))) {
+    state.pre_tonemap_armed.store(false, std::memory_order_release);
+    state.error = "Cannot allocate pre-tonemap readback texture or query";
+    ++state.taken;
+    return;
+  }
+
+  if (context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED) {
+    D3D11_TEXTURE2D_DESC mirror_desc = desc;
+    mirror_desc.Usage = D3D11_USAGE_DEFAULT;
+    mirror_desc.BindFlags = 0u;
+    mirror_desc.CPUAccessFlags = 0u;
+    mirror_desc.MiscFlags = 0u;
+    mirror_desc.MipLevels = 1u;
+    mirror_desc.ArraySize = 1u;
+    ComPtr<ID3D11Texture2D> recorded;
+    if (FAILED(device->CreateTexture2D(&mirror_desc, nullptr, &recorded))) {
+      state.pre_tonemap_armed.store(false, std::memory_order_release);
+      state.error = "Cannot allocate deferred pre-tonemap mirror texture";
+      ++state.taken;
+      return;
+    }
+    context->CopySubresourceRegion(recorded.Get(), 0u, 0u, 0u, 0u, source.Get(), 0u, nullptr);
+    state.recorded = std::move(recorded);
+    state.recording_context = context;
+    state.query_issued = false;
+  } else {
+    context->CopySubresourceRegion(staging.Get(), 0u, 0u, 0u, 0u, source.Get(), 0u, nullptr);
+    context->End(completion.Get());
+    state.query_issued = true;
+  }
+  state.staging = std::move(staging);
+  state.completion = std::move(completion);
+  state.width = desc.Width;
+  state.height = desc.Height;
+  state.format = static_cast<uint32_t>(desc.Format);
+  state.shader_hash = hash;
+  state.pre_tonemap_armed.store(false, std::memory_order_release);
+}
+
+inline void OnFinish(ID3D11DeviceContext* context, ID3D11CommandList* list) {
+  if (list == nullptr || context == nullptr) return;
+  const std::unique_lock lock(state.mutex);
+  if (state.recording_context.Get() == context && state.finished_list_id == 0u) {
+    state.finished_list_id = command_lists::Assign(list);
+  }
+}
+
+inline void OnExecute(ID3D11DeviceContext* context, ID3D11CommandList* list) {
+  if (list == nullptr || context == nullptr || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+  const std::unique_lock lock(state.mutex);
+  if (state.recorded == nullptr || state.query_issued || state.finished_list_id == 0u) return;
+  if (command_lists::Read(list) != state.finished_list_id) return;
+  context->CopyResource(state.staging.Get(), state.recorded.Get());
+  context->End(state.completion.Get());
+  state.query_issued = true;
+}
+
+inline void PollPreTonemap(ID3D11DeviceContext* immediate) {
+  if (immediate == nullptr) return;
+  const std::unique_lock lock(state.mutex);
+  if (state.pre_tonemap_armed.load(std::memory_order_relaxed)) {
+    if (GetTickCount64() - state.armed_at > 10000u) {
+      state.pre_tonemap_armed.store(false, std::memory_order_release);
+      state.error = "Pre-tonemap screenshot timed out waiting for a tonemap draw";
+      ++state.taken;
+    }
+    return;
+  }
+  if (state.staging == nullptr) return;
+  if (!state.query_issued) {
+    if (GetTickCount64() - state.armed_at > 10000u) {
+      state.recording_context.Reset();
+      state.recorded.Reset();
+      state.staging.Reset();
+      state.completion.Reset();
+      state.error = "Pre-tonemap screenshot timed out waiting for command list execution";
+      ++state.taken;
+    }
+    return;
+  }
+  BOOL finished = FALSE;
+  const HRESULT ready = immediate->GetData(state.completion.Get(), &finished, sizeof(finished), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+  if (ready == S_FALSE || (ready == S_OK && finished == FALSE)) {
+    if (GetTickCount64() - state.armed_at > 10000u) {
+      state.recording_context.Reset();
+      state.recorded.Reset();
+      state.staging.Reset();
+      state.completion.Reset();
+      state.error = "Pre-tonemap screenshot timed out waiting for GPU completion";
+      ++state.taken;
+    }
+    return;
+  }
+  try {
+    if (FAILED(ready)) throw std::runtime_error("Pre-tonemap completion query failed");
+    const uint32_t row_bytes = reshade::api::format_row_pitch(static_cast<reshade::api::format>(state.format), state.width);
+    if (row_bytes == 0u || state.height == 0u) throw std::runtime_error("Pre-tonemap format has no per-pixel size");
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (FAILED(immediate->Map(state.staging.Get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+      throw std::runtime_error("Cannot map pre-tonemap staging texture");
+    }
+    std::filesystem::create_directories(state.pending.parent_path());
+    std::ofstream bin(std::filesystem::path(state.pending).replace_extension(".bin"), std::ios::binary);
+    for (uint32_t row = 0u; row < state.height; ++row) {
+      bin.write(static_cast<const char*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch),
+                static_cast<std::streamsize>(row_bytes));
+    }
+    immediate->Unmap(state.staging.Get(), 0u);
+    if (!bin) throw std::runtime_error("Failed writing pre-tonemap screenshot bytes");
+    std::ofstream(std::filesystem::path(state.pending).replace_extension(".json"))
+        << Json{
+               {"width", state.width},
+               {"height", state.height},
+               {"format", state.format},
+               {"color_space", 0},
+               {"pre_tonemap", true},
+               {"shader_hash", state.shader_hash},
+               {"settings", lighting_controls::Settings()},
+           }
+               .dump(2);
+    state.saved = state.pending;
+  } catch (const std::exception& error) {
+    state.error = error.what();
+  }
+  state.recording_context.Reset();
+  state.recorded.Reset();
+  state.staging.Reset();
+  state.completion.Reset();
+  ++state.taken;
 }
 
 inline void OnPresent(reshade::api::command_queue* /*queue*/, reshade::api::swapchain* swapchain, const reshade::api::rect* /*source*/,
@@ -53,7 +264,7 @@ inline void OnPresent(reshade::api::command_queue* /*queue*/, reshade::api::swap
 
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   if (!state.requested.load(std::memory_order_acquire) || state.color_space.load(std::memory_order_acquire) == NOT_SEEN) return;
-  const std::lock_guard lock(state.mutex);
+  const std::unique_lock lock(state.mutex);
   state.requested.store(false, std::memory_order_relaxed);
   state.error.clear();
   try {
@@ -79,8 +290,20 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
 }
 
 inline Json Status() {
-  const std::lock_guard lock(state.mutex);
+  const std::shared_lock lock(state.mutex);
   return {{"taken", state.taken}, {"path", state.saved.string()}, {"error", state.error}};
+}
+
+inline void Reset() {
+  const std::unique_lock lock(state.mutex);
+  state.requested.store(false, std::memory_order_relaxed);
+  state.pre_tonemap_armed.store(false, std::memory_order_release);
+  state.recording_context.Reset();
+  state.recorded.Reset();
+  state.staging.Reset();
+  state.completion.Reset();
+  state.finished_list_id = 0u;
+  state.query_issued = false;
 }
 
 }  // namespace mgsv_probe::screenshot

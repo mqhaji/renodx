@@ -81,6 +81,8 @@
 #include "reflection_reload.hpp"
 #include "scene_census.hpp"
 #include "screenshot.hpp"
+#include "shader_highlight.hpp"
+#include "shader_watch.hpp"
 #include "shared_gbuffer.hpp"
 #include "stability.hpp"
 
@@ -94,16 +96,11 @@ enum class Stage : uint8_t { UNKNOWN,
                              TEMPORAL,
                              FILTER,
                              APPLY,
-                             REFLECTION_TRACE,
-                             REFLECTION_TEMPORAL,
-                             REFLECTION_FILTER,
-                             REFLECTION_RESOLVE,
                              BEND_SETUP,
                              BEND_CLEAR,
                              BEND_TRACE,
                              DEPTH_MIPS };
-constexpr std::array STAGE_NAMES = {"unknown", "trace", "temporal", "filter", "apply", "reflection_trace", "reflection_temporal", "reflection_filter", "reflection_resolve", "bend_setup", "bend_clear", "bend_trace", "depth_mips"};
-constexpr std::array REFLECTION_NAMES = {"reflection_trace", "reflection_temporal", "reflection_filter", "reflection_resolve"};
+constexpr std::array STAGE_NAMES = {"unknown", "trace", "temporal", "filter", "apply", "bend_setup", "bend_clear", "bend_trace", "depth_mips"};
 constexpr std::array SHADOW_PIXEL_HASHES = {0x0636037Au, 0x08292A5Eu, 0x0C708B4Bu, 0x1B5FA666u, 0x1D4DB9C5u, 0x22A2A1C6u, 0x246ED82Cu, 0x3AA3593Bu, 0x3AF9D807u, 0x4671E064u, 0x541068FCu, 0x5AFD2E17u, 0x699E8CD0u, 0x6C006674u, 0x712F7222u, 0x73783915u, 0x77FA7216u, 0x80F0A0BCu, 0x81D871E3u, 0x8E139033u, 0xA54AA716u, 0xB067B01Du, 0xB08273FDu, 0xCF3011AAu, 0xD3CF7256u, 0xD7F4F7B2u, 0xDB15C6F6u, 0xE82F8D58u, 0xFB8F891Fu};
 constexpr std::array MATERIAL_COMPOSITE_HASHES = {0x410AE8C5u, 0xC973024Du, 0xBDE1F4CDu, 0x6E29F0ABu, 0x2EA8F13Fu, 0x59B44963u};
 constexpr uint32_t AMBIENT_PIXEL_HASH = 0x844CE327u;
@@ -128,17 +125,6 @@ struct ShaderTag {
   uint32_t byte_count = 0u;
   uint64_t bytecode_fnv1a64 = 14695981039346656037ULL;
   uint32_t generation = 0u;
-};
-
-struct ReflectionShaders {
-  uint32_t generation = 0u;
-  std::array<ComPtr<ID3D11ComputeShader>, 4> shaders;
-  Json manifest;
-};
-
-struct ReflectionChain {
-  ID3D11DeviceContext* context = nullptr;
-  std::shared_ptr<const ReflectionShaders> shaders;
 };
 
 struct BendShaders {
@@ -200,7 +186,6 @@ struct Capture {
   // Set only after End was issued on the actual immediate context.
   bool query_issued = false;
   bool pixel = false;
-  bool reflection = false;
   ComPtr<ID3D11DeviceContext> recording_context;
   uint64_t finished_list_id = 0u;
   ComPtr<ID3D11RenderTargetView> pixel_target;
@@ -291,7 +276,6 @@ struct State {
   bool armed = false;
   uint64_t armed_at = 0u;
   std::shared_ptr<void> capture_event;
-  std::shared_ptr<void> reflection_event;
   std::array<std::shared_ptr<void>, PIXEL_SHADER_COUNT> pixel_events;
   std::shared_ptr<void> smaller_display_event;
   bool smaller_display_only = false;
@@ -305,7 +289,6 @@ struct State {
   std::filesystem::path control_directory;
   uint64_t present_count = 0u;
   uint32_t revision = 0u;
-  std::shared_ptr<const ReflectionShaders> live_reflections;
   std::shared_ptr<const BendShaders> live_bend;
   std::vector<BendChain> bend_chains;
   uint32_t bend_revision = 0u;
@@ -315,24 +298,11 @@ struct State {
   ComPtr<ID3D11VertexShader> velocity_vertex;
   uint32_t velocity_vertex_revision = 0u;
   uint32_t pixel_revision = 0u;
-  // Only a handful of recording contexts participate. A short linear list
-  // keeps each chain's shader set alive until its resolve has been recorded.
-  std::vector<ReflectionChain> reflection_chains;
-  uint32_t last_recorded_generation = 0u;
-  uint64_t recorded_resolves = 0u;
-  std::string capture_request;
-  uint64_t capture_ready_present = 0u;
-  uint32_t capture_generation = 0u;
-  uint32_t last_capture_generation = 0u;
-  bool last_capture_generation_verified = false;
 };
 
 State state;
 std::atomic<bool> observing = false;
 std::atomic<uint32_t> pixel_requested = 0u;
-std::atomic<bool> reflection_requested = false;
-// Once live editing is used, finish any leased chains even after Restore.
-std::atomic<bool> reflection_editing = false;
 std::atomic<bool> bend_editing = false;
 std::atomic<bool> velocity_vertex_editing = false;
 std::atomic<uint64_t> velocity_vertex_draws = 0u;
@@ -565,10 +535,7 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
   std::shared_ptr<void> ack;
   {
     const std::unique_lock lock(state.mutex);
-    reply = {{"request", request}, {"ok", ok}, {"message", message}, {"process", GetCurrentProcessId()}, {"revision", state.revision}, {"active_generation", state.live_reflections != nullptr ? state.live_reflections->generation : 0u}, {"present_count", state.present_count}, {"last_recorded_generation", state.last_recorded_generation}, {"recorded_resolves", state.recorded_resolves}, {"capture_path", capture.string()}, {"gpu_complete", !capture.empty()}, {"last_capture_path", state.last_capture.string()}, {"last_capture_generation", state.last_capture_generation}, {"gpu_generation_verified", state.last_capture_generation_verified && !capture.empty()}, {"profile", mgsv_probe::profiling::GetStatus()}};
-    if (state.live_reflections != nullptr) {
-      reply["shaders"] = state.live_reflections->manifest;
-    }
+    reply = {{"request", request}, {"ok", ok}, {"message", message}, {"process", GetCurrentProcessId()}, {"revision", state.revision}, {"present_count", state.present_count}, {"capture_path", capture.string()}, {"gpu_complete", !capture.empty()}, {"last_capture_path", state.last_capture.string()}, {"profile", mgsv_probe::profiling::GetStatus()}};
     reply["bend_revision"] = state.bend_revision;
     reply["active_bend_generation"] = state.live_bend != nullptr ? state.live_bend->generation : 0u;
     reply["last_recorded_bend_generation"] = state.last_recorded_bend_generation;
@@ -583,9 +550,6 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
     reply["stability"] = mgsv_probe::stability::Status();
     reply["present_watch"] = mgsv_probe::present_watch::Status();
     reply["ownership"] = mgsv_probe::ownership::Status();
-    if (state.capture_request == request) {
-      state.capture_request.clear();
-    }
     directory = state.control_directory;
     ack = state.control_ack;
   }
@@ -596,6 +560,10 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
   reply["screenshot"] = mgsv_probe::screenshot::Status();
   reply["frame_timeline"] = mgsv_probe::frame_timeline::Status();
   reply["scene_census"] = mgsv_probe::scene_census::Status();
+  reply["shader_hit"] = mgsv_probe::shader_watch::Status();
+  reply["highlight"] = mgsv_probe::shader_highlight::Status();
+  reply["dred"] = mgsv_probe::lighting_controls::Dred();
+  reply["d3d12_capture"] = mgsv_probe::lighting_controls::D3D12CaptureStatus();
   reply["lighting"] = {{"settings", mgsv_probe::lighting_controls::Settings()}, {"d3d12_timing", mgsv_probe::lighting_controls::Timing()}};
   reply["reconstruction"] = {{"available", false}};
   if (auto* provider = mgsv::reconstruction::probe::shared.data; provider != nullptr) {
@@ -631,25 +599,15 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
 
 void Fail(const std::string& message) {
   std::shared_ptr<Capture> retired;
-  std::string request;
   {
     const std::unique_lock lock(state.mutex);
     state.armed = false;
     retired = std::move(state.capture);
     state.status = message;
-    request = state.capture_request;
   }
   observing.store(false, std::memory_order_release);
   pixel_requested.store(0u, std::memory_order_release);
-  reflection_requested.store(false, std::memory_order_release);
   reshade::log::message(reshade::log::level::warning, ("MgsvLightingProbe: " + message).c_str());
-  if (!request.empty()) {
-    try {
-      FinishControl(request, false, message);
-    } catch (const std::exception& error) {
-      reshade::log::message(reshade::log::level::warning, error.what());
-    }
-  }
 }
 
 // Both the file controller and the isolated ReShade fixture use this boundary.
@@ -658,16 +616,12 @@ bool ProcessControl(const Json& command) {
   const auto request = command.at("request").get<std::string>();
   try {
     ComPtr<ID3D11Device> device;
-    uint32_t revision;
-    bool cancel_capture = false;
     {
       const std::shared_lock lock(state.mutex);
       if (!state.hooks_installed || state.device == nullptr) throw std::runtime_error("probe device is not ready");
       device = state.device;
-      revision = state.revision;
-      const bool busy = state.capture != nullptr || !state.capture_request.empty() || state.armed
-                        || pixel_requested.load(std::memory_order_relaxed) != 0u || reflection_requested.load(std::memory_order_relaxed);
-      cancel_capture = command.at("action") == "restore" && busy;
+      const bool busy = state.capture != nullptr || state.armed
+                        || pixel_requested.load(std::memory_order_relaxed) != 0u;
       if (command.at("action") != "status" && command.at("action") != "restore" && busy) {
         throw std::runtime_error("another capture is still active");
       }
@@ -677,6 +631,77 @@ bool ProcessControl(const Json& command) {
       const auto error = mgsv_probe::lighting_controls::Set(command.at("key").get<std::string>(), command.at("value").get<float>());
       FinishControl(request, error.empty(), error.empty() ? "Setting changed for this session; the preset is not saved" : error);
       return error.empty();
+    }
+    if (action == "set-settings") {
+      const auto results = mgsv_probe::lighting_controls::SetBatch(command.at("settings"));
+      bool all_ok = true;
+      for (const auto& [key, status] : results.items()) {
+        if (status != "ok") {
+          all_ok = false;
+        }
+      }
+      FinishControl(request, all_ok, results.dump());
+      return all_ok;
+    }
+    if (action == "engine-state") {
+      const auto engine_state = mgsv_probe::lighting_controls::EngineState();
+      FinishControl(request, engine_state.value("available", false), engine_state.dump());
+      return engine_state.value("available", false);
+    }
+    if (action == "dred") {
+      const auto dred = mgsv_probe::lighting_controls::Dred();
+      FinishControl(request, dred.value("available", false), dred.value("enabled", false) ? "DRED active" : "DRED disabled");
+      return dred.value("available", false);
+    }
+    if (action == "d3d12-capture") {
+      const auto filter = command.value("filter", std::string());
+      const auto directory = command.value("directory", std::string());
+      const auto error = mgsv_probe::lighting_controls::RequestD3D12Capture(filter, directory);
+      FinishControl(request, error.empty(), error.empty() ? "D3D12 capture requested; query d3d12_capture for completion" : error);
+      return error.empty();
+    }
+    if (action == "shader-hit") {
+      std::vector<uint32_t> hashes;
+      if (command.contains("hashes")) {
+        for (const auto& item : command.at("hashes")) {
+          if (item.is_number_unsigned()) {
+            hashes.push_back(item.get<uint32_t>());
+          } else if (item.is_string()) {
+            hashes.push_back(std::stoul(item.get<std::string>(), nullptr, 0));
+          }
+        }
+      }
+      const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/analysis/mgsv/mgsv-shader-hit";
+      mgsv_probe::shader_watch::Request(command.value("frames", 60u), hashes, root);
+      FinishControl(request, true, "ShaderHit watch started; query shader_hit for completion");
+      return true;
+    }
+    if (action == "highlight") {
+      if (command.value("clear", false)) {
+        mgsv_probe::shader_highlight::Clear();
+        FinishControl(request, true, "Shader highlight cleared");
+        return true;
+      }
+      std::vector<uint32_t> hashes;
+      if (command.contains("hashes")) {
+        for (const auto& item : command.at("hashes")) {
+          if (item.is_number_unsigned()) {
+            hashes.push_back(item.get<uint32_t>());
+          } else if (item.is_string()) {
+            hashes.push_back(std::stoul(item.get<std::string>(), nullptr, 0));
+          }
+        }
+      }
+      std::array<float, 4> color = {4.f, 0.f, 4.f, 1.f};
+      if (command.contains("color") && command.at("color").is_array()) {
+        const auto& arr = command.at("color");
+        for (size_t index = 0u; index < std::min<size_t>(arr.size(), 4u); ++index) {
+          color[index] = arr[index].get<float>();
+        }
+      }
+      mgsv_probe::shader_highlight::Set(hashes, color);
+      FinishControl(request, true, std::format("Highlighting {} shader hash(es)", hashes.size()));
+      return true;
     }
     if (action == "d3d12-timing") {
       const auto submissions = command.value("frames", 120u);
@@ -770,9 +795,6 @@ bool ProcessControl(const Json& command) {
     }
     if (action != "status" && mgsv_probe::stability::Status().value("active", false)) {
       throw std::runtime_error("finish or cancel stability observation before other probe operations");
-    }
-    if (cancel_capture) {
-      Fail("Capture canceled by Restore; native work is retained");
     }
     if (action == "status") {
       FinishControl(request, true, "Ready");
@@ -876,7 +898,7 @@ bool ProcessControl(const Json& command) {
       return true;
     }
     if (action == "screenshot") {
-      mgsv_probe::screenshot::Request(std::filesystem::path(command.at("path").get<std::string>()));
+      mgsv_probe::screenshot::Request(std::filesystem::path(command.at("path").get<std::string>()), command.value("pre_tonemap", false));
       FinishControl(request, true, "Screenshot requested; screenshot.taken advances once the next frame is saved");
       return true;
     }
@@ -891,15 +913,26 @@ bool ProcessControl(const Json& command) {
       return true;
     }
     if (action == "live-shaders") {
-      // The lighting shaders as the last shader build compiled them; the game
-      // addon recreates the passes whose bytes changed at its next frame.
+      // The lighting shaders as the last shader build compiled them (or explicit
+      // compiled files for single-shader reload); the game addon recreates the
+      // passes whose bytes changed at its next frame.
       if (mgsv::rendering::probe::shared.data == nullptr) throw std::runtime_error("Lighting controls are unavailable");
       const auto embed = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/mgsv.include/embed";
       std::vector<std::pair<std::string, std::vector<uint8_t>>> shaders;
-      for (const auto& name : command.at("shaders")) {
-        std::ifstream file(embed / (name.get<std::string>() + ".cso"), std::ios::binary);
-        if (!file) throw std::runtime_error("No compiled shader " + name.get<std::string>() + " in " + embed.string());
-        shaders.emplace_back(name.get<std::string>(), std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {}));
+      if (command.contains("files")) {
+        for (const auto& entry : command.at("files")) {
+          const auto name = entry.at("name").get<std::string>();
+          const auto path = entry.at("path").get<std::filesystem::path>();
+          std::ifstream file(path, std::ios::binary);
+          if (!file) throw std::runtime_error("No compiled shader file " + path.string());
+          shaders.emplace_back(name, std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {}));
+        }
+      } else {
+        for (const auto& name : command.at("shaders")) {
+          std::ifstream file(embed / (name.get<std::string>() + ".cso"), std::ios::binary);
+          if (!file) throw std::runtime_error("No compiled shader " + name.get<std::string>() + " in " + embed.string());
+          shaders.emplace_back(name.get<std::string>(), std::vector<uint8_t>(std::istreambuf_iterator<char>(file), {}));
+        }
       }
       const std::shared_lock lock(mgsv::rendering::probe::shared.data->mutex);
       if (mgsv::rendering::probe::shared.data->replace_shader == nullptr) throw std::runtime_error("The installed addon cannot replace shaders; install a newer build");
@@ -1267,167 +1300,7 @@ bool ProcessControl(const Json& command) {
       FinishControl(request, true, "Bend bundle selected for new recording; GPU execution requires a completed capture");
       return true;
     }
-    if (action == "capture") {
-      const auto warmup = command.value("warmup_presents", 0u);
-      if (warmup > 600u) throw std::runtime_error("warmup must be at most 600 Presents");
-      const std::unique_lock lock(state.mutex);
-      state.capture_request = request;
-      state.capture_generation = state.live_reflections != nullptr ? state.live_reflections->generation : 0u;
-      state.capture_ready_present = state.present_count + warmup;
-      state.armed_at = GetTickCount64();
-      state.status = "Waiting for requested warmup Presents, then a matching reflection capture";
-      if (warmup == 0u) {
-        reflection_requested.store(true, std::memory_order_release);
-        observing.store(true, std::memory_order_release);
-      }
-      return true;
-    }
-    if (revision == std::numeric_limits<uint32_t>::max()) throw std::runtime_error("probe revision exhausted; restart the game");
-    std::shared_ptr<ReflectionShaders> replacement;
-    if (action == "reload") {
-      if (command.at("expected_revision").get<uint32_t>() != revision) throw std::runtime_error("stale reload request; query Status and compile again");
-      const auto path = command.at("bundle").get<std::filesystem::path>();
-      Json manifest;
-      std::ifstream input(path);
-      input >> manifest;
-      if (!input || manifest.at("generation").get<uint32_t>() != revision + 1u
-          || manifest.at("settings_bytes").get<size_t>() != sizeof(ShaderInjectData)
-          || manifest.at("shaders").size() != REFLECTION_NAMES.size()) {
-        throw std::runtime_error("incompatible reflection bundle manifest");
-      }
-      const std::shared_ptr<void> compiler(LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), [](void* module) {
-        if (module != nullptr) {
-          FreeLibrary(static_cast<HMODULE>(module));
-        }
-      });
-      using Reflect = HRESULT(WINAPI*)(LPCVOID, SIZE_T, REFIID, void**);
-      const auto reflect = reinterpret_cast<Reflect>(compiler != nullptr ? GetProcAddress(static_cast<HMODULE>(compiler.get()), "D3DReflect") : nullptr);
-      if (reflect == nullptr) throw std::runtime_error("D3DReflect is unavailable");
-      replacement = std::make_shared<ReflectionShaders>();
-      replacement->generation = revision + 1u;
-      replacement->manifest = manifest;
-      for (size_t pass = 0u; pass < REFLECTION_NAMES.size(); ++pass) {
-        const auto& record = manifest.at("shaders").at(pass);
-        const auto filename = std::string(REFLECTION_NAMES[pass]) + ".cso";
-        if (record.at("file") != filename) throw std::runtime_error("reflection bundle has the wrong pass order");
-        std::ifstream bytecode(path.parent_path() / filename, std::ios::binary | std::ios::ate);
-        const auto size = bytecode ? static_cast<size_t>(bytecode.tellg()) : 0u;
-        if (size == 0u || size > 16u * 1024u * 1024u) throw std::runtime_error("invalid reflection bytecode size");
-        std::vector<uint8_t> bytes(size);
-        bytecode.seekg(0);
-        bytecode.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size));
-        if (!bytecode || size != record.at("bytes").get<size_t>()
-            || renodx::utils::hash::ComputeCRC32(bytes.data(), bytes.size()) != record.at("crc32").get<uint32_t>()) {
-          throw std::runtime_error("reflection bytecode differs from the compiled bundle");
-        }
-        ComPtr<ID3D11ShaderReflection> reflection;
-        if (FAILED(reflect(bytes.data(), bytes.size(), __uuidof(ID3D11ShaderReflection), reinterpret_cast<void**>(reflection.GetAddressOf())))) {
-          throw std::runtime_error("reflection bytecode has no validation information");
-        }
-        D3D11_SHADER_DESC description = {};
-        UINT threads_x = 0u;
-        UINT threads_y = 0u;
-        UINT threads_z = 0u;
-        reflection->GetDesc(&description);
-        reflection->GetThreadGroupSize(&threads_x, &threads_y, &threads_z);
-        if (D3D11_SHVER_GET_TYPE(description.Version) != D3D11_SHVER_COMPUTE_SHADER
-            || threads_x != 8u || threads_y != 8u || threads_z != 1u || reflection->GetNumInterfaceSlots() != 0u) {
-          throw std::runtime_error("reflection experiment changes the compute dispatch contract");
-        }
-        bool settings_bound = false;
-        bool geometry_output_bound = false;
-        uint32_t output_mask = 0u;
-        for (UINT index = 0u; index < description.BoundResources; ++index) {
-          D3D11_SHADER_INPUT_BIND_DESC binding = {};
-          reflection->GetResourceBindingDesc(index, &binding);
-          bool allowed = binding.BindCount == 1u;
-          switch (binding.Type) {
-            case D3D_SIT_CBUFFER: {
-              UINT expected = 0u;
-              switch (binding.BindPoint) {
-                case 2u:  expected = 480u; break;
-                case 3u:  expected = 64u; break;
-                case 4u:
-                case 5u:  expected = 208u; break;
-                case 13u: expected = (sizeof(ShaderInjectData) + 15u) & ~15u; break;
-                default:  break;
-              }
-              D3D11_SHADER_BUFFER_DESC buffer = {};
-              reflection->GetConstantBufferByName(binding.Name)->GetDesc(&buffer);
-              allowed &= expected != 0u && buffer.Size == expected;
-              if (binding.BindPoint == 13u) {
-                auto* type = reflection->GetConstantBufferByName(binding.Name)->GetVariableByName("shader_injection")->GetType();
-                if (type == nullptr) throw std::runtime_error("experiment removes the shared settings structure");
-                D3D11_SHADER_TYPE_DESC layout = {};
-                allowed &= SUCCEEDED(type->GetDesc(&layout)) && layout.Members * sizeof(float) == sizeof(ShaderInjectData);
-                for (const auto& [name, offset] : SETTING_OFFSETS) {
-                  D3D11_SHADER_TYPE_DESC member = {};
-                  auto* member_type = type->GetMemberTypeByName(name);
-                  allowed &= member_type != nullptr && SUCCEEDED(member_type->GetDesc(&member))
-                             && member.Offset == offset && member.Type == D3D_SVT_FLOAT;
-                }
-                settings_bound = allowed;
-              } else if (binding.BindPoint == 2u) {
-                for (const auto& [name, offset] : std::array{
-                         std::pair{"reflection_projection_view", 0u}, std::pair{"reflection_projection_matrix", 64u},
-                         std::pair{"reflection_projection", 336u}, std::pair{"reflection_exposure", 368u},
-                         std::pair{"reflection_camera_center", 448u}}) {
-                  D3D11_SHADER_VARIABLE_DESC variable = {};
-                  allowed &= SUCCEEDED(reflection->GetConstantBufferByName(binding.Name)->GetVariableByName(name)->GetDesc(&variable))
-                             && variable.StartOffset == offset;
-                }
-              }
-              break;
-            }
-            case D3D_SIT_TEXTURE:
-              allowed &= (binding.BindPoint <= 17u || (pass > 0u && binding.BindPoint == 19u) || (pass == 1u && binding.BindPoint == 20u))
-                         && binding.Dimension == (binding.BindPoint == 16u ? D3D_SRV_DIMENSION_TEXTURE2DARRAY : D3D_SRV_DIMENSION_TEXTURE2D)
-                         && binding.ReturnType == (binding.BindPoint == 11u ? D3D_RETURN_TYPE_UINT : D3D_RETURN_TYPE_FLOAT);
-              break;
-            case D3D_SIT_SAMPLER:
-              allowed &= binding.BindPoint == 0u && (binding.uFlags & D3D_SIF_COMPARISON_SAMPLER) == 0u;
-              break;
-            case D3D_SIT_UAV_RWTYPED:
-              allowed &= binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D
-                         && (binding.BindPoint == 0u || (pass <= 1u && binding.BindPoint == 1u));
-              allowed &= binding.ReturnType == (pass == 1u && binding.BindPoint == 1u ? D3D_RETURN_TYPE_UINT : D3D_RETURN_TYPE_FLOAT);
-              geometry_output_bound |= pass == 1u && binding.BindPoint == 1u && binding.ReturnType == D3D_RETURN_TYPE_UINT;
-              if (allowed) output_mask |= 1u << binding.BindPoint;
-              break;
-            default:
-              allowed = false;
-              break;
-          }
-          if (!allowed) throw std::runtime_error(std::string("reflection experiment changes an unsupported binding: ") + binding.Name);
-        }
-        if (pass == 1u && (!settings_bound || !geometry_output_bound)) throw std::runtime_error("temporal experiment removes the GPU history metadata contract");
-        constexpr std::array required_outputs = {0x3u, 0x3u, 0x1u, 0x1u};
-        if ((output_mask & required_outputs[pass]) != required_outputs[pass]) throw std::runtime_error("experiment removes a required reflection output");
-        if (FAILED(device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, &replacement->shaders[pass]))) {
-          throw std::runtime_error("cannot create compiled reflection shader");
-        }
-        ShaderTag tag = {.stage = static_cast<Stage>(static_cast<size_t>(Stage::REFLECTION_TRACE) + pass), .byte_count = static_cast<uint32_t>(size), .generation = revision + 1u};
-        for (const auto byte : bytes) {
-          tag.bytecode_fnv1a64 ^= byte;
-          tag.bytecode_fnv1a64 *= 1099511628211ULL;
-        }
-        if (FAILED(replacement->shaders[pass]->SetPrivateData(SHADER_TAG, sizeof(tag), &tag))) throw std::runtime_error("cannot identify the live reflection shader");
-        replacement->manifest["shaders"][pass]["bytecode_fnv1a64"] = std::to_string(tag.bytecode_fnv1a64);
-      }
-    } else if (action != "restore") {
-      throw std::runtime_error("unknown probe control action");
-    }
-    {
-      const std::unique_lock lock(state.mutex);
-      if (state.device != device.Get() || state.revision != revision) throw std::runtime_error("probe device or revision changed during reload");
-      if (state.capture != nullptr || !state.capture_request.empty()) throw std::runtime_error("capture started during reload; retry after it completes");
-      state.live_reflections = std::move(replacement);
-      ++state.revision;
-      reflection_editing.store(true, std::memory_order_release);
-    }
-    FinishControl(request, true, action == "reload" ? "Reflection shader bundle activated; GPU execution is not yet confirmed" : "Embedded reflection shaders selected for new chains");
-    reshade::log::message(reshade::log::level::info, ("MgsvLightingProbe: " + action + " reflection shaders; revision=" + std::to_string(revision + 1u)).c_str());
-    return true;
+    throw std::runtime_error("unknown probe control action: " + action);
   } catch (const std::exception& error) {
     FinishControl(request, false, error.what());
     reshade::log::message(reshade::log::level::warning, ("MgsvLightingProbe: control request rejected: " + std::string(error.what())).c_str());
@@ -1643,7 +1516,7 @@ static void CaptureResource(ID3D11DeviceContext* context, Capture* capture, size
       ComPtr<ID3D11Texture2D> created;
       if (FAILED(device->CreateTexture2D(&desc, nullptr, &created))) throw std::runtime_error("cannot stage " + role);
       created.As(&saved.staging);
-      if ((capture->pixel || capture->reflection) && context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED) {
+      if (capture->pixel && context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED) {
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.CPUAccessFlags = 0u;
         created.Reset();
@@ -1662,7 +1535,7 @@ static void CaptureResource(ID3D11DeviceContext* context, Capture* capture, size
       ComPtr<ID3D11Buffer> created;
       if (FAILED(device->CreateBuffer(&desc, nullptr, &created))) throw std::runtime_error("cannot stage " + role);
       created.As(&saved.staging);
-      if ((capture->pixel || capture->reflection) && context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED) {
+      if (capture->pixel && context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED) {
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.CPUAccessFlags = 0u;
         created.Reset();
@@ -1688,8 +1561,7 @@ bool ArmPixelCapture(uint32_t hash, bool smaller_display_only) {
   bool armed = false;
   {
     const std::unique_lock lock(state.mutex);
-    if (state.armed || state.capture != nullptr || !state.hooks_installed || pixel_requested.load(std::memory_order_relaxed) != 0u
-        || reflection_requested.load(std::memory_order_relaxed)) return false;
+    if (state.armed || state.capture != nullptr || !state.hooks_installed || pixel_requested.load(std::memory_order_relaxed) != 0u) return false;
     for (const auto& pixel : state.pixel_shaders) {
       if (pixel.hash != hash) continue;
       state.armed_at = GetTickCount64();
@@ -1945,11 +1817,23 @@ struct PixelShaderScope {
   ComPtr<ID3D11PixelShader> replacement;
 
   explicit PixelShaderScope(ID3D11DeviceContext* current) {
-    if (!pixel_editing.load(std::memory_order_acquire)) return;
+    if (!pixel_editing.load(std::memory_order_acquire) && !mgsv_probe::shader_highlight::Active()) return;
     current->PSGetShader(&original, nullptr, nullptr);
+    if (original == nullptr) return;
+    if (mgsv_probe::shader_highlight::Active()) {
+      ComPtr<ID3D11Device> device;
+      current->GetDevice(&device);
+      replacement = mgsv_probe::shader_highlight::Select(device.Get(), original.Get(), PIXEL_SHADER_TAG);
+      if (replacement != nullptr) {
+        context = current;
+        context->PSSetShader(replacement.Get(), nullptr, 0u);
+        return;
+      }
+    }
+    if (!pixel_editing.load(std::memory_order_acquire)) return;
     uint32_t hash = 0u;
     UINT bytes = sizeof(hash);
-    if (original == nullptr || FAILED(original->GetPrivateData(PIXEL_SHADER_TAG, &bytes, &hash))) return;
+    if (FAILED(original->GetPrivateData(PIXEL_SHADER_TAG, &bytes, &hash))) return;
     {
       const std::shared_lock lock(state.mutex);
       if (const auto found = std::ranges::find(state.live_pixels, hash, &PixelReplacement::hash); found != state.live_pixels.end()) {
@@ -1977,6 +1861,8 @@ void STDMETHODCALLTYPE HookDraw(ID3D11DeviceContext* context, UINT count, UINT f
   const mgsv_probe::profiling::TimingScope timing(context, "Draw");
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -1988,6 +1874,8 @@ void STDMETHODCALLTYPE HookDeferredDraw(ID3D11DeviceContext* context, UINT count
   const HookCall call;
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2000,6 +1888,8 @@ void STDMETHODCALLTYPE HookDrawIndexed(ID3D11DeviceContext* context, UINT count,
   const mgsv_probe::profiling::TimingScope timing(context, "DrawIndexed");
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2011,6 +1901,8 @@ void STDMETHODCALLTYPE HookDeferredDrawIndexed(ID3D11DeviceContext* context, UIN
   const HookCall call;
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2023,6 +1915,8 @@ void STDMETHODCALLTYPE HookDrawInstanced(ID3D11DeviceContext* context, UINT coun
   const mgsv_probe::profiling::TimingScope timing(context, "DrawInstanced");
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2034,6 +1928,8 @@ void STDMETHODCALLTYPE HookDeferredDrawInstanced(ID3D11DeviceContext* context, U
   const HookCall call;
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2046,6 +1942,8 @@ void STDMETHODCALLTYPE HookDrawIndexedInstanced(ID3D11DeviceContext* context, UI
   const mgsv_probe::profiling::TimingScope timing(context, "DrawIndexedInstanced");
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2057,6 +1955,8 @@ void STDMETHODCALLTYPE HookDeferredDrawIndexedInstanced(ID3D11DeviceContext* con
   const HookCall call;
   const PixelShaderScope pixel_scope(context);
   const VelocityVertexScope velocity_scope(context);
+  mgsv_probe::shader_watch::RecordDraw(context, PIXEL_SHADER_TAG);
+  mgsv_probe::screenshot::OnDraw(context, PIXEL_SHADER_TAG);
   mgsv_probe::profiling::RecordLightInputs(context, PIXEL_SHADER_TAG);
   const auto capture = BeginPixelCapture(context);
   mgsv_probe::native_ownership::WorkRecorded(context, false);
@@ -2068,6 +1968,9 @@ void STDMETHODCALLTYPE HookDeferredDrawIndexedInstanced(ID3D11DeviceContext* con
 HRESULT STDMETHODCALLTYPE HookFinish(ID3D11DeviceContext* context, BOOL restore, ID3D11CommandList** result) {
   const HookCall call;
   const HRESULT status = original_finish(context, restore, result);
+  if (SUCCEEDED(status) && result != nullptr && *result != nullptr) {
+    mgsv_probe::screenshot::OnFinish(context, *result);
+  }
   mgsv_probe::stability::Finish(context, status, SUCCEEDED(status) && result != nullptr ? *result : nullptr, restore);
   if (mgsv_probe::native_ownership::current.load(std::memory_order_relaxed) != nullptr) {
     mgsv_probe::native_ownership::Finished(context, status, SUCCEEDED(status) && result != nullptr ? mgsv_probe::command_lists::Assign(*result) : 0u, restore != FALSE);
@@ -2086,10 +1989,10 @@ HRESULT STDMETHODCALLTYPE HookFinish(ID3D11DeviceContext* context, BOOL restore,
       recording->finished_list_address = reinterpret_cast<uintptr_t>(result != nullptr ? *result : nullptr);
     }
   }
-  if (pixel_requested.load(std::memory_order_acquire) != 0u || reflection_requested.load(std::memory_order_acquire)) {
+  if (pixel_requested.load(std::memory_order_acquire) != 0u) {
     try {
       const std::unique_lock lock(state.mutex);
-      if (state.capture != nullptr && (state.capture->pixel || state.capture->reflection) && state.capture->recording_context.Get() == context
+      if (state.capture != nullptr && state.capture->pixel && state.capture->recording_context.Get() == context
           && state.capture->finished_list_id == 0u) {
         if (FAILED(status)) throw std::runtime_error("the captured recording could not be finished");
         if (result == nullptr || *result == nullptr) throw std::runtime_error("the captured recording was discarded without a command list");
@@ -2108,10 +2011,10 @@ HRESULT STDMETHODCALLTYPE HookFinish(ID3D11DeviceContext* context, BOOL restore,
 static void RunExecute(ID3D11DeviceContext* context, ID3D11CommandList* list, BOOL restore, ExecuteCommandList execute) {
   const HookCall call;
   const mgsv_probe::profiling::TimingScope timing(context, "ExecuteCommandList", false, list);
-  const bool capture_requested = pixel_requested.load(std::memory_order_acquire) != 0u || reflection_requested.load(std::memory_order_acquire);
+  const bool capture_requested = pixel_requested.load(std::memory_order_acquire) != 0u;
   const auto list_id = (capture_requested ? mgsv_probe::command_lists::Read(list) : 0u);
   std::shared_ptr<Capture> timed_capture;
-  if (pixel_requested.load(std::memory_order_acquire) != 0u) {
+  if (capture_requested) {
     const std::shared_lock lock(state.mutex);
     if (context == state.immediate && state.capture != nullptr && state.capture->pixel
         && !state.capture->query_issued && list_id != 0u && state.capture->finished_list_id == list_id) {
@@ -2127,6 +2030,7 @@ static void RunExecute(ID3D11DeviceContext* context, ID3D11CommandList* list, BO
   if (timeline_end != nullptr) {
     context->End(timeline_end);
   }
+  mgsv_probe::screenshot::OnExecute(context, list);
   mgsv_probe::stability::Execute(context, list, restore, std::move(inventory_timing));
   if (mgsv_probe::native_ownership::current.load(std::memory_order_relaxed) != nullptr) {
     mgsv_probe::native_ownership::Executed(context, mgsv_probe::command_lists::Read(list), restore != FALSE);
@@ -2135,11 +2039,11 @@ static void RunExecute(ID3D11DeviceContext* context, ID3D11CommandList* list, BO
     context->End(timed_capture->timing_disjoint.Get());
     timed_capture->ReadPixelTiming(context);
   }
-  if (pixel_requested.load(std::memory_order_acquire) == 0u && !reflection_requested.load(std::memory_order_acquire)) return;
+  if (!capture_requested) return;
   std::shared_ptr<Capture> capture;
   {
     const std::shared_lock lock(state.mutex);
-    if (context == state.immediate && state.capture != nullptr && (state.capture->pixel || state.capture->reflection) && !state.capture->query_issued
+    if (context == state.immediate && state.capture != nullptr && state.capture->pixel && !state.capture->query_issued
         && list_id != 0u && state.capture->finished_list_id == list_id) {
       capture = state.capture;
     }
@@ -2184,98 +2088,8 @@ static void STDMETHODCALLTYPE HookDrawIndirect(ID3D11DeviceContext* context, ID3
   original_draw_indirect[context_index][indexed](context, arguments, offset);
 }
 
-// One resolve contains the raw trace, its geometry/material inputs, and the
-// final weighted result. Copies remain beside that dispatch in its GPU stream.
-static bool CaptureReflectionDispatch(ID3D11DeviceContext* context, UINT x, UINT y, UINT z, Dispatch dispatch) {
-  ComPtr<ID3D11ComputeShader> shader;
-  context->CSGetShader(&shader, nullptr, nullptr);
-  ShaderTag tag;
-  UINT bytes = sizeof(tag);
-  if (shader == nullptr || FAILED(shader->GetPrivateData(SHADER_TAG, &bytes, &tag)) || bytes != sizeof(tag) || tag.stage != Stage::REFLECTION_RESOLVE) return false;
-  std::shared_ptr<Capture> capture;
-  ComPtr<ID3D11UnorderedAccessView> output;
-  try {
-    ComPtr<ID3D11Device> device;
-    context->GetDevice(&device);
-    {
-      const std::unique_lock lock(state.mutex);
-      if (device.Get() == state.device && reflection_requested.load(std::memory_order_relaxed) && state.capture == nullptr) {
-        if (!state.capture_request.empty() && tag.generation != state.capture_generation) return false;
-        capture = std::make_shared<Capture>();
-        capture->reflection = true;
-        capture->recording_context = context;
-        const D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
-        if (FAILED(state.device->CreateQuery(&query, &capture->completion))) throw std::runtime_error("reflection query creation failed");
-        state.capture = capture;
-        // Keep the request active until export so Finish/Execute also observe
-        // deferred reflection copies, even though this is not a pixel capture.
-        state.status = "Copying reflection resolve inputs and output";
-      }
-    }
-    if (capture != nullptr) {
-      capture->stages.push_back({{"name", "reflection_resolve"}, {"shader_generation", tag.generation}, {"bytecode_fnv1a64", tag.bytecode_fnv1a64}, {"bytecode_size", tag.byte_count}, {"groups", {x, y, z}}, {"context", reinterpret_cast<uintptr_t>(context)}, {"deferred", context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED}});
-      for (const auto& [slot, role] : std::array{
-               std::pair{0u, "normal"}, std::pair{1u, "material"}, std::pair{2u, "depth"}, std::pair{3u, "scene_color"},
-               std::pair{7u, "material_palette"}, std::pair{17u, "scene_environment"},
-               std::pair{8u, "filtered_reflection"}, std::pair{11u, "history_geometry"}, std::pair{13u, "hit_distance"},
-               std::pair{19u, "raw_reflection"}}) {
-        ComPtr<ID3D11ShaderResourceView> input;
-        ComPtr<ID3D11Resource> resource;
-        context->CSGetShaderResources(slot, 1u, &input);
-        if (input == nullptr) throw std::runtime_error(std::string("missing reflection input ") + role);
-        D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
-        input->GetDesc(&view);
-        if (view.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || view.Texture2D.MostDetailedMip != 0u) throw std::runtime_error("unsupported reflection input view");
-        input->GetResource(&resource);
-        CaptureResource(context, capture.get(), 0u, role, resource.Get(), view.Format, 0u, 0u, view.Texture2D.MipLevels);
-      }
-      for (const auto& [slot, role] : std::array{std::pair{2u, "scene"}, std::pair{3u, "native_system"}, std::pair{4u, "native_composite"}, std::pair{5u, "native_trace"}, std::pair{13u, "settings"}}) {
-        ComPtr<ID3D11DeviceContext1> context1;
-        ComPtr<ID3D11Buffer> buffer;
-        UINT first = 0u;
-        UINT count = 0u;
-        if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&context1)))) {
-          context1->CSGetConstantBuffers1(slot, 1u, &buffer, &first, &count);
-        } else {
-          context->CSGetConstantBuffers(slot, 1u, &buffer);
-        }
-        CaptureResource(context, capture.get(), 0u, role, buffer.Get(), DXGI_FORMAT_UNKNOWN, first, count);
-      }
-      context->CSGetUnorderedAccessViews(0u, 1u, &output);
-      if (output == nullptr) throw std::runtime_error("missing reflection resolve output");
-    }
-  } catch (const std::exception& error) {
-    Fail(error.what());
-    capture.reset();
-  }
-  dispatch(context, x, y, z);
-  if (capture == nullptr) return true;
-  try {
-    ComPtr<ID3D11Resource> resource;
-    D3D11_UNORDERED_ACCESS_VIEW_DESC view = {};
-    output->GetDesc(&view);
-    output->GetResource(&resource);
-    CaptureResource(context, capture.get(), 0u, "resolved_reflection", resource.Get(), view.Format);
-    if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-      context->End(capture->completion.Get());
-    }
-    {
-      const std::unique_lock lock(state.mutex);
-      if (state.capture == capture) {
-        capture->query_issued = context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
-        state.status = (capture->query_issued ? "Waiting for GPU completion" : "Waiting for reflection recording to finish and execute");
-      }
-    }
-    observing.store(false, std::memory_order_release);
-  } catch (const std::exception& error) {
-    Fail(error.what());
-  }
-  return true;
-}
+namespace {
 
-// Select one immutable bundle at trace and retain it through resolve. Old
-// deferred lists keep their recorded shaders; new recording uses the new set.
-// The compiled temporal signature separates history between those generations.
 struct BendSelection {
   ComPtr<ID3D11ComputeShader> original;
   ComPtr<ID3D11ComputeShader> replacement;
@@ -2348,52 +2162,6 @@ static void STDMETHODCALLTYPE HookDeferredDispatchIndirect(ID3D11DeviceContext* 
   RunBendIndirect(context, arguments, offset, original_dispatch_indirect[1]);
 }
 
-namespace {
-
-bool RunReflectionDispatch(ID3D11DeviceContext* context, UINT x, UINT y, UINT z, Dispatch dispatch) {
-  if (!reflection_editing.load(std::memory_order_acquire) && !observing.load(std::memory_order_acquire)) return false;
-  ComPtr<ID3D11ComputeShader> original;
-  context->CSGetShader(&original, nullptr, nullptr);
-  ShaderTag tag;
-  UINT bytes = sizeof(tag);
-  if (original == nullptr || FAILED(original->GetPrivateData(SHADER_TAG, &bytes, &tag)) || bytes != sizeof(tag)
-      || tag.stage < Stage::REFLECTION_TRACE || tag.stage > Stage::REFLECTION_RESOLVE) return false;
-  const size_t pass = static_cast<size_t>(tag.stage) - static_cast<size_t>(Stage::REFLECTION_TRACE);
-  std::shared_ptr<const ReflectionShaders> bundle;
-  try {
-    const std::unique_lock lock(state.mutex);
-    const auto chain = std::ranges::find(state.reflection_chains, context, &ReflectionChain::context);
-    if (pass == 0u) {
-      bundle = state.live_reflections;
-      if (chain == state.reflection_chains.end()) {
-        state.reflection_chains.push_back({.context = context, .shaders = bundle});
-      } else {
-        chain->shaders = bundle;
-      }
-    } else if (chain != state.reflection_chains.end()) {
-      bundle = chain->shaders;
-    }
-  } catch (const std::exception& error) {
-    Fail(error.what());
-    return false;
-  }
-  const ComputeShaderRestore restore = {.context = bundle != nullptr ? context : nullptr, .shader = original};
-  if (bundle != nullptr) {
-    context->CSSetShader(bundle->shaders[pass].Get(), nullptr, 0u);
-    tag.generation = bundle->generation;
-  }
-  if (!observing.load(std::memory_order_acquire) || !CaptureReflectionDispatch(context, x, y, z, dispatch)) {
-    dispatch(context, x, y, z);
-  }
-  if (pass == 3u) {
-    const std::unique_lock lock(state.mutex);
-    state.last_recorded_generation = tag.generation;
-    ++state.recorded_resolves;
-    std::erase_if(state.reflection_chains, [context](const auto& chain) { return chain.context == context; });
-  }
-  return true;
-}
-
 static void STDMETHODCALLTYPE HookDeferredDispatch(ID3D11DeviceContext* context, UINT x, UINT y, UINT z) {
   const HookCall call;
   const mgsv_probe::profiling::TimingScope timing(context, ComputeOperation(context, "Dispatch"), true);
@@ -2404,7 +2172,6 @@ static void STDMETHODCALLTYPE HookDeferredDispatch(ID3D11DeviceContext* context,
   }
   mgsv_probe::native_ownership::WorkRecorded(context, true);
   const mgsv_probe::stability::WorkScope stability(context, "Dispatch", {x, y, z}, true);
-  if (RunReflectionDispatch(context, x, y, z, original_deferred_dispatch)) return;
   original_deferred_dispatch(context, x, y, z);
 }
 
@@ -2418,7 +2185,6 @@ void STDMETHODCALLTYPE HookDispatch(ID3D11DeviceContext* context, UINT x, UINT y
   }
   mgsv_probe::native_ownership::WorkRecorded(context, true);
   const mgsv_probe::stability::WorkScope stability(context, "Dispatch", {x, y, z}, true);
-  if (RunReflectionDispatch(context, x, y, z, original_dispatch)) return;
   if (!observing.load(std::memory_order_acquire)) {
     original_dispatch(context, x, y, z);
     return;
@@ -2638,7 +2404,7 @@ void OnInitDevice(reshade::api::device* device) {
   }
   try {
     std::array<ShaderIdentity, STAGE_NAMES.size() - 1u> shaders;
-    const std::array names = {"gtvbgi.cso", "gtvbgi_temporal.cso", "gtvbgi_filter.cso", "gtvbgi_add.cso", "reflection_trace.cso", "reflection_temporal.cso", "reflection_filter.cso", "reflection_resolve.cso", "bend_setup.cso", "bend_clear.cso", "bend_trace.cso", "gtvbgi_depth_mips.cso"};
+    const std::array names = {"gtvbgi.cso", "gtvbgi_temporal.cso", "gtvbgi_filter.cso", "gtvbgi_add.cso", "bend_setup.cso", "bend_clear.cso", "bend_trace.cso", "gtvbgi_depth_mips.cso"};
     const auto directory = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path() / "build/mgsv.include/embed";
     {
       std::vector<mgsv_probe::stability::Reference> references;
@@ -2666,7 +2432,6 @@ void OnInitDevice(reshade::api::device* device) {
     }
     for (size_t index = 0u; index < shaders.size(); ++index) {
       std::ifstream file(directory / names[index], std::ios::binary | std::ios::ate);
-      if (!file && index >= 4u && index <= 7u) continue;
       if (!file) {
         // That stage cannot be identified or reloaded. The rest of the probe still works.
         reshade::log::message(reshade::log::level::warning, (std::string("MgsvLightingProbe: missing reference bytecode: ") + names[index] + "; that stage is not identified").c_str());
@@ -2890,12 +2655,6 @@ void OnInitDevice(reshade::api::device* device) {
       }
     });
     if (event == nullptr) throw std::runtime_error("cannot create capture trigger");
-    auto reflection_event = std::shared_ptr<void>(CreateEventW(nullptr, FALSE, FALSE, (event_name + L".Reflections").c_str()), [](void* handle) {
-      if (handle != nullptr) {
-        CloseHandle(handle);
-      }
-    });
-    if (reflection_event == nullptr) throw std::runtime_error("cannot create reflection capture trigger");
     std::array<std::shared_ptr<void>, PIXEL_SHADER_COUNT> pixel_events;
     for (size_t index = 0u; index < pixel_events.size(); ++index) {
       const auto name = event_name + L".Pixel_" + std::to_wstring(state.pixel_shaders[index].hash);
@@ -2924,7 +2683,6 @@ void OnInitDevice(reshade::api::device* device) {
     {
       const std::unique_lock lock(state.mutex);
       state.capture_event = std::move(event);
-      state.reflection_event = std::move(reflection_event);
       state.pixel_events = std::move(pixel_events);
       state.smaller_display_event = std::move(smaller_event);
       state.control_event = std::move(control_event);
@@ -2947,6 +2705,10 @@ void Stop() {
     reshade::log::message(reshade::log::level::warning, error.what());
   }
   mgsv::engine::views::Shutdown();
+  mgsv_probe::frame_timeline::Shutdown();
+  mgsv_probe::shader_watch::Cancel();
+  mgsv_probe::shader_highlight::Clear();
+  mgsv_probe::screenshot::Reset();
   mgsv_probe::present_watch::Cancel();
   mgsv_probe::stability::Cancel();
   bool installed;
@@ -2958,8 +2720,6 @@ void Stop() {
   }
   observing.store(false, std::memory_order_release);
   pixel_requested.store(0u, std::memory_order_release);
-  reflection_requested.store(false, std::memory_order_release);
-  reflection_editing.store(false, std::memory_order_release);
   bend_editing.store(false, std::memory_order_release);
   pixel_editing.store(false, std::memory_order_release);
   velocity_vertex_editing.store(false, std::memory_order_release);
@@ -2978,19 +2738,15 @@ void Stop() {
   }
   std::shared_ptr<Capture> retired;
   std::shared_ptr<void> event;
-  std::shared_ptr<void> reflection_event;
   std::array<std::shared_ptr<void>, PIXEL_SHADER_COUNT> pixel_events;
   std::shared_ptr<void> smaller_event;
   {
     const std::unique_lock lock(state.mutex);
     retired = std::move(state.capture);
     event = std::move(state.capture_event);
-    reflection_event = std::move(state.reflection_event);
     pixel_events.swap(state.pixel_events);
     smaller_event = std::move(state.smaller_display_event);
     state.installed_hooks.clear();
-    state.reflection_chains.clear();
-    state.live_reflections.reset();
     state.bend_chains.clear();
     state.live_bend.reset();
     state.live_pixels.clear();
@@ -3003,7 +2759,6 @@ void Stop() {
     state.bend_revision = 0u;
     state.control_event.reset();
     state.control_ack.reset();
-    state.capture_request.clear();
     state.revision = 0u;
     state.present_count = 0u;
     state.device = nullptr;
@@ -3025,9 +2780,6 @@ void OnDestroyDevice(reshade::api::device* device) {
 void OnResetCommandList(reshade::api::command_list* commands) {
   if (commands->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const std::unique_lock lock(state.mutex);
-  std::erase_if(state.reflection_chains, [commands](const auto& chain) {
-    return reinterpret_cast<uintptr_t>(chain.context) == commands->get_native();
-  });
   std::erase_if(state.bend_chains, [commands](const auto& chain) {
     return reinterpret_cast<uintptr_t>(chain.context) == commands->get_native();
   });
@@ -3038,7 +2790,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (queue->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   std::shared_ptr<Capture> capture;
   std::shared_ptr<void> event;
-  std::shared_ptr<void> reflection_event;
   std::array<std::shared_ptr<void>, PIXEL_SHADER_COUNT> pixel_events;
   std::shared_ptr<void> smaller_event;
   std::shared_ptr<void> control_event;
@@ -3049,7 +2800,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     const std::unique_lock lock(state.mutex);
     if (reinterpret_cast<ID3D11Device*>(queue->get_device()->get_native()) != state.device) return;  // NOLINT(performance-no-int-to-ptr)
     event = state.capture_event;
-    reflection_event = state.reflection_event;
     pixel_events = state.pixel_events;
     smaller_event = state.smaller_display_event;
     for (size_t index = 0u; index < pixel_hashes.size(); ++index) {
@@ -3060,17 +2810,12 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     control_event = state.control_event;
     control_directory = state.control_directory;
     ++state.present_count;
-    if (!state.capture_request.empty() && state.capture == nullptr
-        && !reflection_requested.load(std::memory_order_relaxed) && state.present_count >= state.capture_ready_present) {
-      state.armed_at = GetTickCount64();
-      state.status = "Waiting for the requested reflection shader generation";
-      reflection_requested.store(true, std::memory_order_release);
-      observing.store(true, std::memory_order_release);
-    }
   }
   mgsv_probe::stability::Present(context);
   mgsv_probe::frame_timeline::Present(context);
   mgsv_probe::scene_census::Present();
+  mgsv_probe::shader_watch::OnPresent();
+  mgsv_probe::screenshot::PollPreTonemap(context);
   try {
     mgsv_probe::ownership::Present(swapchain != nullptr ? reinterpret_cast<IDXGISwapChain*>(swapchain->get_native()) : nullptr);  // NOLINT(performance-no-int-to-ptr)
     mgsv_probe::plugin_scope::PresentTiming();
@@ -3102,8 +2847,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     bool armed = false;
     {
       const std::unique_lock lock(state.mutex);
-      if (!mgsv_probe::present_watch::Status().value("active", false) && !mgsv_probe::stability::Status().value("active", false) && state.capture == nullptr && state.hooks_installed && pixel_requested.load(std::memory_order_relaxed) == 0u
-          && !reflection_requested.load(std::memory_order_relaxed)) {
+      if (!mgsv_probe::present_watch::Status().value("active", false) && !mgsv_probe::stability::Status().value("active", false) && state.capture == nullptr && state.hooks_installed && pixel_requested.load(std::memory_order_relaxed) == 0u) {
         state.armed = true;
         state.armed_at = GetTickCount64();
         state.status = "Waiting for an immediate-context GT-VBGI trace";
@@ -3113,15 +2857,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
     if (armed) {
       reshade::log::message(reshade::log::level::info, "MgsvLightingProbe: capture armed");
-    }
-  }
-  if (reflection_event != nullptr && WaitForSingleObject(reflection_event.get(), 0u) == WAIT_OBJECT_0) {
-    const std::unique_lock lock(state.mutex);
-    if (!mgsv_probe::present_watch::Status().value("active", false) && !mgsv_probe::stability::Status().value("active", false) && !state.armed && state.capture == nullptr && state.hooks_installed && pixel_requested.load(std::memory_order_relaxed) == 0u) {
-      state.armed_at = GetTickCount64();
-      state.status = "Waiting for a reflection resolve";
-      reflection_requested.store(true, std::memory_order_release);
-      observing.store(true, std::memory_order_release);
     }
   }
   for (size_t index = 0u; index < pixel_events.size(); ++index) {
@@ -3135,7 +2870,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   bool query_issued = false;
   {
     const std::shared_lock lock(state.mutex);
-    expired = ((state.armed || reflection_requested.load(std::memory_order_relaxed) || pixel_requested.load(std::memory_order_relaxed) != 0u) && GetTickCount64() - state.armed_at > 10000u)
+    expired = ((state.armed || pixel_requested.load(std::memory_order_relaxed) != 0u) && GetTickCount64() - state.armed_at > 10000u)
               || (capture != nullptr && GetTickCount64() - capture->started > 10000u);
     query_issued = capture != nullptr && capture->query_issued;
   }
@@ -3158,12 +2893,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     if (capture->pixel && capture->recording_context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
       capture->ReadPixelTiming(context);
     }
-    const char* capture_directory = "build/analysis/mgsv/mgsv-specular-probe";
-    if (capture->reflection) {
-      capture_directory = "build/analysis/mgsv/mgsv-reflection-probe";
-    } else if (capture->pixel) {
-      capture_directory = "build/analysis/mgsv/mgsv-scaling-probe";
-    }
+    const char* capture_directory = (capture->pixel ? "build/analysis/mgsv/mgsv-scaling-probe" : "build/analysis/mgsv/mgsv-specular-probe");
     const std::filesystem::path directory = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path()
                                             / capture_directory
                                             / ("capture_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(capture->started));
@@ -3173,16 +2903,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     for (const auto& [name, offset] : SETTING_OFFSETS) {
       manifest["settings_offsets"][name] = offset;
     }
-    if (capture->pixel || capture->reflection) {
-      manifest["capture_type"] = (capture->reflection ? "reflection_resolve" : "pixel_draw");
+    if (capture->pixel) {
+      manifest["capture_type"] = "pixel_draw";
       manifest["immediate_context"] = capture->recording_context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
     }
-    if (capture->reflection) {
-      manifest["shader_generation"] = capture->stages[0].at("shader_generation");
-    }
-    // These count completed GPU-written alpha markers, not CPU observations.
-    // Reuse the exported bytes; ordinary gameplay gets no additional readback.
-    std::array<uint64_t, 4> reflection_coverage = {};
     for (const auto& saved : capture->readbacks) {
       D3D11_MAPPED_SUBRESOURCE mapped = {};
       if (FAILED(context->Map(saved.staging.Get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) throw std::runtime_error("completed staging resource cannot be mapped");
@@ -3192,49 +2916,21 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                     static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch), saved.row_bytes);
       }
       context->Unmap(saved.staging.Get(), 0u);
-      if (capture->reflection
-          && (saved.metadata["role"] == "scene_environment" || saved.metadata["role"] == "resolved_reflection")
-          && saved.metadata["storage_format"] == static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-        const size_t counter = (saved.metadata["role"] == "scene_environment" ? 0u : 2u);
-        reflection_coverage[counter] += pixels.size() / 8u;
-        for (size_t offset = 6u; offset + sizeof(uint16_t) <= pixels.size(); offset += 8u) {
-          uint16_t alpha = 0u;
-          std::memcpy(&alpha, pixels.data() + offset, sizeof(alpha));
-          // Finite nonnegative binary16 values, including either signed zero.
-          if ((alpha & 0x7c00u) != 0x7c00u && ((alpha & 0x8000u) == 0u || (alpha & 0x7fffu) == 0u)) {
-            ++reflection_coverage[counter + 1u];
-          }
-        }
-      }
       std::ofstream file(directory / saved.metadata["file"].get<std::string>(), std::ios::binary);
       file.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
       if (!file) throw std::runtime_error("capture file write failed");
       manifest["readbacks"].push_back(saved.metadata);
     }
-    if (capture->reflection) {
-      manifest["gpu_validity_markers"] = {
-          {"environment_total", reflection_coverage[0]}, {"environment_valid", reflection_coverage[1]}, {"resolved_total", reflection_coverage[2]}, {"resolved_valid", reflection_coverage[3]}};
-    }
     std::ofstream file(directory / "manifest.json");
     file << manifest.dump(2);
     if (!file) throw std::runtime_error("capture manifest write failed");
     std::shared_ptr<Capture> retired;
-    std::string request;
     {
       const std::unique_lock lock(state.mutex);
       retired = std::move(state.capture);
       state.last_capture = directory;
-      state.last_capture_generation = (capture->reflection ? manifest["shader_generation"].get<uint32_t>() : 0u);
-      state.last_capture_generation_verified = false;
       state.status = "Capture saved after GPU completion";
       pixel_requested.store(0u, std::memory_order_release);
-      reflection_requested.store(false, std::memory_order_release);
-      request = state.capture_request;
-    }
-    if (!request.empty()) {
-      FinishControl(request, false,
-                    "GPU history signature did not match the requested reflection generation; inspect the saved capture",
-                    directory);
     }
     reshade::log::message(reshade::log::level::info, ("MgsvLightingProbe: completed " + directory.string()).c_str());
   } catch (const std::exception& error) {
@@ -3244,7 +2940,6 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 
 void DrawOverlay(reshade::api::effect_runtime* /*runtime*/) {
   std::shared_ptr<void> event;
-  std::shared_ptr<void> reflection_event;
   std::array<std::shared_ptr<void>, PIXEL_SHADER_COUNT> pixel_events;
   std::shared_ptr<void> smaller_event;
   std::array<const char*, PIXEL_SHADER_COUNT> labels;
@@ -3252,21 +2947,18 @@ void DrawOverlay(reshade::api::effect_runtime* /*runtime*/) {
   bool busy;
   std::string status;
   std::string directory;
-  uint32_t reflection_generation = 0u;
   {
     const std::shared_lock lock(state.mutex);
     event = state.capture_event;
-    reflection_event = state.reflection_event;
     pixel_events = state.pixel_events;
     smaller_event = state.smaller_display_event;
     for (size_t index = 0u; index < labels.size(); ++index) {
       labels[index] = state.pixel_shaders[index].label;
     }
     selection = state.pixel_selection;
-    busy = state.armed || state.capture != nullptr || reflection_requested.load(std::memory_order_relaxed) || pixel_requested.load(std::memory_order_relaxed) != 0u;
+    busy = state.armed || state.capture != nullptr || pixel_requested.load(std::memory_order_relaxed) != 0u;
     status = state.status;
     directory = state.last_capture.string();
-    reflection_generation = (state.live_reflections != nullptr ? state.live_reflections->generation : 0u);
   }
   ImGui::TextWrapped("%s", status.c_str());
   const auto stability = mgsv_probe::stability::Status();
@@ -3275,9 +2967,6 @@ void DrawOverlay(reshade::api::effect_runtime* /*runtime*/) {
   ImGui::BeginDisabled(busy || event == nullptr);
   if (ImGui::Button("Capture next lighting chain")) {
     SetEvent(event.get());
-  }
-  if (ImGui::Button("Capture reflection resolve") && reflection_event != nullptr) {
-    SetEvent(reflection_event.get());
   }
   if (ImGui::Combo("Pixel draw", &selection, labels.data(), static_cast<int>(labels.size()))) {
     const std::unique_lock lock(state.mutex);
@@ -3316,13 +3005,9 @@ void DrawOverlay(reshade::api::effect_runtime* /*runtime*/) {
   if (!directory.empty()) {
     ImGui::TextWrapped("Saved: %s", directory.c_str());
   }
-  ImGui::Text("Reflection generation: %u (0 = embedded)", reflection_generation);
   ImGui::TextWrapped("Use control.ps1 to compile, reload, restore, and capture without operating this overlay.");
   const auto profile = mgsv_probe::profiling::GetStatus();
   ImGui::TextWrapped("Timing: %s", profile.at("status").get<std::string>().c_str());
-  if (ImGui::Button("Restore embedded reflection shaders")) {
-    ProcessControl({{"request", "overlay_restore"}, {"action", "restore"}});
-  }
 }
 
 }  // namespace
@@ -3644,6 +3329,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE module, HMODULE /*reshad
   mgsv_probe::reflection_reload::api::shared.RegisterModule();
   mgsv::reconstruction::probe::shared.RegisterModule();
   mgsv_probe::lighting_controls::api::shared.RegisterModule();
+  mgsv_probe::lighting_controls::RequestDredOnAttach();
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_swapchain>(mgsv_probe::ownership::OnDestroySwapchain);

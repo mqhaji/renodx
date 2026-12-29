@@ -26,6 +26,8 @@
 
 #include "../../../utils/directx.hpp"
 #include "../../../utils/gpu_fence.hpp"
+#include "d3d12_capture.hpp"
+#include "d3d12_dred.hpp"
 #include "d3d12_timing.hpp"
 #include "shared_texture.hpp"
 
@@ -208,6 +210,10 @@ struct SubmissionTiming {
   double return_copy_us = 0.;
 };
 
+using HandoffCallback = void (*)(const char* stream, uint8_t stage, ID3D11DeviceContext* context);
+inline std::atomic<HandoffCallback> handoff_callback = nullptr;
+inline std::atomic<bool (*)()> dred_query = nullptr;
+
 // The caller serializes submission and destruction with the D3D11 immediate
 // context. GPU waits order the two APIs. Fence values checked on the CPU guard
 // allocator reset and slot reuse without waiting in the render loop.
@@ -249,6 +255,8 @@ class Bridge {
     device_identity = GetDeviceIdentity(device);
     device->GetImmediateContext(&context11);
     if (!renodx::utils::directx::Initialize()) throw std::runtime_error("DirectX entry points unavailable");
+    const auto query_dred = dred_query.load(std::memory_order_acquire);
+    d3d12_dred::ConfigureBeforeDeviceCreate(query_dred != nullptr && query_dred());
     Check(renodx::utils::directx::pD3D12CreateDevice(GameAdapter(device).Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12_owner)), "Create D3D12 bridge device");
     device12 = device12_owner;
     // The mod's D3D12 passes manage their own scheduling, state and diagnostics,
@@ -270,6 +278,9 @@ class Bridge {
     }
     const D3D12_COMMAND_QUEUE_DESC queue_description = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     Check(device12->CreateCommandQueue(&queue_description, IID_PPV_ARGS(&queue12)), "Create D3D12 bridge queue");
+    if (d3d12_dred::Enabled()) {
+      queue12->SetName(L"MGSV D3D12 Bridge Queue");
+    }
     d3d11_fence = std::make_unique<renodx::utils::gpu_fence::Fence>(device);
     d3d12_fence = std::make_unique<renodx::utils::gpu_fence::Fence>(device12.Get());
     slots.reserve(MAX_IN_FLIGHT);
@@ -279,7 +290,11 @@ class Bridge {
   Bridge& operator=(const Bridge&) = delete;
 
   [[nodiscard]] bool DeviceRemoved() const {
-    return FAILED(device11->GetDeviceRemovedReason()) || FAILED(device12->GetDeviceRemovedReason());
+    const bool removed = FAILED(device11->GetDeviceRemovedReason()) || FAILED(device12->GetDeviceRemovedReason());
+    if (removed) {
+      d3d12_dred::RecordDeviceRemoved(device11.Get(), device12.Get());
+    }
+    return removed;
   }
 
   // Use only at explicit teardown, outside DllMain. Rendering uses GPU waits.
@@ -299,12 +314,16 @@ class Bridge {
   template <typename Prepare, typename Complete>
   void Submit(ID3D11DeviceContext* context, Slot* slot,
               Prepare prepare, Complete complete, bool copied_input, bool copied_output,
-              SubmissionTiming* timing = nullptr) {
+              SubmissionTiming* timing = nullptr, const char* stream_name = nullptr) {
     // If prepare throws, nothing has been queued yet. After that, `failed` stays
     // set until the whole submission succeeds, because a partial submission
     // must stop later bridge work.
+    const auto handoff = (stream_name != nullptr ? handoff_callback.load(std::memory_order_acquire) : nullptr);
     const auto transfer_started = (timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
     prepare();
+    if (handoff != nullptr) {
+      handoff(stream_name, 0u, context);
+    }
     failed = true;
     const auto copied = (timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
     const auto ready = renodx::utils::gpu_fence::QueueSignal(context, d3d11_fence.get());
@@ -326,11 +345,18 @@ class Bridge {
     slot->d3d12_completion = renodx::utils::gpu_fence::QueueSignal(queue12.Get(), d3d12_fence.get());
     if (slot->d3d12_completion == renodx::utils::gpu_fence::NO_SIGNAL) throw std::runtime_error("D3D12 bridge signal rejected");
     d3d12_timing::Submitted(slot->d3d12_completion);
+    d3d12_capture::Submitted(slot->d3d12_completion);
     const auto signaled12 = (timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
     if (!renodx::utils::gpu_fence::QueueWait(context, d3d12_fence.get(), slot->d3d12_completion)) throw std::runtime_error("D3D11 bridge wait rejected");
+    if (handoff != nullptr) {
+      handoff(stream_name, 1u, context);
+    }
     const auto waited11 = (timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
     slot->d3d11_completion = ready;
     complete();
+    if (handoff != nullptr) {
+      handoff(stream_name, 2u, context);
+    }
     if (copied_output) {
       slot->d3d11_completion = renodx::utils::gpu_fence::QueueSignal(context, d3d11_fence.get());
       if (slot->d3d11_completion == renodx::utils::gpu_fence::NO_SIGNAL) throw std::runtime_error("D3D11 return signal rejected");
@@ -382,6 +408,9 @@ class Bridge {
       auto slot = std::make_unique<Slot>();
       Check(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot->allocator)), "Create compute command allocator");
       Check(device12->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, slot->allocator.Get(), nullptr, IID_PPV_ARGS(&slot->commands)), "Create compute command list");
+      if (d3d12_dred::Enabled()) {
+        slot->commands->SetName(L"MGSV D3D12 Compute List");
+      }
       Check(slot->commands->Close(), "Close initial compute list");
       pool->push_back(std::move(slot));
     }
@@ -389,6 +418,7 @@ class Bridge {
     Check(slot->allocator->Reset(), "Reset compute allocator");
     Check(slot->commands->Reset(slot->allocator.Get(), nullptr), "Reset compute list");
     d3d12_timing::Collect(completed12);
+    d3d12_capture::Collect(completed12);
     d3d12_timing::Scope timing(device12.Get(), queue12.Get(), slot->commands.Get(), stream);
     try {
       if (!record(Dispatch{.commands = slot->commands.Get(), .slot_index = index, .timing = &timing})) {
@@ -401,7 +431,8 @@ class Bridge {
     }
     timing.Finish();
     Check(slot->commands->Close(), "Close compute list");
-    Submit(context, slot, prepare, complete, true, copied_output);
+    Submit(context, slot, prepare, complete, true, copied_output, nullptr,
+           (stream == d3d12_timing::Stream::DIFFUSE ? "diffuse" : "reconstruction"));
     return true;
   }
 
@@ -483,6 +514,9 @@ class Bridge {
       Slot replacement;
       Check(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&replacement.allocator)), "Create bridge command allocator");
       Check(device12->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, replacement.allocator.Get(), nullptr, IID_PPV_ARGS(&replacement.commands)), "Create bridge command list");
+      if (d3d12_dred::Enabled()) {
+        replacement.commands->SetName(L"MGSV D3D12 Reconstruction List");
+      }
       Check(replacement.commands->Close(), "Close initial bridge command list");
       *selected = std::move(replacement);
     }
@@ -502,7 +536,9 @@ class Bridge {
     const auto prepared = (timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
     Check(selected->allocator->Reset(), "Reset bridge allocator");
     Check(selected->commands->Reset(selected->allocator.Get(), nullptr), "Reset bridge command list");
-    d3d12_timing::Collect(d3d12_fence->GetCompletedValue());
+    const uint64_t completed12_now = d3d12_fence->GetCompletedValue();
+    d3d12_timing::Collect(completed12_now);
+    d3d12_capture::Collect(completed12_now);
     d3d12_timing::Scope gpu_timing(device12.Get(), queue12.Get(), selected->commands.Get(), d3d12_timing::Stream::RECONSTRUCTION);
     try {
       record(Dispatch{
@@ -536,7 +572,7 @@ class Bridge {
             context->CopyResource(destination, selected->output.texture.Get());
           }
         },
-        !selected->input.direct, !selected->output.direct, timing);
+        !selected->input.direct, !selected->output.direct, timing, "reconstruction");
     return true;
   }
 };
@@ -563,6 +599,8 @@ inline void Drain() {
 
 inline void Destroy() {
   Drain();
+  d3d12_capture::Release();
+  d3d12_dred::Reset();
   d3d12_timing::Release();
   backend.reset();
 }

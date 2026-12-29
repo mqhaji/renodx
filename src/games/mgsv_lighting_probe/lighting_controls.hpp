@@ -8,6 +8,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -17,8 +18,7 @@ namespace mgsv_probe::lighting_controls {
 namespace api = mgsv::rendering::probe;
 using Json = nlohmann::json;
 
-// Recorded with every capture, so a result can never be read under the wrong
-// assumption about which features were on.
+// Fallback key list for addons predating list_settings.
 inline constexpr std::array SETTING_KEYS = {
     "DirectLightingShadowsMode",
     "IndirectLightingMode",
@@ -39,6 +39,12 @@ inline constexpr std::array SETTING_KEYS = {
     "AtmosphereFogTerrainShadows",
 };
 
+inline void RequestDredOnAttach() {
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return;
+  provider->dred_requested.store(true, std::memory_order_release);
+}
+
 // {"available": false} when the installed addon predates this interface.
 inline Json Settings() {
   Json result = {{"available", false}};
@@ -47,6 +53,15 @@ inline Json Settings() {
   const std::shared_lock lock(provider->mutex);
   if (provider->get_setting == nullptr) return result;
   result["available"] = true;
+  if (provider->list_settings != nullptr) {
+    const size_t count = provider->list_settings(nullptr, 0u);
+    std::vector<api::SettingEntry> entries(count);
+    const size_t copied = provider->list_settings(entries.data(), entries.size());
+    for (size_t index = 0u; index < copied && index < entries.size(); ++index) {
+      result[entries[index].key.data()] = entries[index].value;
+    }
+    return result;
+  }
   for (const char* key : SETTING_KEYS) {
     float value = 0.f;
     if (provider->get_setting(key, &value)) {
@@ -62,8 +77,132 @@ inline std::string Set(const std::string& key, float value) {
   if (provider == nullptr) return "The installed addon has no probe settings interface";
   const std::shared_lock lock(provider->mutex);
   if (provider->set_setting == nullptr) return "The installed addon has no probe settings interface";
-  if (!provider->set_setting(key.c_str(), value)) return "Unknown, non-numeric, unavailable, or not a lighting or reconstruction setting: " + key;
+  if (!provider->set_setting(key.c_str(), value)) return "Unknown, non-numeric, or unavailable setting: " + key;
   return {};
+}
+
+inline Json SetBatch(const Json& pairs) {
+  Json results = Json::object();
+  for (const auto& [key, value] : pairs.items()) {
+    if (!value.is_number()) {
+      results[key] = "Non-numeric value";
+      continue;
+    }
+    const auto error = Set(key, value.get<float>());
+    results[key] = (error.empty() ? Json("ok") : Json(error));
+  }
+  return results;
+}
+
+inline Json EngineState() {
+  Json result = {{"available", false}};
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return result;
+  api::EngineState state;
+  {
+    const std::shared_lock lock(provider->mutex);
+    if (provider->read_engine_state == nullptr) return result;
+    provider->read_engine_state(&state);
+  }
+  result["available"] = true;
+  result["sky"] = {
+      {"toward_sun", state.toward_sun},
+      {"sun_lux", state.sun_lux},
+      {"moon_lux", state.moon_lux},
+      {"cloudiness", state.cloudiness},
+      {"sky_color_sun_scale", state.sky_color_sun_scale},
+      {"directional_light_color", state.directional_light_color},
+      {"beam_share", state.beam_share},
+      {"withheld_light_scale", state.withheld_light_scale},
+      {"location", state.location},
+      {"camera_height", state.camera_height},
+      {"updates", state.sky_updates},
+      {"fog_exposure", state.fog_exposure},
+      {"physical_sky_drawn", state.physical_sky_drawn},
+      {"ambient_follows_sky", state.ambient_follows_sky},
+      {"forward_beam_share", state.forward_beam_share},
+  };
+  result["frame"] = {{"submitted", state.submitted_frame}};
+  result["post_filter"] = {
+      {"starts", state.post_filter_starts},
+      {"cuts", state.post_filter_cuts},
+      {"lists_open_at_start", state.post_filter_lists_open_at_start},
+      {"unused_starts", state.post_filter_unused_starts},
+      {"repeated_starts", state.post_filter_repeated_starts},
+  };
+  result["camera"] = {
+      {"valid", state.camera_valid},
+      {"matrix_valid", state.camera_matrix_valid},
+      {"reprojection_valid", state.camera_reprojection_valid},
+      {"scene", state.camera_scene},
+      {"owner_generation", state.camera_owner_generation},
+      {"reservation", state.camera_reservation},
+      {"publication_sequence", state.camera_publication_sequence},
+      {"reset_generation", state.camera_reset_generation},
+      {"sample_index", state.camera_sample_index},
+      {"size", {state.camera_width, state.camera_height_px}},
+      {"jitter_uv", state.jitter_uv},
+      {"device_to_view_depth", state.device_to_view_depth},
+      {"pose_position", state.pose_position},
+      {"pose_forward", state.pose_forward},
+      {"pose_up", state.pose_up},
+      {"pose_right", state.pose_right},
+  };
+  result["presentation"] = {
+      {"scene", state.presentation_scene},
+      {"generation", state.presentation_generation},
+      {"render_size", state.presentation_render_size},
+      {"rectangle", state.presentation_rectangle},
+      {"main_view", state.presentation_main_view},
+  };
+  return result;
+}
+
+inline Json Dred() {
+  Json result = {{"available", false}};
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return result;
+  const auto report = std::make_unique<mgsv::rendering::d3d12_dred::Report>();
+  {
+    const std::shared_lock lock(provider->mutex);
+    if (provider->read_dred == nullptr) return result;
+    provider->read_dred(report.get());
+  }
+  result["available"] = true;
+  result["enabled"] = report->enabled;
+  result["removed"] = report->removed;
+  result["d3d11_reason"] = report->d3d11_reason;
+  result["d3d12_reason"] = report->d3d12_reason;
+  result["summary"] = report->summary.data();
+  return result;
+}
+
+inline std::string RequestD3D12Capture(const std::string& filter, const std::string& directory) {
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return "The installed addon has no D3D12 capture interface";
+  const std::shared_lock lock(provider->mutex);
+  if (provider->request_d3d12_capture == nullptr) return "The installed addon has no D3D12 capture interface";
+  provider->request_d3d12_capture(filter.c_str(), directory.c_str());
+  return {};
+}
+
+inline Json D3D12CaptureStatus() {
+  Json result = {{"available", false}};
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return result;
+  mgsv::rendering::d3d12_capture::Status status;
+  {
+    const std::shared_lock lock(provider->mutex);
+    if (provider->read_d3d12_capture == nullptr) return result;
+    provider->read_d3d12_capture(&status);
+  }
+  result["available"] = true;
+  result["active"] = status.active;
+  result["captured"] = status.captured;
+  result["pending_readbacks"] = status.pending_readbacks;
+  result["directory"] = status.directory.data();
+  result["error"] = status.error.data();
+  return result;
 }
 
 inline std::string RequestTiming(uint32_t submissions) {
