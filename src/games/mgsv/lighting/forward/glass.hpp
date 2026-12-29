@@ -42,6 +42,10 @@ inline constexpr auto GLASS_SHADERS = std::to_array<GlassShader>({
     {.hash = 0x8BEEE980u, .code = __0x8BEEE980, .cube_slot = AREA_CUBE_SLOT},      // fox3dfw_glass_commonref_color
     {.hash = 0xEDDAD3E3u, .code = __0xEDDAD3E3, .cube_slot = AREA_CUBE_SLOT},      // fox3dfw_glass_commonref_prim
     {.hash = 0x9CA74948u, .code = __0x9CA74948, .cube_slot = AREA_CUBE_SLOT},      // fox3dfw_glass_cnmref_col_prim
+    {.hash = 0x7790263Du, .code = __0x7790263D, .cube_slot = AREA_CUBE_SLOT},      // tpp3dfw_MetalicBacteriaGlass
+    {.hash = 0x8D8CF70Cu, .code = __0x7790263D, .cube_slot = AREA_CUBE_SLOT},      // tpp3dfw_MetalicBacteriaGlass (twin)
+    {.hash = 0x223360FAu, .code = __0x223360FA, .cube_slot = AREA_CUBE_SLOT},      // tpp3dfw_MetalicBacteriaGlass_prm
+    {.hash = 0x9E0B0D2Du, .code = __0x223360FA, .cube_slot = AREA_CUBE_SLOT},      // tpp3dfw_MetalicBacteriaGlass_prm (twin)
 });
 
 // What the mod adds, from this slot on: the sky environment map, its level texels, the

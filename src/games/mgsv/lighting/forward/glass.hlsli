@@ -2,11 +2,12 @@
 #ifndef SRC_GAMES_MGSV_LIGHTING_FORWARD_GLASS_HLSLI_
 #define SRC_GAMES_MGSV_LIGHTING_FORWARD_GLASS_HLSLI_
 
-// The game's glass (fox3dfw_glass.shdr): windows, windshields, lamps and lenses. It
-// mirrors a cube map, by the angle, over what is behind it. A shader's file defines its
-// variant:
+// The game's glass: windows, windshields, lamps, lenses and corroded helicopter
+// glass. It mirrors a cube map, by the angle, over what is behind it. A shader's
+// file defines its variant:
 //   USE_COMMONREFLECTION   it mirrors the area's cube, not one of its material's
 //   USE_GLASSCOLOR         its texture colors the reflection, and hides by its alpha
+//   USE_METALLIC_BACTERIA  layers metallic archaea corrosion over the glass
 //   USE_PRIMITIVE          drawn with the effects, to two targets
 //
 // The game lights that cube as if it were paint, and the cube always shows a clear noon.
@@ -29,6 +30,12 @@ Texture2D<float4> inDiffuseTexture : register(t0);
 SamplerState inDiffuseSampler : register(s0);
 Texture2D<float4> inNormalTexture : register(t1);
 SamplerState inNormalSampler : register(s1);
+#ifdef USE_METALLIC_BACTERIA
+Texture2D<float4> g_tex_metalicLayer : register(t2);
+SamplerState g_sampler_metalicLayer : register(s2);
+Texture2D<float4> g_tex_metalicBacteria : register(t3);
+SamplerState g_sampler_metalicBacteria : register(s3);
+#endif
 #ifdef USE_COMMONREFLECTION
 TextureCube<float4> reflection_cube : register(t11);
 #else
@@ -107,8 +114,26 @@ GlassOutput main(GlassInput input) {
   const bool mirrors_light = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && sky_level.Load(int3(0, 0, 0)).a > 0.5;
   const float mirror_width = max(length(ddx(mirror)), length(ddy(mirror)));
 
-  // The lamps, the sun or moon, and the ambient light.
+#ifdef USE_METALLIC_BACTERIA
+  // Metallic archaea corrosion layer advancing from g_psMaterial.m_materials[5].
+  const float bacteria_distance = length(world_position - g_psMaterial.m_materials[5].xyz * 0.1);
+  const float bacteria_tex = g_tex_metalicBacteria.Sample(g_sampler_metalicBacteria, input.base_uv * g_psMaterial.m_materials[3].zw).y;
+  const float alpha_base = saturate(bacteria_tex + saturate((bacteria_distance - g_psMaterial.m_materials[6].x * 0.1) / (g_psMaterial.m_materials[6].y * 0.1 - g_psMaterial.m_materials[6].x * 0.1)) * 2.0 - 1.0);
+  float bacteria_alpha = alpha_base;
+  if (g_psMaterial.m_materials[6].w != 0.0) {
+    bacteria_alpha += bacteria_tex * saturate(1.0 - (bacteria_distance - g_psMaterial.m_materials[6].z * 0.1) / (g_psMaterial.m_materials[6].w * 0.1 - g_psMaterial.m_materials[6].z * 0.1));
+  }
+  float4 rust_layer = g_tex_metalicLayer.Sample(g_sampler_metalicLayer, input.base_uv * g_psMaterial.m_materials[3].xy);
+  rust_layer.xyz = GammaDecode(rust_layer.xyz);
+  const float blend_rate = step(0.5, saturate(1.0 - bacteria_alpha) * rust_layer.a);
+  const float alpha_rate = 1.0 - (bacteria_distance - g_psMaterial.m_materials[7].x * 0.1) / (g_psMaterial.m_materials[7].y * 0.1 - g_psMaterial.m_materials[7].x * 0.1) - alpha_base;
+  const float specular_mask = lerp(1.0, 0.0, blend_rate);
+  const float specular_power = exp2(lerp(12.0, 1.0, g_psMaterial.m_materials[4].z));
+#else
+  const float specular_mask = 1.0;
   const float specular_power = exp2(lerp(12.0, 1.0, g_psMaterial.m_materials[3].y));
+#endif
+  // The lamps, the sun or moon, and the ambient light.
   float3 lamp_diffuse[3];
   float3 lamp_specular[3];
   [unroll]
@@ -125,7 +150,7 @@ GlassOutput main(GlassInput input) {
     // Mod edit.
     if (mirrors_light) factors.y = GetMirroredLight(mirror, to_lamp / lamp_distance, LAMP_RADIUS / softened, mirror_width);
     lamp_diffuse[i] = factors.x * lamp_light;
-    lamp_specular[i] = factors.y * lamp_light;
+    lamp_specular[i] = factors.y * lamp_light * specular_mask;
   }
 #ifdef USE_PRIMITIVE
   const float3 sun_direction = g_psObject.m_localParam[0].xyz;
@@ -142,12 +167,13 @@ GlassOutput main(GlassInput input) {
     sun_factors.y = GetMirroredLight(mirror, sun_direction, SKY_SUN_RADIUS, mirror_width);
   }
   const float3 diffuse = sun_factors.x * sun_light * shadow + lamp_diffuse[0] + lamp_diffuse[1] + lamp_diffuse[2];
-  const float3 specular = sun_factors.y * sun_light * shadow + lamp_specular[0] + lamp_specular[1] + lamp_specular[2];
+  const float3 specular = sun_factors.y * sun_light * shadow * specular_mask + lamp_specular[0] + lamp_specular[1] + lamp_specular[2];
   const float3 ambient = g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz;
 
-  // NCalcOutputColorGlass
+  // Base glass reflection/tint, plus corrosion layer and edge-alpha blending below.
   const float3 reflection = cube * tint;
-  float3 light = lerp(reflection, lerp(glass_color.rgb, reflection, fresnel), glass_color.w) * (diffuse + ambient) + specular;
+  const float3 glass_base = lerp(reflection, lerp(glass_color.rgb, reflection, fresnel), glass_color.w);
+  float3 light = glass_base * (diffuse + ambient) + specular;
   float opacity = fresnel;
   // Mod edit.
   [branch]
@@ -169,7 +195,18 @@ GlassOutput main(GlassInput input) {
     opacity = max(fresnel, pane + paint * (1.0 - pane));
     light = (mirrored * max(tint * (fresnel - paint), pane) + glass_color.rgb * (diffuse + ambient) * (paint * (1.0 - pane))) / opacity;
   }
+#ifdef USE_METALLIC_BACTERIA
+  const float glass_alpha = opacity * mask;
+  const float edge_alpha = g_psMaterial.m_materials[4].x == 0.0
+      ? 0.0
+      : lerp(saturate(glass_alpha + alpha_rate * g_psMaterial.m_materials[7].z),
+             saturate(glass_alpha + alpha_rate * g_psMaterial.m_materials[7].z) * g_psMaterial.m_materials[4].y,
+             pow(saturate(1.0 - dot(normal, eye_direction)), g_psMaterial.m_materials[4].x));
+  opacity = min(saturate(glass_alpha + alpha_rate * g_psMaterial.m_materials[7].z) * lerp(glass_alpha, 1.0, blend_rate), edge_alpha);
+  light = lerp(light, rust_layer.rgb * (diffuse + ambient), blend_rate);
+#else
   opacity *= mask;
+#endif
   opacity *= input.world_position.w;
   light *= g_psScene.m_exposure.z;
 

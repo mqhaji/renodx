@@ -6,9 +6,9 @@ The game's glass mirrors a cube map of the place, captured at a clear noon, and 
 
 | File | Contents |
 |---|---|
-| `glass.hlsli` | The game's glass shader with the mod's edits, one source for eight shaders |
+| `glass.hlsli` | The game's glass shader with the mod's edits, one source for ten shaders (twelve hashes with twin pairs) |
 | `glass.hpp` | The shaders' hashes, the cube each reads, and what their draws get: the sky environment map, the clouds' shadow, where the cube shows sky, and the scene behind the glass |
-| `fox3dfw_glass_*` | A file per shader that sets its variant |
+| `fox3dfw_glass_*`, `tpp3dfw_MetalicBacteriaGlass_*` | A file per shader that sets its variant |
 
 How a cube map takes today's sky and light is in [area_cube.hlsli](../reflections/area_cube.hlsli), which rivers use too, and the sky's light in [sky_light.hlsli](../../atmosphere/sky/sky_light.hlsli).
 
@@ -22,7 +22,6 @@ How a cube map takes today's sky and light is in [area_cube.hlsli](../reflection
 - The surroundings are as sharp as the game's cube, 64 texels across a face in open places, and nothing near the glass shows in it.
 - An object has one ambient light, so a window between a dark room and a bright yard mirrors the same on both sides: 1.8 times what it should seen from the room, and a tenth of it from the yard. Nothing in the engine tells the sides apart: the room's light probes also cover the yard, and the shadow maps show a dark room and a shaded yard alike. A screen trace would not help, because a window mostly mirrors what is behind the viewer. This waits for the traced methods.
 - The shards of a shot window are drawn by the liquid shaders ([effects](../../effects/README.md#splashes-and-raindrops)).
-- The glass that metallic archaea cover (`MetalicBacteriaGlass`) still mirrors the game's cubes ([roadmap](../../ROADMAP.md#fixes-for-forward-drawn-surfaces)).
 
 ## Checking a change
 

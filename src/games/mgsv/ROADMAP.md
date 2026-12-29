@@ -8,12 +8,11 @@ The goal is a path-traced method with DLSS Ray Reconstruction as the highest-qua
 
 **Next, in this order (2026-12-29):**
 
-1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, which finishes the fixes for forward-drawn surfaces.
-2. **[Post-scene exposure](#exposure-and-bloom)**, so every scene lighting pass works in consistent unexposed linear units before stage 5 and bloom.
-3. **[Stage 5](#stage-5-the-physical-medium)**, which unifies sky, clouds and fog into one Atmosphere medium and setting, removing their circular shader includes. Its offline fog study runs first.
-4. **[Pipeline unification and performance](#pipeline-unification-and-performance)**, combining unified engine cut detection, shareable engine render targets, output-size post-processing cleanup (including temporally unjittered output-size depth and convolution bloom), cross-API overlap, and [stage 4](#stage-4-raster-lighting-and-materials)'s `Lighting Quality` ladder and gather/reflection optimizations.
-5. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, DRED device-removal records, and the situations and story missions not yet run.
-6. **[Stage 7's offline trials](#stage-7-the-scene-on-d3d12)**, then the rest of stage 7, stage 8 and stage 9.
+1. **[Post-scene exposure](#exposure-and-bloom)**, so every scene lighting pass works in consistent unexposed linear units before stage 5 and bloom.
+2. **[Stage 5](#stage-5-the-physical-medium)**, which unifies sky, clouds and fog into one Atmosphere medium and setting, removing their circular shader includes. Its offline fog study runs first.
+3. **[Pipeline unification and performance](#pipeline-unification-and-performance)**, combining unified engine cut detection, shareable engine render targets, output-size post-processing cleanup (including temporally unjittered output-size depth and convolution bloom), cross-API overlap, and [stage 4](#stage-4-raster-lighting-and-materials)'s `Lighting Quality` ladder and gather/reflection optimizations.
+4. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, and the situations and story missions not yet run.
+5. **[Stage 7's offline trials](#stage-7-the-scene-on-d3d12)**, then the rest of stage 7, stage 8 and stage 9.
 
 Stages keep their numbers when the order changes, because other pages refer to them.
 
@@ -28,7 +27,7 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | Read-only census done | New engine entries |
 | 8. Ray-traced lighting | Shadows, light sampling, a radiance cache, diffuse rays, reflections, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
-| Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on glass and liquids (built), reflections on the last glass | In progress | 2 |
+| Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on all glass and liquids | Done | 2 |
 | Exposure and bloom | Exposure applied after the scene, bloom by convolution | Not started | — |
 | Pipeline unification and performance | Engine cut signals, shareable render targets, post-processing copies and DoF culling, temporally unjittered output-size depth, cross-API overlap | Not started | 2, 5 |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
@@ -78,9 +77,7 @@ Skid marks are G-buffer decals and already receive our lighting. Found in eight 
 
 ## Fixes for forward-drawn surfaces
 
-These fixes bring the surfaces above into line with the mod's sky, fog and ground light in the raster method. Daylight that matches the ground's, sun shadows on all lit particles, and reflections on glass and liquids are built.
-
-- **Reflections on the last glass.** The glass that metallic archaea cover (`MetalicBacteriaGlass`) still mirrors the game's cubes. It takes the method of the other glass, without a screen trace. The effects' glass (`Prim_TppFxGlassMat*`) needs nothing: none of the game's effect files uses its material (`TppGlassMaterialNode`). **Gate:** the pieces agree with the window they came from.
+These fixes bring the surfaces above into line with the mod's sky, fog and ground light in the raster method. Daylight that matches the ground's, sun shadows on all lit particles, and reflections on all glass (including `MetalicBacteriaGlass`, verified in episode 29's opening cutscene) and liquids are built. The effects' glass (`Prim_TppFxGlassMat*`) needs nothing: none of the game's effect files uses its material (`TppGlassMaterialNode`).
 
 ## Coverage
 
@@ -95,7 +92,7 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 - **Water.** Three of the six river shaders have been seen drawing: the model with ripples, and the two-layer river with ripples and its overlay. The others log their first draw.
 - **Shadows.** The shadowed spotlight variants other than the one at Mother Base's lamps.
 - **Tunnels.** The terrain's shadow on the ground and in the fog takes the terrain as unbroken, and the engine cuts holes in it for tunnels. Whether a tunnel's mouth is shaded wrongly has not been looked at.
-- **A record of device removal.** The GPU stopped responding once in testing (2026-12-28), with no cause found. Debug runs should turn on D3D12's DRED records, so that the next time names the pass.
+- **A record of device removal.** The GPU stopped responding once in testing (2026-12-28), with no cause found. D3D12 DRED auto-breadcrumbs and page-fault tracking are now enabled when the lighting probe attaches (or via `RENODX_MGSV_DRED=1`), so the next removal records the pass.
 
 **Exit:** every item has been run or has a stated reason not to be, and the README lists the cards and modes that were tested.
 
