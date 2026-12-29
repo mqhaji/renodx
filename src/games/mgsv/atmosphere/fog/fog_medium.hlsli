@@ -42,14 +42,16 @@ float FogLightsMatch(float3 toward_fog_light, float3 toward_map_light) {
   return (fog_flags & FOG_FLAG_SHADOW_MAPS) != 0u ? smoothstep(0.7071, 0.8660, dot(toward_fog_light, toward_map_light)) : 0.0;
 }
 
-// The share of the fog's sun light that shadows take, per channel: the light
-// the game puts on surfaces (surface_light: the sun draw's color, an
-// irradiance over pi, at the fog's exposure) over the light the fog's
-// material takes from the sun, which the engine exposes apart from the scene.
-// The rest stands for light the weather scattered on the way, which reaches
-// into shadows. All of it where the sun draw's light is not the fog's.
-float3 FogDirectShare(float4 materials[8], float3 surface_light, float lights_match) {
-  return lerp(1.0, saturate(3.14159265 * surface_light / max(materials[0].w, 1.0e-6)), lights_match);
+// The share of the fog's sun light that shadows take: the light the game puts
+// on surfaces (surface_light: the sun draw's color, an irradiance over pi, at
+// the fog's exposure) over the light the fog's material takes from the sun,
+// which the engine exposes apart from the scene. The rest stands for light the
+// weather scattered on the way, which reaches into shadows. Weather dims all
+// channels alike. Clear air dims blue most, and that light is the sky's, which
+// the fog has a term of its own for, so the brightest channel gives the share.
+// All of it where the sun draw's light is not the fog's.
+float FogDirectShare(float4 materials[8], float3 surface_light, float lights_match) {
+  return lerp(1.0, saturate(3.14159265 * max(surface_light.r, max(surface_light.g, surface_light.b)) / max(materials[0].w, 1.0e-6)), lights_match);
 }
 
 // The light a unit of optical distance scatters toward the camera, and the

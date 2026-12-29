@@ -49,8 +49,8 @@ RWTexture2D<float4> volume : register(u0);
 
   // 2. The light a unit of optical distance scatters toward the camera.
   const FogSource source = FogMediumSource(fog_materials, cosine, FogLobeSharpness(rain_cover, linear_clamp));
-  const float3 direct = FogDirectShare(fog_materials, sun_light_params[1].xyz * (fog_exposure > 0.0 ? fog_exposure : sun_scene.m_exposure.z),
-                                       FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz)));
+  const float direct = FogDirectShare(fog_materials, sun_light_params[1].xyz * (fog_exposure > 0.0 ? fog_exposure : sun_scene.m_exposure.z),
+                                      FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz)));
 
   // 3. Front to back. With the source constant over a slab, the light it adds
   // is the source over the scattering coefficient times the drop in
