@@ -1308,8 +1308,8 @@ inline bool Request(const Json& command, const std::filesystem::path& root, ID3D
       throw std::runtime_error("patch region requires stage patches and normalized left, top, right, bottom bounds");
     }
   }
-  if (session->draw_inventory && (session->pixels || session->patches || session->frames != 1u)) {
-    throw std::runtime_error("draw inventory requires exactly one metadata-only interval");
+  if (session->draw_inventory && (session->pixels || session->patches || session->frames > 2u)) {
+    throw std::runtime_error("draw inventory requires one or two metadata-only intervals");
   }
   if (session->patches && (!session->pixels || session->snapshot_shaders.empty())) {
     throw std::runtime_error("stage patches require pixels and explicit shader selectors");

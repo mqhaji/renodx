@@ -77,7 +77,7 @@ Every capture records the settings it ran under (`provenance.settings`, or `sett
 | Form | Records |
 |---|---|
 | `-Frames 120` | A timeline without images: known passes and all dispatches with their bindings and state, list execution order, copies, clears and writes. At most 600 frames |
-| `-DrawInventory -Frames 1` | Every direct draw's shaders, arguments, targets and viewports |
+| `-DrawInventory -Frames 1` | Every direct draw's shaders, arguments, targets and viewports. At most 2 frames |
 | `-Pixels -Frames 2 -SnapshotShader <names>` | The selected draws' inputs, constants and outputs, before and after. Without a selection, a default set |
 | `-Patches -Pixels -SnapshotShader <names>` | Six small rectangles of the selected draws over many frames. `-PatchRegion 0.48,0.48,0.64,0.70` records one region instead |
 
@@ -105,7 +105,7 @@ Every capture records the settings it ran under (`provenance.settings`, or `sett
 - `plugins` holds enter and exit marks with names and depth. With `-DrawInventory` each draw carries its plugin path and its views' formats. `native_format` is the game's format where a clone replaced it.
 - `engine_render_targets` lists the engine's render target table by name hash.
 - `projections` holds the matrices the engine used for light volumes, terrain decals and the sky's rays.
-- Before trusting coverage, check `missing_workers`, `unknown_work`, `unknown_executions`, `matrix_mismatches`, `identity_failures`, `failed_finishes`, `dropped_events` and `capture_failed`. The first frame can have begun before the capture.
+- Before trusting coverage, check `missing_workers`, `unknown_work`, `unknown_executions`, `matrix_mismatches`, `identity_failures`, `failed_finishes`, `dropped_events` and `capture_failed`. The first frame can have begun before the capture, so ask for two frames when you need a whole one.
 - It copies no pixels. Use one frame in busy outdoor scenes.
 
 **`SceneCensus -Frames 60`** counts the engine's scene objects at the point where the frame's lists are locked: models, arrays, instance streams and lights, with every object's file and placement in the first frame. `-Pixels` keeps the bones of moving models, to compare with a `Stability` capture of `vs_b6` from the same frames. It only reads, and an object freed meanwhile counts in `failed_reads`.

@@ -326,7 +326,7 @@ try {
         if (!$status.ownership.supported) { throw 'The loaded probe has no supported native ownership hooks. Restart with the updated probe and query Status for details.' }
         if (!$PSBoundParameters.ContainsKey('Frames')) { $Frames = if ($DrawInventory) { 1 } else { 3 } }
         if ($Frames -gt 30) { throw 'Ownership captures support at most 30 frames.' }
-        if ($DrawInventory -and ($Frames -ne 1 -or $Pixels -or $Patches)) { throw 'Ownership draw inventory requires one frame without pixel capture.' }
+        if ($DrawInventory -and ($Frames -gt 2 -or $Pixels -or $Patches)) { throw 'Ownership draw inventory requires one or two frames without pixel capture.' }
         if ($Timing -and !$DrawInventory) { throw 'Ownership timing joins GPU times to the draw inventory; add -DrawInventory.' }
         $status = Send-Control @{ action = 'ownership'; frames = $Frames; label = $Label; budget_mib = $BudgetMiB; draw_inventory = $DrawInventory.IsPresent; snapshot_shaders = @($SnapshotShader); timing = $Timing.IsPresent }
     } elseif ($Action -eq 'PluginTiming') {
