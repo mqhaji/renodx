@@ -1,6 +1,6 @@
 param(
     [ValidateSet('Debug', 'Release')]
-    [string]$Config = 'Debug',
+    [string]$Config = 'Release',
     [string]$GameDir,
     [switch]$SkipBuild,
     [switch]$VerifyOnly
@@ -66,9 +66,10 @@ if (Test-Path -LiteralPath $embedDir) {
         if (!(Test-Path -LiteralPath $header)) { continue }
         $csoBytes = [IO.File]::ReadAllBytes($cso.FullName)
         $headerText = [IO.File]::ReadAllText($header)
-        $hexMatches = [regex]::Matches($headerText, '0x([0-9A-Fa-f]{2})')
-        if ($hexMatches.Count -ne $csoBytes.Length) {
-            $mismatches += "$($cso.BaseName): .cso=$($csoBytes.Length) bytes vs .h=$($hexMatches.Count) bytes"
+        $initMatch = [regex]::Match($headerText, '(?s)\{(.*?)\}\s*;')
+        $byteMatches = if ($initMatch.Success) { [regex]::Matches($initMatch.Groups[1].Value, '\b\d+\b') } else { @() }
+        if ($byteMatches.Count -ne $csoBytes.Length) {
+            $mismatches += "$($cso.BaseName): .cso=$($csoBytes.Length) bytes vs .h=$($byteMatches.Count) bytes"
         }
     }
 }

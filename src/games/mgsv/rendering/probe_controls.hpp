@@ -100,9 +100,30 @@ inline void UseProbe(bool attach) {
       if (out == nullptr) return;
       const auto sky = engine::sky_state::Get();
       const auto post = engine::post_filter::ReadCounts();
-      const auto camera = camera_state::Get();
-      const auto pose = camera_state::GetPose(camera);
       const auto owner = engine::views::GetPresentationOwner();
+      camera_state::CameraFrame camera = {};
+      {
+        const camera_state::PublicationWriterGuard guard;
+        const camera_state::CameraFrame* best = nullptr;
+        for (const auto& candidate : camera_state::scene_publications) {
+          if (!candidate.valid) continue;
+          if (owner.scene != 0u && candidate.scene == owner.scene && candidate.owner_generation == owner.generation) {
+            best = &candidate;
+            break;
+          }
+          if (best == nullptr || candidate.publication_sequence > best->publication_sequence) {
+            best = &candidate;
+          }
+        }
+        if (best != nullptr) {
+          camera = *best;
+        } else if (camera_state::committed_camera.valid) {
+          camera = camera_state::committed_camera;
+        } else {
+          camera = camera_state::Get();
+        }
+      }
+      const auto pose = camera_state::GetPose(camera);
       *out = {
           .toward_sun = sky.toward_sun,
           .sun_lux = sky.sun_lux,

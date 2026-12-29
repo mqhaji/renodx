@@ -87,6 +87,7 @@ Optimizing:
 
 Building and testing:
 
+- Build and deploy `Release` by default; use `Debug` only when a task specifically needs Debug features (such as stepping in a debugger, symbols, or assertions), since `Release` includes all probe capabilities and gives accurate performance timings.
 - Builds may run while `mgsvtpp.exe` runs; never deploy then. Check the process, not only the window, since MGSV can stay alive after Alt-F4.
 - Run builds and `clang-tidy` one after the other: file mappings from the analysis can block writes to generated headers. Before deploying, check that the embedded shader bytes match the current `.cso` files, because a successful compile can leave stale headers.
 - For a test with the probe, deploy the add-on and the current probe together, compare each installed SHA256 with its build, and check the versions in the new log.

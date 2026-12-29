@@ -2,7 +2,7 @@
 
 A development add-on that inspects the running game beside the MGSV add-on: it changes settings, swaps shaders, moves the player, captures D3D11 and D3D12 data, and records what the renderer did. It is not part of a release. It does nothing until asked, except enabling D3D12 DRED breadcrumbs and page-fault tracking when attached.
 
-- **Build & deploy:** `deploy.ps1 -Config Debug` builds `mgsv` and `mgsv_lighting_probe`, checks that the game is closed, verifies embedded `.h` vs `.cso` shader sizes, copies both `.addon64` files to the Steam install folder, and verifies SHA256 hashes. Pass `-VerifyOnly` or `-SkipBuild` as needed.
+- **Build & deploy:** `deploy.ps1` builds `mgsv` and `mgsv_lighting_probe` (`Release` by default; pass `-Config Debug` when attaching a debugger), checks that the game is closed, verifies embedded `.h` vs `.cso` shader sizes, copies both `.addon64` files to the Steam install folder, and verifies SHA256 hashes. Pass `-VerifyOnly` or `-SkipBuild` as needed.
 - **Control:** `control.ps1 -Action <action>`, or the one-shot capture buttons in ReShade's Add-ons tab. The game must be presenting frames.
 - **Results** go to folders under `build/analysis/mgsv`; `Status` gives the path. Do not commit them.
 

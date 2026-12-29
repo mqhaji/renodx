@@ -13,7 +13,7 @@ param(
     [string[]]$File = @(),
     [string]$WatchPath,
     [ValidateSet('Debug', 'Release')]
-    [string]$BuildConfig = 'Debug',
+    [string]$BuildConfig = 'Release',
     [string[]]$Shader = @(),
     [uint32]$Generation = 1,
     [ValidateRange(1, 6000)]
@@ -805,6 +805,7 @@ try {
         if ((Test-Path -LiteralPath $savedManifest) -and (Test-Path -LiteralPath $log) -and !(Test-Path -LiteralPath $copy)) { Copy-Item -LiteralPath $log -Destination $copy }
     }
     $status | ConvertTo-Json -Depth 16
+    exit 0
 } catch {
     [ordered]@{ ok = $false; message = $_.Exception.Message; compilation_directory = $OutputDirectory } | ConvertTo-Json -Depth 10
     exit 1
