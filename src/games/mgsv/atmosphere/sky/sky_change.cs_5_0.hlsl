@@ -12,6 +12,11 @@
 // far fog, which they share. The game's is its sky shader's
 // (Sky_Draw_TppBaked): the in-scatter table with its Rayleigh and Mie phases,
 // the overcast gray, the light's level and the flat floor, without the sprite.
+//
+// Alpha limits the clouds' flat ambient light (CloudLight in
+// atmosphere/clouds/cloud_march.hlsli). It stands for the sky's light on them,
+// so under a closed sky it is no brighter than the sky behind them; the game
+// makes it up to ten times as strong at night.
 
 #include "./atmosphere.hlsli"
 
@@ -61,6 +66,7 @@ void main(uint3 id: SV_DispatchThreadID) {
     change[id.xy] = 0.0;
     return;
   }
+  const float cloudiness = sky_object_rows[10].x;
   const float3 game_light = sky_materials[3].xyz;
   // The table's coordinate for the light's height, as the game's shader has it.
   const float light_height = (atan(5.34962368 * max(-0.1975, game_light.y)) / 1.1 + 0.74) * 0.5 * 0.96875 + 0.015625;
@@ -85,11 +91,13 @@ void main(uint3 id: SV_DispatchThreadID) {
     const float3 mie = scattered.rgb * scattered.a / max(scattered.r, 1.0e-4) * (sky_materials[0].x / sky_materials[0].xyz) * mie_phase;
     const float3 rayleigh = scattered.rgb * (0.0596831031 * (1.0 + light_cosine * light_cosine));
     const float3 overcast = 0.1 * (0.2 * mie + 0.8 * length(scattered.rgb));
-    game += max(0.0, lerp(rayleigh, overcast, sky_object_rows[10].x) + mie) * min(1000.0, m_exposure.z * sky_materials[3].w)
+    game += max(0.0, lerp(rayleigh, overcast, cloudiness) + mie) * min(1000.0, m_exposure.z * sky_materials[3].w)
             + SKY_FLOOR_COLOR * sky_materials[7].x * m_exposure.z;
   }
   physical *= SkyTint(sky_values, sky_materials);
   game *= SkyGameTint(sky_materials);
-  // No change where the game's sky has no light to compare with.
-  change[id.xy] = all(game > 0.0) ? float4(clamp(physical / game, 0.25, 4.0), 1.0) : 0.0;
+  // No change where the game's sky has no light to compare with. The limit is
+  // unexposed, and rises out of reach as the sky opens.
+  const float limit = max(game.r, max(game.g, game.b)) / (float(TEXEL_DIRECTIONS * TEXEL_DIRECTIONS) * max(m_exposure.z * cloudiness, 1e-20));
+  change[id.xy] = all(game > 0.0) ? float4(clamp(physical / game, 0.25, 4.0), min(limit, SKY_CHANGE_NO_LIMIT)) : float4(1.0, 1.0, 1.0, SKY_CHANGE_NO_LIMIT);
 }

@@ -79,7 +79,7 @@ void main(
 
   const float4 fog = ReadFurthestFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, false);
   // Mod edit.
-  color.rgb *= SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray);
+  color.rgb *= SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray).rgb;
   color.rgb = ApplyFurthestFog(color.rgb, fog, view.y, materials[7].x, materials[5].w, materials[6].x, materials[6].y);
   // Mod edit: the game dithers, encodes to sRGB and multiplies by the cover here.
   output = CloudBlendOutput(position, max(0.0, color.rgb), max(0.0, color.a));

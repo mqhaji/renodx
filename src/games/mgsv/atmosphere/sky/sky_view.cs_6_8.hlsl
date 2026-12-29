@@ -5,7 +5,7 @@
 // pixel and the glow around the sun stays sharp; the moon's is stored with
 // its phase. By the weather's cloudiness the sky is the one under an overcast
 // deck. One group also writes the values the sky draw reads once per pixel
-// (SKY_VALUES_SUN and the next three in atmosphere.hlsli).
+// (SKY_VALUES_SUN and the next four in atmosphere.hlsli).
 #include "atmosphere.hlsli"
 
 // runtime.hpp TableConstants.
@@ -61,6 +61,7 @@ static const float DECK_AIR_LIGHT = 1.0 / 3.0 + 0.5 * SKY_GROUND_ALBEDO * DECK_M
 groupshared float3 open_sky_light[HEMISPHERE_DIRECTIONS];
 groupshared float3 sky_light[HEMISPHERE_DIRECTIONS];
 groupshared float3 game_sky_light[HEMISPHERE_DIRECTIONS];
+groupshared float3 game_passed_light[HEMISPHERE_DIRECTIONS];
 
 // What a ray gathers on its way to the ground or to a shell, per wavelength.
 struct SkyMarch {
@@ -117,11 +118,12 @@ SkyMarch MarchSky(SkyAir sky_air, Texture2D<float4> transmittance_table, Texture
   return march;
 }
 
-// The scattered light a direction shows in linear BT.709, the sun's Mie single
-// scattering apart without its phase function.
+// The light a direction shows in linear BT.709: scattered, the sun's Mie single
+// scattering apart without its phase function, and what the deck passes on.
 struct SkyLight {
   float3 scattered;
   float3 sun_mie;
+  float3 passed_on;
 };
 
 // What a direction from the camera shows through the air, given with its
@@ -140,11 +142,12 @@ SkyLight CameraSky(SkyAir sky_air, Texture2D<float4> transmittance_table, Textur
     // around it.
     const SkyMarch below = MarchSky(sky_air, transmittance_table, multiple_scattering_table, direction, toward_sun, deck_radius);
     const float3 deck_shown = mul(below.transmittance * (1.0 + 2.0 * below.shell_zenith_cosine) / 3.0 + below.even_scattered * DECK_AIR_LIGHT, sky_air.colors);
+    sky.scattered = lerp(sky.scattered, deck_zenith * deck_shown, sky_cloudiness);
+    sky.sun_mie *= 1.0 - sky_cloudiness;
     // The withheld light already follows the cloudiness, so it stays outside
     // the blend. As the deck's zenith radiance it is its irradiance over pi
     // and the deck's mean.
-    sky.scattered = lerp(sky.scattered, deck_zenith * deck_shown, sky_cloudiness) + sky_withheld_light / (SKY_PI * DECK_MEAN) * deck_shown;
-    sky.sun_mie *= 1.0 - sky_cloudiness;
+    sky.passed_on = sky_withheld_light / (SKY_PI * DECK_MEAN) * deck_shown;
   }
   return sky;
 }
@@ -180,20 +183,24 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
   if (all(group.xy == 0u)) {
     const SkyLight sky = CameraSky(real_air, transmittance, multiple_scattering, hemisphere_direction, toward_sun, deck_radius, deck_zenith);
     const SkyLight game_sky = CameraSky(game_air, game_transmittance, game_multiple_scattering, hemisphere_direction, toward_sun, deck_radius, deck_zenith);
-    sky_light[index] = max(0.0, sky.scattered + sky.sun_mie * hemisphere_mie_phase);
+    sky_light[index] = max(0.0, sky.scattered + sky.passed_on + sky.sun_mie * hemisphere_mie_phase);
     game_sky_light[index] = game_sky.scattered + game_sky.sun_mie * hemisphere_mie_phase;
+    game_passed_light[index] = game_sky.passed_on;
     GroupMemoryBarrierWithGroupSync();
     if (index == 0u) {
       float3 sky_sum = 0.0;
       float3 game_sky_sum = 0.0;
+      float3 game_passed_sum = 0.0;
       for (uint direction_index = 0u; direction_index < HEMISPHERE_DIRECTIONS; ++direction_index) {
         sky_sum += sky_light[direction_index];
         game_sky_sum += game_sky_light[direction_index];
+        game_passed_sum += game_passed_light[direction_index];
       }
       output_values[uint2(SKY_VALUES_SUN.xy)] = float4(sky_toward_sun, sky_camera_radius);
       output_values[uint2(SKY_VALUES_DISCS.xy)] = float4(sky_sun_lux, sky_moon_lux, 0.0, 1.0);
       output_values[uint2(SKY_VALUES_MEAN.xy)] = float4(sky_sum / HEMISPHERE_DIRECTIONS, 0.0);
       output_values[uint2(SKY_VALUES_GAME_MEAN.xy)] = float4(game_sky_sum / HEMISPHERE_DIRECTIONS, 0.0);
+      output_values[uint2(SKY_VALUES_GAME_PASSED_MEAN.xy)] = float4(game_passed_sum / HEMISPHERE_DIRECTIONS, 0.0);
     }
   }
   // The sky rows and the first row under the horizon
@@ -205,6 +212,6 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
   const float ring = sqrt(saturate(1.0 - zenith_cosine * zenith_cosine));
   const float3 texel_direction = float3(ring * light_azimuth_cosine, zenith_cosine, ring * sqrt(saturate(1.0 - light_azimuth_cosine * light_azimuth_cosine)));
   const SkyLight sky = CameraSky(real_air, transmittance, multiple_scattering, texel_direction, toward_sun, deck_radius, deck_zenith);
-  output_sky[id.xy] = float4(sky.scattered, 0.0);
+  output_sky[id.xy] = float4(sky.scattered + sky.passed_on, 0.0);
   output_mie[id.xy] = float4(sky.sun_mie, 0.0);
 }

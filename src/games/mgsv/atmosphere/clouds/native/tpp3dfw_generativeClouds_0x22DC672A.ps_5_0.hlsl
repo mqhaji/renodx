@@ -33,7 +33,8 @@ void main(
   const float cover = opacity.x * (1.0 - marched.y);
   const float2 clip_position = ScreenToClipCoordinate(position.xy - 0.5);
   const float4 fog = ReadFurthestFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, false);
-  const float3 sky_change = SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray);
   // The whole sun or moon lights the clouds, not the share left under them.
-  output = CloudBlendOutput(position, CloudColor(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE, g_psScene.m_exposure.z, ray, marched.x, fog, sky_change), cover);
+  const float3 light = CloudLight(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE, g_psScene.m_exposure.z, ray, marched.x, SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray));
+  const float fog_share = CloudFogShare(g_psMaterial.m_materials, ray);
+  output = CloudBlendOutput(position, max(0.0, light * (1.0 - (1.0 - fog.a) * fog_share) + fog.rgb * fog_share), cover);
 }

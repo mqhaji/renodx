@@ -24,6 +24,11 @@
 // lights the ground under the map's horizon. The fog's direct share is
 // taken at the fog's exposure in both, as the fog volume takes it.
 //
+// Before that offset the files' fog can be far brighter than anything that
+// lights it, most of all at night. Fog has no light but what it takes from the
+// sky behind it and from the sun or moon, so that is the most it gives the
+// ground (fog_share).
+//
 // The first group also writes the level texels. Texel 0: per channel, the
 // game's sky light over the map's, both as irradiance over pi on an upward
 // surface, so the reflections can compare the game's environment light with
@@ -160,10 +165,15 @@ static const uint LEVEL_DIRECTIONS = 128u;
 static const float3 SEA_ALBEDO = float3(0.009, 0.014, 0.022);
 static const float SEA_SKY_REFLECTANCE = 0.06;
 
-groupshared float3 level_samples[LEVEL_DIRECTIONS];
-// Per thread of the first group, its two directions' part of the drawn map's
-// upward level.
-groupshared float3 drawn_levels[LEVEL_DIRECTIONS / 2u];
+// One direction of the map, exposed: the sky and clouds without the far fog,
+// what of them passes it, and the fog's light as the frame draws it.
+struct SkyLight {
+  float3 clear;
+  float3 passed;
+  float3 fog;
+};
+
+groupshared SkyLight level_samples[LEVEL_DIRECTIONS];
 
 float3 LevelDirection(uint index) {
   const float up = (float(index) + 0.5) / float(LEVEL_DIRECTIONS);
@@ -221,13 +231,12 @@ float4 FarFog(float3 direction, float fog_light_exposure) {
   return float4(light + fog_materials[7].xyz * (1.0 - transmittance), transmittance);
 }
 
-// fog_light_exposure: as FarFog's. as_light: the fog's light before the
-// engine's offset, in place of the fog as the frame draws it.
-float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_light) {
+// fog_light_exposure: as FarFog's.
+SkyLight GetSkyLight(float3 direction, float fog_light_exposure) {
   // Lifted and tinted as the sky draw, so reflections and the ambient light
   // take the sky's color.
   const float3 lifted = SkyLiftedView(direction, sky_materials, m_eyepos.y);
-  float3 color = min(SkyRadiance(sky_view, sky_mie_view, sky_values, linear_clamp, sky_materials[7].x, lifted) * m_exposure.z, 65504.0);
+  const float3 sky = min(SkyRadiance(sky_view, sky_mie_view, sky_values, linear_clamp, sky_materials[7].x, lifted) * m_exposure.z, 65504.0);
   float4 fog;
   [branch]
   if (any(fog_materials[2].xyz + fog_materials[3].xyz > 0.0)) {
@@ -240,8 +249,11 @@ float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_l
     fog = FogVolumeSample(fog_volume, linear_clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
     fog.rgb *= m_fogParam[1].y;
   }
-  if (as_light) fog.rgb *= m_exposure.z / max(fog_light_exposure, 1e-20);
-  color = SkyTintAndFog(color, SkyTint(sky_values, sky_materials), fog, 1.0, sky_materials, lifted);
+  const float sky_fog_share = SkyFogAmount(sky_materials, lifted);
+  SkyLight light;
+  light.clear = sky * SkyTint(sky_values, sky_materials);
+  light.passed = light.clear * (1.0 - (1.0 - fog.a) * sky_fog_share);
+  light.fog = fog.rgb * sky_fog_share;
 
   [branch]
   if (direction.y > 0.0 && cloud_materials[1].w > 0.0) {
@@ -252,59 +264,65 @@ float3 EnvironmentRadiance(float3 direction, float fog_light_exposure, bool as_l
     // mesh, at 11.25 degree steps from 11.25 degrees (1 at 56.25).
     const float dome_alpha = saturate((asin(saturate(to_dome.y / dome.y)) - 0.19634954) / 0.78539816);
     const float2 marched = CloudMarch(low_energy_noise, potential_noise, linear_wrap, cloud_materials, m_eyepos.xyz + to_dome, direction, dome_alpha);
-    const float3 clouds = CloudColor(cloud_materials, object_rows[10].xyz / cloud_sun_share, m_exposure.z, direction, marched.x, fog, SkyChange(sky_change, linear_clamp, direction));
-    color = lerp(color, clouds, dome_alpha * (1.0 - marched.y));
+    const float3 clouds = CloudLight(cloud_materials, object_rows[10].xyz / cloud_sun_share, m_exposure.z, direction, marched.x, SkyChange(sky_change, linear_clamp, direction));
+    const float cloud_fog_share = CloudFogShare(cloud_materials, direction);
+    const float cover = dome_alpha * (1.0 - marched.y);
+    light.clear = lerp(light.clear, clouds, cover);
+    light.passed = lerp(light.passed, clouds * (1.0 - (1.0 - fog.a) * cloud_fog_share), cover);
+    light.fog = lerp(light.fog, fog.rgb * cloud_fog_share, cover);
   }
-  return color;
+  return light;
 }
 
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex) {
   const float3 texel_direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / ENVIRONMENT_TEXELS);
   const float fog_light_exposure = environment_fog_exposure > 0.0 ? environment_fog_exposure : m_exposure.z;
+  const SkyLight texel = GetSkyLight(texel_direction, fog_light_exposure);
   // The ground eases in over the first degrees under the horizon, where it
   // is far and under the haze.
-  environment[id.xy] = float4(lerp(EnvironmentRadiance(texel_direction, fog_light_exposure, false), environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 1.0);
+  environment[id.xy] = float4(lerp(texel.passed + texel.fog, environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 1.0);
 
   if (any(group.xy != 0u)) return;
-  level_samples[index] = EnvironmentRadiance(LevelDirection(index), fog_light_exposure, true);
-  level_samples[index + 64u] = EnvironmentRadiance(LevelDirection(index + 64u), fog_light_exposure, true);
-  drawn_levels[index] = EnvironmentRadiance(LevelDirection(index), fog_light_exposure, false) * LevelDirection(index).y
-                        + EnvironmentRadiance(LevelDirection(index + 64u), fog_light_exposure, false) * LevelDirection(index + 64u).y;
+  level_samples[index] = GetSkyLight(LevelDirection(index), fog_light_exposure);
+  level_samples[index + 64u] = GetSkyLight(LevelDirection(index + 64u), fog_light_exposure);
   GroupMemoryBarrierWithGroupSync();
   if (index != 0u) return;
-  // Projected on L2 spherical harmonics, and the irradiance over pi on an
-  // upward surface: the light's (map_level) and the drawn map's (drawn_level).
-  float3 light[9] = (float3[9])0;
-  float3 map_level = 0.0;
-  float3 drawn_level = 0.0;
-  for (uint lane = 0u; lane < LEVEL_DIRECTIONS / 2u; ++lane) {
-    drawn_level += drawn_levels[lane];
+  // The irradiance over pi on an upward surface of each part.
+  SkyLight sky_level = (SkyLight)0;
+  for (uint level_index = 0u; level_index < LEVEL_DIRECTIONS; ++level_index) {
+    const float weight = LevelDirection(level_index).y * 2.0 / float(LEVEL_DIRECTIONS);
+    sky_level.clear += level_samples[level_index].clear * weight;
+    sky_level.passed += level_samples[level_index].passed * weight;
+    sky_level.fog += level_samples[level_index].fog * weight;
   }
-  drawn_level *= 2.0 / float(LEVEL_DIRECTIONS);
+  const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
+  const float sun_height = saturate(toward_sun.y);
+  const float3 open_sun_level = sun_light_color.rgb * m_exposure.z * sun_height;
+  // The fog's light before the engine's offset, over its light as drawn, and
+  // at most the light it takes. One share, so the fog keeps its color.
+  const float3 luminance = float3(0.2126, 0.7152, 0.0722);
+  const float fog_share = min(m_exposure.z / max(fog_light_exposure, 1e-20),
+                              dot(max(sky_level.clear - sky_level.passed, 0.0) + open_sun_level, luminance) / max(dot(sky_level.fog, luminance), 1e-20));
+  const float3 map_level = sky_level.passed + sky_level.fog * fog_share;
+  // The light, projected on L2 spherical harmonics.
+  float3 light[9] = (float3[9])0;
   for (uint sample_index = 0u; sample_index < LEVEL_DIRECTIONS; ++sample_index) {
     const float3 direction = LevelDirection(sample_index);
+    const float3 radiance = (level_samples[sample_index].passed + level_samples[sample_index].fog * fog_share) * (2.0 * SKY_PI / float(LEVEL_DIRECTIONS));
     float basis[9];
     ShBasis(float3(-direction.x, -direction.z, direction.y), basis);
     [unroll]
     for (uint term = 0u; term < 9u; ++term) {
-      light[term] += level_samples[sample_index] * basis[term];
+      light[term] += radiance * basis[term];
     }
-    map_level += level_samples[sample_index] * direction.y;
   }
-  [unroll]
-  for (uint term = 0u; term < 9u; ++term) {
-    light[term] *= 2.0 * SKY_PI / float(LEVEL_DIRECTIONS);
-  }
-  map_level *= 2.0 / float(LEVEL_DIRECTIONS);
   // Level ground of the scene's color (SKY_GROUND_ALBEDO until it is
   // measured) lit by the sky and the game's sun or moon light under the
   // clouds' shadow at the camera, the same radiance down every direction
   // under the horizon: only the constant and the vertical term see it.
   const float4 measured = ground_color.Load(int3(0, 0, 0));
-  const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
-  const float sun_height = saturate(toward_sun.y);
-  const float3 sun_level = sun_light_color.rgb * m_exposure.z * sun_height * CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, 0.0, toward_sun);
+  const float3 sun_level = open_sun_level * CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, 0.0, toward_sun);
   const float3 ground = (measured.a > 0.0 ? measured.rgb : SKY_GROUND_ALBEDO) * (map_level + sun_level);
   light[0] += ground * (0.282095 * 2.0 * SKY_PI);
   light[2] -= ground * (0.488603 * SKY_PI);
@@ -326,7 +344,7 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
     game_down[game_channel] = level.y;
   }
   const bool game_known = any(game_up > 0.0);
-  environment_level[uint2(0, 0)] = float4(game_up * m_exposure.z / max(drawn_level, 1e-20), game_known ? 1.0 : 0.0);
+  environment_level[uint2(0, 0)] = float4(game_up * m_exposure.z / max(sky_level.passed + sky_level.fog, 1e-20), game_known ? 1.0 : 0.0);
   // The irradiance's quadratic form (Ramamoorthi and Hanrahan 2001), over pi
   // and unexposed like the game's.
   const float scale = 1.0 / (SKY_PI * max(m_exposure.z, 1e-20));

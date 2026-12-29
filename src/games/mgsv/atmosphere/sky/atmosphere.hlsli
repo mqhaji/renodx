@@ -29,12 +29,14 @@ static const uint2 SKY_VIEW_SIZE = uint2(192u, 108u);
 // The values table's texels (sky_view.cs_6_8.hlsl writes them). The first:
 // toward the sun, y up, and in w the camera's radius the sky view tables are
 // for. The second: the sun's and moon's lux, for their discs, and in w 1 once
-// the tables are written. The last two: the cosine-weighted mean color above
-// the horizon of the sky drawn and of the game's air.
+// the tables are written. The rest are cosine-weighted mean colors above the
+// horizon: of the sky drawn; of the game's air without the sun's or moon's
+// light a closed sky passes on; and of that light through the game's air.
 static const int3 SKY_VALUES_SUN = int3(0, 0, 0);
 static const int3 SKY_VALUES_DISCS = int3(1, 0, 0);
 static const int3 SKY_VALUES_MEAN = int3(2, 0, 0);
 static const int3 SKY_VALUES_GAME_MEAN = int3(3, 0, 0);
+static const int3 SKY_VALUES_GAME_PASSED_MEAN = int3(4, 0, 0);
 
 static const float SKY_RAYLEIGH_HEIGHT = 8.0;
 // The engine's haze, in every weather (the game's fog adds each weather's
@@ -242,14 +244,17 @@ float SkyEnvironmentMip(float alpha) {
   return clamp(log2(alpha) + 6.0, 0.0, 8.0);
 }
 
-// The physical sky's light over the game's along a direction, y up, from the
-// sky change map (sky_change.cs_5_0.hlsl, in the environment map's layout); 1
-// where the map holds nothing, or without it.
-float3 SkyChange(Texture2D<float4> map, SamplerState linear_clamp, float3 direction) {
+// The sky change map's alpha where nothing limits the clouds' ambient light:
+// the largest half float.
+static const float SKY_CHANGE_NO_LIMIT = 65504.0;
+
+// From the sky change map (sky_change.cs_5_0.hlsl, in the environment map's
+// layout), along a direction, y up. rgb: the physical sky's light over the
+// game's. a: the most the clouds' unexposed ambient light can be before that
+// change. An empty map, or none, changes nothing.
+float4 SkyChange(Texture2D<float4> map, SamplerState linear_clamp, float3 direction) {
   const float4 change = map.SampleLevel(linear_clamp, SkyEnvironmentUv(direction), 0.0);
-  // Empty texels hold zero, so the filtered color already carries the
-  // filtered alpha.
-  return 1.0 - change.a + change.rgb;
+  return change.a > 0.0 ? change : float4(1.0, 1.0, 1.0, SKY_CHANGE_NO_LIMIT);
 }
 
 // The game's flat floor of sky light per unit of its level.
@@ -298,11 +303,13 @@ static const float SKY_GAME_COLOR_SHARE = 0.75;
 
 // The color the sky is multiplied by, materials the sky draw's: like a filter
 // of SKY_GAME_COLOR_SHARE of the thickness that would give its mean the color
-// of the game's air under the game's sky color, at that sky's brightness.
+// of the game's air under the game's sky color, at that sky's brightness. The
+// sun's or moon's light a closed sky passes on is light the game puts on
+// surfaces, not its sky's, so the game's sky color leaves it alone.
 float3 SkyTint(Texture2D<float4> values, float4 materials[8]) {
   const float3 luminance = float3(0.2126, 0.7152, 0.0722);
   const float3 flat_light = SKY_FLOOR_COLOR * materials[7].x;
-  const float3 game = (values.Load(SKY_VALUES_GAME_MEAN).rgb + flat_light) * SkyGameTint(materials);
+  const float3 game = (values.Load(SKY_VALUES_GAME_MEAN).rgb + flat_light) * SkyGameTint(materials) + values.Load(SKY_VALUES_GAME_PASSED_MEAN).rgb;
   const float3 mean = max(values.Load(SKY_VALUES_MEAN).rgb + flat_light, 1e-20);
   const float3 filter = pow(max(game / mean, 0.0), SKY_GAME_COLOR_SHARE);
   return filter * (dot(game, luminance) / max(dot(mean * filter, luminance), 1e-20));
@@ -312,14 +319,6 @@ float3 SkyTint(Texture2D<float4> values, float4 materials[8]) {
 float SkyFogAmount(float4 materials[8], float3 view) {
   const float height = saturate(materials[6].y * (max(0.0, view.y) - 1.0));
   return materials[1].w + materials[5].w * height * (1.0 + materials[6].x) / (1.0 + materials[6].x * height);
-}
-
-// The sky under its color (tint) and the game's far fog, as the sky draw lays
-// them: fog is the fog volume's far slice there, scale the scene's fog scale
-// (m_fogParam[1].y), view lifted.
-float3 SkyTintAndFog(float3 color, float3 tint, float4 fog, float scale, float4 materials[8], float3 view) {
-  const float amount = SkyFogAmount(materials, view);
-  return color * tint * (1.0 - (1.0 - fog.a) * amount) + fog.rgb * scale * amount;
 }
 
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_SKY_ATMOSPHERE_HLSLI_

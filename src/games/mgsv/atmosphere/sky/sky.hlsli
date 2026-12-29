@@ -117,8 +117,10 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   // shown below its beam's level stays as it is until they dim the beam under
   // it.
   const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
-  const float3 air = SkyTintAndFog(min(sky * g_psScene.m_exposure.z, 65504.0), tint, fog, g_psScene.m_fogParam[1].y, materials, view);
-  const float beams = dot(sun_disc.rgb + moon_disc.rgb, 1.0) / max(dot(discs, 1.0), 1e-20) * SkyBeamShare(sprite.a * (1.0 - (1.0 - fog.a) * SkyFogAmount(materials, view)));
+  const float fog_amount = SkyFogAmount(materials, view);
+  const float passed = 1.0 - (1.0 - fog.a) * fog_amount;
+  const float3 air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + fog.rgb * (g_psScene.m_fogParam[1].y * fog_amount);
+  const float beams = dot(sun_disc.rgb + moon_disc.rgb, 1.0) / max(dot(discs, 1.0), 1e-20) * SkyBeamShare(sprite.a * passed);
   float3 color = air + min(discs * g_psScene.m_exposure.z, 65504.0) * tint * min(beams, 1.0);
   // The beams over the pixel's light.
   float beams_share = (1.0 - saturate(dot(air, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beams, 1.0);

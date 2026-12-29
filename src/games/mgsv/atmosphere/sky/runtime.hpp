@@ -222,7 +222,7 @@ inline bool Prepare(bridge_api::Bridge* bridge) {
       runtime.tables[Runtime::GAME_TRANSMITTANCE] = compute::CreateSharedInput(bridge, 256u, 64u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.tables[Runtime::SKY_VIEW] = compute::CreateSharedInput(bridge, 192u, 108u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       runtime.tables[Runtime::MIE_VIEW] = compute::CreateSharedInput(bridge, 192u, 108u, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      runtime.tables[Runtime::VALUES] = compute::CreateSharedInput(bridge, 4u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      runtime.tables[Runtime::VALUES] = compute::CreateSharedInput(bridge, 5u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
       constexpr std::array<Runtime::Table, BOUND_TABLES> bound = {Runtime::SKY_VIEW, Runtime::MIE_VIEW, Runtime::GAME_TRANSMITTANCE, Runtime::VALUES};
       for (size_t index = 0u; index < bound.size(); ++index) {
         bridge_api::Check(bridge->device11->CreateShaderResourceView(runtime.tables[bound[index]].texture.Get(), nullptr, &runtime.views[index]),
