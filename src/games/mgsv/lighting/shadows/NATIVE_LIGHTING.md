@@ -25,7 +25,7 @@ In an inspected frame the cascades spanned about 13.2, 31.8, 64.9 and 122.9 unit
 | Input | Location | Seen |
 |---|---|---|
 | Directional highlight size | PS b3, lightParams[1].w | 0.0436, the sine of 2.5 degrees |
-| Local light source size | PS b3, lightParams[4].w | 0 in every spotlight and point light inspected |
+| Local light source size | PS b3, lightParams[4].w | 0 in daytime captures; 0.05–0.421 in 376 of 512 draws in Mother Base night (`mb_2am`), including shadowed spots |
 
 Both only bend the highlight's direction (`AdjustLightSizeFromDistance` for local lights). They are not the size of an emitter, and a light's range or cone is not either, so [PCSS uses sizes of its own](README.md#decisions). Shadowed point lights were not among the inspected draws.
 

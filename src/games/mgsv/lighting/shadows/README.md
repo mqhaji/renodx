@@ -116,6 +116,8 @@ The game's shadows end with the cascades, and past them the far side of a hill i
 - **No receiver plane from the nearer neighbor.** The plane test fails mostly across whole steep surfaces such as tree trunks, where that would not help.
 - **Off by choice in Bend's method:** edge discard, precision offset, ray-aligned sampling and the depth-bound exit.
 - **No virtual shadow maps.** They need page allocation, caster rendering and invalidation, not another sampling shader.
+- **Lamp shadow strength (`m_lightParams[8].z`) and sun shadow offset (`m_lightParams[6].w`) stay as the game sets them.** Across Mother Base and Afghanistan, the sun offset was zero everywhere. A local light's shadow strength fades toward zero with camera distance as far lamps drop their shadow maps, not as an art fill; forcing it to 1 changed almost no pixels (under 0.25% above 2%) while risking shadow pop-in when a map drops out.
+- **Shadow map and contact shadow combine as the darker of the two (`min`), not a product.** Tested across night lamps, the Mother Base bridge and sunlit hills, taking the minimum matched the product within PCSS noise (mean ratio 1.0000 to 1.0037) while counting a single caster's soft edge once instead of darkening it twice.
 
 ## Limits
 

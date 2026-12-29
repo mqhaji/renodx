@@ -13,7 +13,7 @@ Place `renodx-mgsv.addon64` beside `mgsvtpp.exe`, with ReShade and the DLLs of t
 | Global Illumination | `NRD.dll` 4.18 ([how to build it](lighting/reflections/README.md#the-nrd-library)) |
 | Frame generation | [The provider's DLLs](presentation/README.md#installation) |
 
-A feature whose DLL or GPU support is missing stays off, and a red note in the menu says why.
+A feature whose DLL or GPU support is missing stays off; the menu shows a red note where a control is disabled for it, and Sky falls back to the game's sky when Shader Model 6.8 or its engine hooks are unavailable.
 
 The original `mgsvtpp.exe` works and does not need to be edited. The game checks its Direct3D functions at startup and closes without a message when ReShade has replaced them; the mod answers that check. An executable already edited to skip the check works too, and so does another mod that edits or hooks it. With ReShade but without this mod, or after a game update that the mod does not support yet, the original executable still closes at startup.
 
@@ -85,6 +85,7 @@ Reset All restores the defaults. Preset Off selects Vanilla for every feature an
 | [Architecture](docs/ARCHITECTURE.md) | File ownership, frame order, and rules that features share |
 | [Render map](docs/render-map.html) | A captured frame, stage by stage, with its shaders and targets |
 | [Engine plugins](docs/render-engine.html) | What each of the engine's render plugins does, read from the executable |
+| [Engine and game notes](notes/README.md) | Verified notes on how the unmodified game works |
 | [Roadmap](ROADMAP.md) | What is not done yet, in order |
 | [Design](docs/DESIGN.md) | How the parts that are not built yet are meant to work |
 
@@ -92,7 +93,7 @@ Reset All restores the defaults. Preset Off selects Vanilla for every feature an
 
 Build the `mgsv` target through CMake Tools. Builds may run while the game is open. Close the game before copying `renodx-mgsv.addon64` or a DLL beside `mgsvtpp.exe`: the mod's hooks stay installed until the process exits.
 
-After shader or shared-layout changes, compare the compiled shaders under `build/mgsv.include/embed` with what the add-on embeds, since a successful build can leave stale ones. Tests, captures and analysis files stay local. The lighting probe (`src/games/mgsv_lighting_probe`) is a separate development add-on; it is tracked on the development branch and removed before an upstream pull request.
+After shader or shared-layout changes, compare the compiled shaders under `build/mgsv.include/embed` with what the add-on embeds, since a successful build can leave stale ones. Tests, captures and analysis files stay local. The lighting probe (`src/games/mgsv_lighting_probe`) is a separate development add-on that also holds the offline analysis and verification scripts under `tools/`; it is tracked on the development branch and removed before an upstream pull request.
 
 ## Checking a build in the game
 

@@ -9,7 +9,7 @@ Each feature's folder is described by the guide in it. This table covers the res
 | File or directory | Responsibility |
 |---|---|
 | `addon.cpp` | Settings storage, the assembled menu, ReShade events, and device cleanup |
-| `settings.hpp` | The menu's general controls, Reset All and Preset Off. A feature's controls are in the `settings.hpp` of its folder |
+| `settings.hpp` | The menu's general controls (including Fire), Reset All and Preset Off. Each other feature's controls are in its folder's `settings.hpp`, except Bloom's, which live in `postprocess/bloom/bloom.hpp` |
 | `shared.h` | The one settings layout that C++ and HLSL share |
 | `shaders.hpp` | Which shaders are replaced, and what runs at their draws and dispatches |
 | `licenses.hpp` | The third-party notices shown below the settings |

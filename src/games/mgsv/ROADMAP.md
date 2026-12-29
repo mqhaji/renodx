@@ -33,7 +33,7 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
 | Lowest priority | XeSS, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | Not started | — |
 
-The research behind the order and the stages is in `build/analysis/mgsv/mgsv-dependencies-20261121/` and `build/analysis/mgsv/mgsv-roadmap-research-20261210/`.
+The research behind the order and the stages is summarized in [notes/README.md](notes/README.md).
 
 ## Waiting for the owner
 
@@ -100,7 +100,7 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 
 ## Exposure and bloom
 
-- **Exposure after the scene.** The engine multiplies light by the exposure inside every scene shader, so each pass that keeps light from one frame to the next has to divide it out again. An Enhanced exposure option has the scene written without it and applies it where post-processing starts, before or after reconstruction, whichever tests better; Vanilla keeps the game's. The engine sets the value once per view, before any pass runs, so one hook there should reach every shader (read in the executable, `build/analysis/mgsv/mgsv-roadmap-research-20261210/sky/EXPOSURE.md`). First the exceptions are listed: the shaders that divide by it (flames, glows), the fog's separate exposure, the light meter, and targets whose format cannot hold unexposed light. **Gate:** with the game's adaptation unchanged, the image at a still camera equals today's, and lighting settles no slower after a sudden change of brightness.
+- **Exposure after the scene.** The engine multiplies light by the exposure inside every scene shader, so each pass that keeps light from one frame to the next has to divide it out again. An Enhanced exposure option has the scene written without it and applies it where post-processing starts, before or after reconstruction, whichever tests better; Vanilla keeps the game's. The engine sets the value once per view, before any pass runs, so one hook there should reach every shader (read in the executable, [notes/exposure-and-adaptation.md](notes/exposure-and-adaptation.md)). First the exceptions are listed: the shaders that divide by it (flames, glows), the fog's separate exposure, the light meter, and targets whose format cannot hold unexposed light. **Gate:** with the game's adaptation unchanged, the image at a still camera equals today's, and lighting settles no slower after a sudden change of brightness.
 - **Bloom by convolution.** The game's blur chain gives way to a convolution of the scene with a measured or computed lens kernel, by Fourier transform on D3D12. The clip at 100 times diffuse white in the first reduction, a stopgap for the sun, goes with it, and the sun's star comes from the kernel's aperture instead of a sprite. The chain stays for Vanilla. **Gate:** energy in equals energy out, no flicker from small bright lights in motion, and the cost measured against the chain it replaces.
 
 ## Stages 2 and 6: what is left
@@ -127,7 +127,7 @@ What stage 8 builds on is done. The rest makes the raster method cheaper or adds
 
 The fog's medium and the clouds' light become [physical](docs/DESIGN.md#atmosphere), lit from the sky's tables with multiple scattering. The scattered share of the fog's sun light, which is unshadowed today, gets a soft shadow from the sky's visibility per cell, and the sky's light under roofs is settled here. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
 
-**Offline first.** The fog reference in `build/analysis/mgsv/fog-shadow-reference-20261211/` is extended to the new medium, so its colors and the horizon are compared with the game's for every weather before anything runs in the game.
+**Offline first.** The fog reference ([../mgsv_lighting_probe/tools/atmosphere/fog_reference.py](../mgsv_lighting_probe/tools/atmosphere/fog_reference.py), described in [notes/volumetric-fog.md](notes/volumetric-fog.md)) is extended to the new medium, so its colors and the horizon are compared with the game's for every weather before anything runs in the game.
 
 **Settings.** Sky and Fog become one Atmosphere setting (Vanilla or Enhanced), because the physical medium needs the sky's tables. The sky environment map's far-fog path for Fog on Vanilla goes. Enhanced fog with the game's sky stays as the fallback for when the sky's Direct3D 12 path or engine hooks are unavailable. The new key starts from its default: values saved under the two old keys are not carried over.
 
@@ -145,7 +145,7 @@ The prerequisite for every ray-traced feature ([design](docs/DESIGN.md#the-scene
 
 **Go or no-go:** the budget for time and memory is written here from these results. If the scene does not fit it at Mother Base and in Afghanistan, the instance policy changes before anything else is built.
 
-**What is settled about reading the scene** (read in the executable, `build/analysis/mgsv/mgsv-roadmap-research-20261210/rt_scene.md`, and checked by a read-only census in Afghanistan, Africa and Mother Base on 2026-12-27, the probe's `SceneCensus`):
+**What is settled about reading the scene** (read in the executable, [notes/scene-memory-and-models.md](notes/scene-memory-and-models.md), and checked by a read-only census in Afghanistan, Africa and Mother Base on 2026-12-27, the probe's `SceneCensus`):
 
 - **When.** The engine's scene semaphore is held until the end of the render build; at that point the scene lists are locked and this frame's bone data is written. No read failed in the census, and every character draw checked, all in Afghanistan, used the bones read in the same frame. A frame is built, recorded and executed between the same two Presents, so a scene read needs no queue of older frames.
 - **Geometry and materials.** Models are keyed by their file's path hash, which holds across frames and runs, so no create or destroy hooks are needed. Each material technique carries its texture, parameter and packing lists, which replace hand-written material descriptions.

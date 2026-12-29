@@ -20,6 +20,7 @@ With Global Illumination on Enhanced, one ray per pixel is traced through the sc
 | Raw Reflections | The same before NRD, whose history continues |
 | Environment Weight | The sampling weight; it can exceed one |
 | Reflection Coverage | Green: the pixel has valid inputs and a result, which may be a miss. Magenta: inputs are missing |
+| Game Environment Reflection | The saved environment light from deferred composition before the replacement |
 | Specular Visibility | Black: the ray hit geometry. White: sky, or unknown |
 | Sky Openness | How much of the sky the surface reflects |
 | NRD Validation | NRD's view of history, motion, normals and jitter |
@@ -91,6 +92,7 @@ The late scene is sRGB-encoded and decoded once, when it is recorded.
 - **Thin covers count as the surface.** Left out, a mirror-like panel under a cover 3 mm in front kept the raw environment, about four times that of its neighbors.
 - **A farthest-depth pyramid beside the nearest.** Without it a ray behind foreground geometry crossed it one pixel at a time.
 - **One ray per pixel.** With the denoiser and an upscaler behind them, more rays made no visible difference.
+- **Full-resolution reflections.** A prototype tracing and denoising reflections at Diffuse Resolution (1/4 pixels) with bilateral upsampling was noticeably noisier on glossy materials (such as Quiet's gold boots in the ACC) and was dropped; a combined diffuse-and-specular denoiser would have required that resolution and is ruled out too.
 - **Not half a ray.** NRD's checkerboard mode saved a few percent of the frame, since the denoiser runs on every pixel either way, and made mirror edges about twice as wide.
 - **Hit-distance reconstruction is off**, since diffuse and specular are not selected at random.
 - **GGX on the sortie floor too.** The game mirrors it with a fixed plane and its own gain, bias and blur, which did not match the rest.

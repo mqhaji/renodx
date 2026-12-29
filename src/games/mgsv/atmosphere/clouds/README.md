@@ -31,7 +31,7 @@ The game's clouds have no place in the world: the shader marches from a dome aro
 
 ## Decisions
 
-- **The game's clouds, improved, instead of new ones.** A cloud layer with depth in the world was built first and shelved for its look.
+- **The game's clouds, improved, instead of new ones.** A volumetric cloud layer marched into a 2048 × 2048 hemi-octahedral sky map from the game's density formula was built first and shelved after playtesting showed unnatural shapes, banding that still-frame checks missed, and painted background clouds left unchanged; it was replaced by the linear-light port of the game's clouds and the tiling cloud shadow map.
 - **The shadow follows the camera's height** because the clouds do; a fixed cloud height would not match the clouds in view.
 - **The painted layers cast none.** Their pattern is tied to the camera, so the most they could give is an even dimming, which the weather's light already has.
 - **The clouds' light is changed, not recomputed**, to keep their authored contrast: with the game's light as it was, clouds vanished into a cloudy afternoon's sky and stood out dark against a sunset.

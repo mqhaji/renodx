@@ -7,8 +7,8 @@
 **Enhanced** works in linear light throughout:
 
 - **Blend.** `lerp(scene, filtered_light, strength * 0.1)` before grading. At 100 the result is 90% sharp scene and 10% filtered light, so light is spread and not added. There is no brightness threshold.
-- **First reductions.** Scene color is decoded before the first one. The second integrates cubic weights over each source pixel, which keeps small moving lights steady.
-- **Blur.** Each step averages four samples, a quarter of a working pixel off on each axis, which keeps the glow close to its source. Color stays unclipped.
+- **First reductions.** Scene color is decoded before the first one and clamped at 100 times diffuse white (a stopgap for the sun in `CopyReductionX4_0x72C1D157.ps_5_0.hlsl`). The second integrates cubic weights over each source pixel, which keeps small moving lights steady.
+- **Blur.** Each step averages four samples, a quarter of a working pixel off on each axis, which keeps the glow close to its source. After the first reduction, color stays unclipped.
 - **Reconstruction.** Four-sample [cubic B-spline filtering](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering) smooths the coarse grid without ringing.
 - **Lens flares** keep the game's arrangement, are added, and clip their source per channel.
 

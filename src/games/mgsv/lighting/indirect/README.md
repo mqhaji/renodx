@@ -33,7 +33,7 @@ Enhanced needs all of these, and a red note names the missing one:
 - D3D12 Shader Model 6.8, which the mod's D3D12 shaders target;
 - temporal reconstruction, whose camera records the histories use.
 
-**Debug views:** the bounce light, the shares of the hemisphere that geometry blocks (Occluded Share) and that sent light (Gathered Share), result validity, the bounce source, the applied AO, the game's ambient and direct light rebuilt from its buffers, and Ambient Visibility, the share of the ambient light each color keeps. The share, validity, source and AO views show this frame's trace before averaging. The rest show [reflections](../reflections/README.md#settings-and-debug-views).
+**Debug views:** the bounce light, the shares of the hemisphere that geometry blocks (Occluded Share) and that sent light (Gathered Share), result validity, the bounce source, the applied AO, the game's ambient and direct light rebuilt from its buffers, Final Diffuse, Ambient Input Validity, and Ambient Visibility, the share of the ambient light each color keeps. The share, validity, source and AO views show this frame's trace before averaging. The rest show [reflections](../reflections/README.md#settings-and-debug-views).
 
 ## Files
 
@@ -118,7 +118,8 @@ Measured against a converged reference, a search with a step at every pixel out 
 - **The 4-unit cap and own-slab light.** Without them, a chain of surfaces ending on a sunlit face could light a whole shaded pixel with that face's color, and red specks flashed on a Mother Base pillar.
 - **Half-open foliage.** Opaque foliage turned bushes into dark blobs, and thinner slabs hardly helped, because the leaves around a leaf cover most of its hemisphere at any depth.
 - **The G-buffer normal is not used for the back-face test.** It removed over half of a bridge wall's bounce light.
-- **The slope and direction moments pay for half resolution.** Against one trace per pixel, the slope cut the bounce light's error under the bridge from 8.5% to 6.1% and at the containers from 3.0% to 2.3%. The direction cut the error of the sky's occlusion by about 40%. Filtering the slope inside NRD lowered both the error and the frame-to-frame change further.
+- **The slope and direction moments pay for half resolution.** Against one trace per pixel, the slope cut the bounce light's error under the bridge from 8.5% to 6.1% and at the containers from 3.0% to 2.3%. The direction cut the error of the sky's occlusion by about 40%.
+- **NRD spherical harmonics mode (`REBLUR_DIFFUSE_SH`).** Filtering the luminance slope inside NRD instead of scaling our temporal direction by NRD's luminance ratio lowered both frame-to-frame noise and error against a converged full-resolution reference: bridge day noise 6.33% to 5.18% (error 6.34% to 5.35%, worst tenth 15.0% to 10.8%), bridge night noise 4.90% to 4.49% (error 8.07% to 6.88%, worst tenth 16.3% to 12.8%), and cloudy interior noise 8.56% to 7.46% (error 9.32% to 8.87%, worst tenth 21.5% to 15.2%), while also reducing noise in the full-resolution reference itself.
 - **Rejected refinements:** a hallucinated quadratic term (ZH3) helped at the containers and hurt under the bridge; a cosine floor of 0.1 flickered more and was further off; treating the open directions as a cone was worse.
 - **NRD is the only spatial filter.** A tent of up to three lighting pixels before it looked the same after DLSS and was removed.
 - **32 frames** left less noise than 16, without trails while turning the camera.

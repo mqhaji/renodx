@@ -134,6 +134,7 @@ And on rivers:
 
 - **Stretching the pixels at the screen's edge past it.** Something that only touches the top of the screen then draws a tall false reflection that shrinks as the camera looks up.
 - **Caustics as a sum over 49 surface samples** (Yuksel and Keyser 2009). It matched a photon count better, at about twelve times the reads.
+- **Removing the duplicate sun and moon disc by brightness near the light.** The river shader's light direction sits 1.45 to 1.8 degrees lower than the atmosphere's drawn disc, so geometric angle tests against the light direction either missed the disc or leaked it past foreground trees. Replacing sky taps within 4 to 8 degrees of the light that exceed four times the sky environment map's brightness removes the duplicate disc consistently, dropping peak water brightness from hundreds of scene units to match off-screen levels.
 
 ## Settings
 

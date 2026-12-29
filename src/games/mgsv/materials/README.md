@@ -118,7 +118,7 @@ Retail addresses, image base `0x140000000`; the names are from the development e
 | `0x1402853C0`, `0x1402DB910` | Terrain textures and materials |
 | `0x140728180` | Picks the rain technique and binds the wetness |
 
-The shader inventory, lookup tables and scripts are in the ignored `build/analysis/mgsv/mgsv-material-calibration-20261115/` and `mgsv-material-reflections-20261107/`. Refresh the inventory when new dumps appear.
+The material and palette mechanics are documented in [notes/materials-and-gbuffer.md](../notes/materials-and-gbuffer.md) and [notes/shaders-and-embedded-source.md](../notes/shaders-and-embedded-source.md); raw shader inventories, lookup tables, and working dumps stay local under the ignored `build/analysis/` folders. Refresh the inventory when new dumps appear.
 
 ## Checking a change
 
