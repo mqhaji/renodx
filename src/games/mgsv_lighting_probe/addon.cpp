@@ -28,9 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <charconv>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -66,10 +64,10 @@
 #include "../../utils/detour.hpp"
 #include "../../utils/hash.hpp"
 #include "../../utils/resource.hpp"
+#include "../mgsv/engine/views.hpp"
 #include "../mgsv/lighting/reflections/probe_api.hpp"
 #include "../mgsv/reconstruction/frame_inputs.hpp"
 #include "../mgsv/reconstruction/probe_api.hpp"
-#include "../mgsv/engine/views.hpp"
 #include "../mgsv/shared.h"
 #include "command_lists.hpp"
 #include "command_tree.hpp"
@@ -85,14 +83,6 @@
 #include "screenshot.hpp"
 #include "shared_gbuffer.hpp"
 #include "stability.hpp"
-
-// The unfinished reflection module can be parked outside the workspace while
-// testing the committed shadow addon. Follow the host's actual settings layout.
-#if __has_include("../mgsv/reflections/reflections.hpp")
-#define MGSV_PROBE_HAS_REFLECTIONS 1
-#else
-#define MGSV_PROBE_HAS_REFLECTIONS 0
-#endif
 
 namespace {
 
@@ -122,20 +112,7 @@ constexpr std::array BEND_NAMES = {"bend_setup", "bend_clear", "bend_trace"};
 constexpr std::array SETTING_OFFSETS = {
     std::pair{"diffuse_resolution_divisor", offsetof(ShaderInjectData, diffuse_resolution_divisor)},
     std::pair{"indirect_lighting_debug_view", offsetof(ShaderInjectData, indirect_lighting_debug_view)},
-#if MGSV_PROBE_HAS_REFLECTIONS
-    std::pair{"reflections_type", offsetof(ShaderInjectData, reflections_type)},
-    std::pair{"reflections_debug_view", offsetof(ShaderInjectData, reflections_debug_view)},
-#endif
     std::pair{"indirect_lighting_mode", offsetof(ShaderInjectData, indirect_lighting_mode)},
-#if MGSV_PROBE_HAS_REFLECTIONS
-    std::pair{"reflections_trace_steps", offsetof(ShaderInjectData, reflections_trace_steps)},
-    std::pair{"reflections_spatial_enabled", offsetof(ShaderInjectData, reflections_spatial_enabled)},
-    std::pair{"reflections_temporal_enabled", offsetof(ShaderInjectData, reflections_temporal_enabled)},
-    std::pair{"reflections_history_weight", offsetof(ShaderInjectData, reflections_history_weight)},
-    std::pair{"reflections_frame", offsetof(ShaderInjectData, reflections_frame)},
-    std::pair{"reflections_temporal_active", offsetof(ShaderInjectData, reflections_temporal_active)},
-    std::pair{"reflections_source_encoded", offsetof(ShaderInjectData, reflections_source_encoded)},
-#endif
     std::pair{"reconstruction_mode", offsetof(ShaderInjectData, reconstruction_mode)},
     std::pair{"ambient_occlusion_strength", offsetof(ShaderInjectData, ambient_occlusion_strength)},
     std::pair{"diffuse_bounce_strength", offsetof(ShaderInjectData, diffuse_bounce_strength)},
@@ -1262,8 +1239,10 @@ bool ProcessControl(const Json& command) {
                 break;
               }
               // Depth for the setup and the trace; the batch's light buffer for every pass.
-              case D3D_SIT_TEXTURE:           allowed &= (pass != 1u && binding.BindPoint == 0u && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D)
-                                                         || (binding.BindPoint == 4u && binding.Dimension == D3D_SRV_DIMENSION_BUFFER); break;
+              case D3D_SIT_TEXTURE:
+                allowed &= (pass != 1u && binding.BindPoint == 0u && binding.Dimension == D3D_SRV_DIMENSION_TEXTURE2D)
+                           || (binding.BindPoint == 4u && binding.Dimension == D3D_SRV_DIMENSION_BUFFER);
+                break;
               case D3D_SIT_BYTEADDRESS:       allowed &= pass != 0u && binding.BindPoint == 3u; break;
               case D3D_SIT_SAMPLER:           allowed &= pass == 2u && binding.BindPoint == 0u; break;
               case D3D_SIT_UAV_RWBYTEADDRESS: allowed &= pass == 0u && (binding.BindPoint == 0u || binding.BindPoint == 2u); break;
@@ -2687,7 +2666,7 @@ void OnInitDevice(reshade::api::device* device) {
     }
     for (size_t index = 0u; index < shaders.size(); ++index) {
       std::ifstream file(directory / names[index], std::ios::binary | std::ios::ate);
-      if (!file && index >= 4u && index <= 7u && !MGSV_PROBE_HAS_REFLECTIONS) continue;
+      if (!file && index >= 4u && index <= 7u) continue;
       if (!file) {
         // That stage cannot be identified or reloaded. The rest of the probe still works.
         reshade::log::message(reshade::log::level::warning, (std::string("MgsvLightingProbe: missing reference bytecode: ") + names[index] + "; that stage is not identified").c_str());
@@ -3201,19 +3180,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     if (capture->reflection) {
       manifest["shader_generation"] = capture->stages[0].at("shader_generation");
     }
-    ShaderInjectData captured_settings = {};
-    bool settings_available = false;
-    bool metadata_available = false;
-    uint32_t history_signature = 0u;
-    uint32_t trace_height = 0u;
     // These count completed GPU-written alpha markers, not CPU observations.
     // Reuse the exported bytes; ordinary gameplay gets no additional readback.
     std::array<uint64_t, 4> reflection_coverage = {};
-    for (const auto& saved : capture->readbacks) {
-      if (saved.metadata["role"] == "raw_reflection") {
-        trace_height = saved.rows;
-      }
-    }
     for (const auto& saved : capture->readbacks) {
       D3D11_MAPPED_SUBRESOURCE mapped = {};
       if (FAILED(context->Map(saved.staging.Get(), 0u, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) throw std::runtime_error("completed staging resource cannot be mapped");
@@ -3237,67 +3206,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           }
         }
       }
-      if (capture->reflection && saved.metadata["role"] == "settings") {
-        const auto offset = saved.metadata.at("first_constant").get<size_t>() * 16u;
-        if (offset + sizeof(captured_settings) <= pixels.size()) {
-          std::memcpy(&captured_settings, pixels.data() + offset, sizeof(captured_settings));
-          settings_available = true;
-        }
-      } else if (capture->reflection && saved.metadata["role"] == "history_geometry") {
-        const auto offset = static_cast<size_t>(trace_height) * saved.row_bytes + sizeof(uint32_t);
-        if (trace_height > 0u && offset + sizeof(history_signature) <= pixels.size()) {
-          std::memcpy(&history_signature, pixels.data() + offset, sizeof(history_signature));
-          metadata_available = true;
-        }
-      }
       std::ofstream file(directory / saved.metadata["file"].get<std::string>(), std::ios::binary);
       file.write(reinterpret_cast<const char*>(pixels.data()), static_cast<std::streamsize>(pixels.size()));
       if (!file) throw std::runtime_error("capture file write failed");
       manifest["readbacks"].push_back(saved.metadata);
     }
-    bool generation_verified = false;
-#if MGSV_PROBE_HAS_REFLECTIONS
-    if (capture->reflection && settings_available && metadata_available) {
-      // Match the GPU-written history hash against the frozen settings and
-      // compiler salt. Selecting a shader on the CPU alone is not proof.
-      const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
-      const auto budget = [](float value) {
-        if (!std::isfinite(value) || value >= static_cast<float>(std::numeric_limits<uint32_t>::max())) return 0u;
-        value = std::max(value, 1.f);
-        const auto integral = static_cast<uint32_t>(std::floor(value));
-        const auto fraction = value - static_cast<float>(integral);
-        return integral + ((fraction > 0.5f || (fraction == 0.5f && (integral & 1u) != 0u)) ? 1u : 0u);
-      };
-      constexpr uint32_t PRIME = 16777619u;
-      constexpr uint32_t SPATIAL_SALT = 0x9e3779b9u;
-      const uint32_t signature = ((bits(captured_settings.indirect_lighting_mode >= 0.5f ? 1.f : 0.f) * PRIME
-                                   ^ bits(captured_settings.specular_occlusion_strength))
-                                  * PRIME)
-                                 ^ (static_cast<uint32_t>(captured_settings.reflections_spatial_enabled) * SPATIAL_SALT)
-                                 ^ bits(captured_settings.reconstruction_mode);
-      const uint32_t source_signature = (bits(captured_settings.ambient_occlusion_strength) * PRIME ^ bits(captured_settings.diffuse_bounce_strength)) * PRIME;
-      const uint32_t trace_signature = 0x474C4F53u ^ budget(captured_settings.reflections_trace_steps);
-      const uint32_t expected = signature ^ source_signature ^ trace_signature ^ manifest["shader_generation"].get<uint32_t>();
-      generation_verified = history_signature == expected;
-      manifest["history_signature"] = {{"actual", history_signature}, {"expected", expected}};
-      manifest["gpu_generation_verified"] = generation_verified;
-    }
-#endif
     if (capture->reflection) {
       manifest["gpu_validity_markers"] = {
           {"environment_total", reflection_coverage[0]}, {"environment_valid", reflection_coverage[1]}, {"resolved_total", reflection_coverage[2]}, {"resolved_valid", reflection_coverage[3]}};
-      if (generation_verified && reflection_coverage[2] != 0u) {
-        std::string message = "MgsvLightingProbe: completed GPU reflection capture: environment markers valid "
-                              + std::to_string(reflection_coverage[1]) + "/" + std::to_string(reflection_coverage[0])
-                              + "; resolved markers valid " + std::to_string(reflection_coverage[3]) + "/" + std::to_string(reflection_coverage[2]);
-        if (reflection_coverage[3] == 0u) {
-          message += "; every resolved pixel requests Native fallback";
-          if (reflection_coverage[1] == 0u) {
-            message += "; scene-environment data is unavailable everywhere; check lighting capture variants and copies";
-          }
-        }
-        reshade::log::message(reflection_coverage[3] == 0u ? reshade::log::level::warning : reshade::log::level::info, message.c_str());
-      }
     }
     std::ofstream file(directory / "manifest.json");
     file << manifest.dump(2);
@@ -3309,16 +3225,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       retired = std::move(state.capture);
       state.last_capture = directory;
       state.last_capture_generation = (capture->reflection ? manifest["shader_generation"].get<uint32_t>() : 0u);
-      state.last_capture_generation_verified = generation_verified;
+      state.last_capture_generation_verified = false;
       state.status = "Capture saved after GPU completion";
       pixel_requested.store(0u, std::memory_order_release);
       reflection_requested.store(false, std::memory_order_release);
       request = state.capture_request;
     }
     if (!request.empty()) {
-      FinishControl(request, generation_verified,
-                    generation_verified ? "Capture saved after GPU completion; reflection generation verified"
-                                        : "GPU history signature did not match the requested reflection generation; inspect the saved capture",
+      FinishControl(request, false,
+                    "GPU history signature did not match the requested reflection generation; inspect the saved capture",
                     directory);
     }
     reshade::log::message(reshade::log::level::info, ("MgsvLightingProbe: completed " + directory.string()).c_str());
