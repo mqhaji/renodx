@@ -90,7 +90,7 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
   if (terrain.tiles == nullptr || terrain.mark == nullptr) return {};
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   const std::unique_lock lock(state.mutex);
-  if (state.failed) return {};
+  if (!enabled.load(std::memory_order_acquire) || state.failed) return {};
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   context->GetDevice(&device);
   if (state.record_output == nullptr) {

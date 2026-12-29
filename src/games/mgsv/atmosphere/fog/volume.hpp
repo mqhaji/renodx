@@ -154,7 +154,7 @@ inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_cover;
   context->PSGetShaderResources(0u, 1u, &rain_cover);
   const std::unique_lock lock(state.mutex);
-  if (rain_cover == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
+  if (!volumetric.load(std::memory_order_acquire) || rain_cover == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
   state.rain_cover = std::move(rain_cover);
   state.engine_volume = texture;
   state.fog_scenes.Add(owner.scene);
@@ -184,7 +184,7 @@ inline void OnShadowedSunDraw(reshade::api::command_list* cmd_list, bool has_wor
     context->PSGetShaderResources(13u, 1u, &world_shadow_mask);
   }
   const std::unique_lock lock(state.mutex);
-  if (shadow_map == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return;
+  if (!volumetric.load(std::memory_order_acquire) || shadow_map == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return;
   state.shadow_map = std::move(shadow_map);
   state.cloud_shadow = std::move(cloud_shadow);
   state.world_shadow_mask = std::move(world_shadow_mask);

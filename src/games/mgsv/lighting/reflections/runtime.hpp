@@ -346,13 +346,13 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
       D3D11_TEXTURE2D_DESC description = {};
       image.texture->GetDesc(&description);
       shared.outputs[index] = bridge_api::SharedImage(bridge->device11.Get(), bridge->device12.Get(), image.texture.Get(), description,
-                                                      D3D11_BIND_UNORDERED_ACCESS, image.shared.get(), &bridge->statistics.image_imports);
+                                                      D3D11_BIND_UNORDERED_ACCESS, image.shared.get());
       if (!shared.outputs[index].direct) throw std::runtime_error("Reflection output must be directly shared");
     }
     D3D11_TEXTURE2D_DESC description = {};
     result->environment.texture->GetDesc(&description);
     shared.environment = bridge_api::SharedImage(bridge->device11.Get(), bridge->device12.Get(), result->environment.texture.Get(), description,
-                                                 D3D11_BIND_SHADER_RESOURCE, result->environment.shared.get(), &bridge->statistics.image_imports);
+                                                 D3D11_BIND_SHADER_RESOURCE, result->environment.shared.get());
     if (!shared.environment.direct) throw std::runtime_error("Reflection environment must be directly shared");
     shared.capture = std::move(runtime.shared.capture);
     shared.captured = std::move(runtime.shared.captured);
@@ -362,7 +362,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
     D3D11_TEXTURE2D_DESC description = {};
     scene.environment->texture->GetDesc(&description);
     runtime.shared.captured = bridge_api::SharedImage(bridge->device11.Get(), bridge->device12.Get(), scene.environment->texture.Get(), description,
-                                                      D3D11_BIND_SHADER_RESOURCE, scene.environment->shared.get(), &bridge->statistics.image_imports);
+                                                      D3D11_BIND_SHADER_RESOURCE, scene.environment->shared.get());
     if (!runtime.shared.captured.direct) throw std::runtime_error("Environment capture must be directly shared");
     runtime.shared.capture = scene.environment;
   }

@@ -185,7 +185,7 @@ inline InputTexture CreateInput(DXGI_FORMAT format, UINT width, UINT height) {
   input.allocation = rendering::ExportTexture(input.texture.Get());
   if (input.allocation == nullptr) throw std::runtime_error("Cannot export reconstruction input");
   input.shared = rendering::d3d12_bridge::SharedImage(bridge.device11.Get(), bridge.device12.Get(), input.texture.Get(), description,
-                                                      D3D11_BIND_SHADER_RESOURCE, input.allocation.get(), &bridge.statistics.image_imports);
+                                                      D3D11_BIND_SHADER_RESOURCE, input.allocation.get());
   if (!input.shared.direct) throw std::runtime_error("Reconstruction input was not directly shared");
   return input;
 }

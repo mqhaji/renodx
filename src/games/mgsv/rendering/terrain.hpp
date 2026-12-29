@@ -90,6 +90,7 @@ inline bool OnTerrainDraw(reshade::api::command_list* cmd_list) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   if (const auto owner = engine::views::GetScope().owner; engine::views::IsPresentedMainView(owner) && latest_scene.exchange(owner.scene, std::memory_order_relaxed) != owner.scene) {
     const std::unique_lock lock(state.mutex);
+    if (!wanted.load(std::memory_order_acquire)) return true;
     state.scenes.Add(owner.scene);
     if (state.mark == nullptr) {
       Microsoft::WRL::ComPtr<ID3D11Device> device;
@@ -124,7 +125,7 @@ inline bool OnTerrainDraw(reshade::api::command_list* cmd_list) {
   context->VSGetShaderResources(0u, 1u, &tiles);
   context->VSGetShaderResources(1u, 1u, &atlas);
   const std::unique_lock lock(state.mutex);
-  if (tiles == nullptr || atlas == nullptr || !d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::VSGetConstantBuffers1, DRAW_RANGES, state.constants)) return true;
+  if (!wanted.load(std::memory_order_acquire) || tiles == nullptr || atlas == nullptr || !d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::VSGetConstantBuffers1, DRAW_RANGES, state.constants)) return true;
   state.tiles = std::move(tiles);
   state.atlas = std::move(atlas);
   return true;

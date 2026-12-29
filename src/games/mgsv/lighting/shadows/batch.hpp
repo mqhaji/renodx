@@ -245,25 +245,16 @@ inline std::shared_ptr<Storage> CreateStorage(ID3D11Device* device, uint32_t wid
   return storage;
 }
 
-struct Batch;
-
-struct __declspec(uuid("DFA07B80-EFCF-4D15-83EE-98B7DA01A5E2")) DeviceState {
-  std::shared_mutex mutex;
+struct Programs {
   // Setup, depth ranges, classify, clear, and trace.
   std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 5> shaders;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> border;
-  // The frame batch's storage, and one-light storage for batches beside a draw.
-  std::shared_ptr<Storage> frame_storage;
-  std::shared_ptr<Storage> local_storage;
-  // Frame batches whose lighting pass is still recording.
-  std::vector<std::shared_ptr<Batch>> open;
-  bool native_hook = false;
 };
 
 // Records setup, classify, clear, and trace, with the depth ranges classify
 // reads for local lights. The caller has uploaded the inputs and preserves the
 // compute state these calls change (inputs t0 and t3 to t5, outputs u0 to u2).
-inline void RecordPasses(ID3D11DeviceContext* context, const DeviceState& programs, const Storage& storage,
+inline void RecordPasses(ID3D11DeviceContext* context, const Programs& programs, const Storage& storage,
                          ID3D11ShaderResourceView* depth, ID3D11UnorderedAccessView* spotlight_counter, UINT light_count,
                          bool local_lights) {
   constexpr std::array<ID3D11ShaderResourceView*, 3> no_inputs = {};
@@ -317,7 +308,7 @@ inline void RecordPasses(ID3D11DeviceContext* context, const DeviceState& progra
 // append their CPU constants; the dispatch reserved at the start of the pass
 // uploads them when it executes, which is after all of that recording.
 struct Batch {
-  const DeviceState* programs = nullptr;
+  const Programs* programs = nullptr;
   std::shared_ptr<Storage> storage;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
@@ -380,11 +371,22 @@ struct Batch {
   }
 };
 
+struct __declspec(uuid("DFA07B80-EFCF-4D15-83EE-98B7DA01A5E2")) DeviceState {
+  std::shared_mutex mutex;
+  Programs programs;
+  // The frame batch's storage, and one-light storage for batches beside a draw.
+  std::shared_ptr<Storage> frame_storage;
+  std::shared_ptr<Storage> local_storage;
+  // Frame batches whose lighting pass is still recording.
+  std::vector<std::shared_ptr<Batch>> open;
+  bool native_hook = false;
+};
+
 // Creates the five programs and the border sampler once per device.
 inline bool PreparePrograms(ID3D11Device* device, DeviceState* device_state) {
   {
     const std::shared_lock lock(device_state->mutex);
-    if (device_state->shaders[0] != nullptr) return true;
+    if (device_state->programs.shaders[0] != nullptr) return true;
   }
   std::array<Microsoft::WRL::ComPtr<ID3D11ComputeShader>, 5> shaders;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> border;
@@ -403,9 +405,9 @@ inline bool PreparePrograms(ID3D11Device* device, DeviceState* device_state) {
   };
   if (FAILED(device->CreateSamplerState(&sampler, &border))) return false;
   const std::unique_lock lock(device_state->mutex);
-  if (device_state->shaders[0] == nullptr) {
-    device_state->shaders = std::move(shaders);
-    device_state->border = std::move(border);
+  if (device_state->programs.shaders[0] == nullptr) {
+    device_state->programs.shaders = std::move(shaders);
+    device_state->programs.border = std::move(border);
   }
   return true;
 }
@@ -434,7 +436,7 @@ inline void BeginLocalLights() {
     if (device_state == nullptr
         || !PreparePrograms(reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native()), device_state)) return;  // NOLINT(performance-no-int-to-ptr)
     auto batch = std::make_shared<Batch>();
-    batch->programs = device_state;
+    batch->programs = &device_state->programs;
     batch->scene_id = scope.owner.scene;
     batch->owner_generation = scope.owner.generation;
     {
@@ -697,7 +699,7 @@ inline bool RecordLight(ID3D11DeviceContext* context, DeviceState* device_state,
   for (size_t index = 0u; index < saved_buffers.size(); ++index) {
     saved_buffer_refs[index].Attach(saved_buffers[index]);
   }
-  RecordPasses(context, *device_state, *storage, depth, spotlight_counter, 1u, light_type != 0u);
+  RecordPasses(context, device_state->programs, *storage, depth, spotlight_counter, 1u, light_type != 0u);
   context->CSSetShaderResources(0u, 1u, saved_inputs.data());
   context->CSSetShaderResources(3u, 3u, saved_inputs.data() + 1u);
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(saved_outputs.size()), saved_outputs.data(), nullptr);

@@ -365,45 +365,47 @@ inline bool OnSkyDraw(reshade::api::command_list* cmd_list, bool baked_table) {
   if (physical_sky && engine::views::IsPresentedMainView(owner)) {
     engine::sky_state::ReadCameraHeight(owner.viewport);
     const std::unique_lock lock(environment.mutex);
-    const bool copied = rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SKY_DRAW_RANGES, environment.sky_constants);
-    map = environment.input;
-    Microsoft::WRL::ComPtr<ID3D11Device> device;
-    context->GetDevice(&device);
-    if (environment.change.input == nullptr) {
-      // Empty until its first pass has run.
-      const std::array<uint16_t, static_cast<size_t>(CHANGE_TEXELS) * CHANGE_TEXELS * 4u> empty = {};
-      const D3D11_SUBRESOURCE_DATA change_data = {.pSysMem = empty.data(), .SysMemPitch = CHANGE_TEXELS * 4u * sizeof(uint16_t)};
-      if (!rendering::d3d11_resources::CreateImage(device.Get(), CHANGE_TEXELS, CHANGE_TEXELS, DXGI_FORMAT_R16G16B16A16_FLOAT, &environment.change, &change_data)) {
-        static std::atomic_flag reported = {};
-        if (!reported.test_and_set()) {
-          reshade::log::message(reshade::log::level::error, "MgsvSky: could not create the sky change map; the clouds keep the game's light.");
+    if (enhanced.load(std::memory_order_acquire)) {
+      const bool copied = rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SKY_DRAW_RANGES, environment.sky_constants);
+      map = environment.input;
+      Microsoft::WRL::ComPtr<ID3D11Device> device;
+      context->GetDevice(&device);
+      if (environment.change.input == nullptr) {
+        // Empty until its first pass has run.
+        const std::array<uint16_t, static_cast<size_t>(CHANGE_TEXELS) * CHANGE_TEXELS * 4u> empty = {};
+        const D3D11_SUBRESOURCE_DATA change_data = {.pSysMem = empty.data(), .SysMemPitch = CHANGE_TEXELS * 4u * sizeof(uint16_t)};
+        if (!rendering::d3d11_resources::CreateImage(device.Get(), CHANGE_TEXELS, CHANGE_TEXELS, DXGI_FORMAT_R16G16B16A16_FLOAT, &environment.change, &change_data)) {
+          static std::atomic_flag reported = {};
+          if (!reported.test_and_set()) {
+            reshade::log::message(reshade::log::level::error, "MgsvSky: could not create the sky change map; the clouds keep the game's light.");
+          }
         }
       }
-    }
-    CreateLinearClamp(device.Get());
-    rendering::live_shaders::Update(device.Get(), "sky_change", __sky_change, &environment.change_shader);
-    if (environment.change.input != nullptr) {
-      // Recorded, so each execution of the list fills the map for the sky it
-      // then draws, ahead of the clouds that read it. A sky the pass cannot
-      // compare leaves the map empty.
-      Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_table;
-      if (baked_table) {
-        context->PSGetShaderResources(GAME_TABLE_SLOT, 1u, &game_table);
-      }
-      if (copied && tables[0] != nullptr && game_table != nullptr && environment.linear_clamp != nullptr && environment.change_shader.shader != nullptr) {
-        const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
-        const std::array buffers = {environment.sky_constants[2].Get(), environment.sky_constants[0].Get(), environment.sky_constants[1].Get()};
-        context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
-        const std::array inputs = {tables[0].Get(), tables[1].Get(), tables[3].Get(), game_table.Get()};
-        context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
-        context->CSSetSamplers(0u, 1u, environment.linear_clamp.GetAddressOf());
-        context->CSSetUnorderedAccessViews(0u, 1u, environment.change.output.GetAddressOf(), nullptr);
-        context->CSSetShader(environment.change_shader.shader.Get(), nullptr, 0u);
-        context->Dispatch(CHANGE_TEXELS / 8u, CHANGE_TEXELS / 8u, 1u);
-        rendering::d3d11_compute_state::Restore(cmd_list, saved);
-      } else {
-        const std::array<float, 4> no_change = {};
-        context->ClearUnorderedAccessViewFloat(environment.change.output.Get(), no_change.data());
+      CreateLinearClamp(device.Get());
+      rendering::live_shaders::Update(device.Get(), "sky_change", __sky_change, &environment.change_shader);
+      if (environment.change.input != nullptr) {
+        // Recorded, so each execution of the list fills the map for the sky it
+        // then draws, ahead of the clouds that read it. A sky the pass cannot
+        // compare leaves the map empty.
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_table;
+        if (baked_table) {
+          context->PSGetShaderResources(GAME_TABLE_SLOT, 1u, &game_table);
+        }
+        if (copied && tables[0] != nullptr && game_table != nullptr && environment.linear_clamp != nullptr && environment.change_shader.shader != nullptr) {
+          const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
+          const std::array buffers = {environment.sky_constants[2].Get(), environment.sky_constants[0].Get(), environment.sky_constants[1].Get()};
+          context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
+          const std::array inputs = {tables[0].Get(), tables[1].Get(), tables[3].Get(), game_table.Get()};
+          context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
+          context->CSSetSamplers(0u, 1u, environment.linear_clamp.GetAddressOf());
+          context->CSSetUnorderedAccessViews(0u, 1u, environment.change.output.GetAddressOf(), nullptr);
+          context->CSSetShader(environment.change_shader.shader.Get(), nullptr, 0u);
+          context->Dispatch(CHANGE_TEXELS / 8u, CHANGE_TEXELS / 8u, 1u);
+          rendering::d3d11_compute_state::Restore(cmd_list, saved);
+        } else {
+          const std::array<float, 4> no_change = {};
+          context->ClearUnorderedAccessViewFloat(environment.change.output.Get(), no_change.data());
+        }
       }
     }
   }
@@ -421,6 +423,7 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
   engine::sky_state::ReadCameraHeight(owner.viewport);
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   const std::unique_lock lock(environment.mutex);
+  if (!enhanced.load(std::memory_order_acquire)) return;
   // A failed copy leaves the last sky draw's material to the fill.
   rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, std::span(SKY_DRAW_RANGES).first(1u),
                                             std::span(environment.sky_constants).first(1u));

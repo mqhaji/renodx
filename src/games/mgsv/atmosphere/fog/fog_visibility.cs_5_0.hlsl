@@ -143,7 +143,7 @@ float SunVisibility(float3 view_position) {
   const float near_depth = slice == 0.0 ? 0.0 : FogSliceDepth(slice - 1.0);
   const float thickness = FogSlabThickness(FogViewPosition(FogClip((cell + 0.5) / cells), 1.0), near_depth, far_depth);
 
-  // 1. Whose shadows these are (FogMapShadows). The terrain's shadows are
+  // 1. Whose shadows these are (FogLightsMatch). The terrain's shadows are
   // always cast along the fog's light direction.
   const float from_maps = fog_shadow_strength * FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz));
   const float from_terrain = (fog_flags & FOG_FLAG_TERRAIN) != 0u ? fog_shadow_strength : 0.0;

@@ -457,6 +457,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::draw_2d::REQUIREMENT,
                  mgsv::engine::post_filter::REQUIREMENT,
                  mgsv::engine::fxaa::REQUIREMENT,
+                 mgsv::engine::game_frame::REQUIREMENT,
                  mgsv::reconstruction::projection_jitter::REQUIREMENT,
                  mgsv::reconstruction::resolution::REQUIREMENT,
                  mgsv::engine::local_lights::REQUIREMENT,

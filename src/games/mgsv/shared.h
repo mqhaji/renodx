@@ -81,7 +81,7 @@ struct ShaderInjectData {
   float diffuse_resolution_divisor;  // Full-resolution pixels per trace pixel along each axis: 1, 2, 4, or 8.
   float diffuse_noise_frame;         // Selects the IS-FAST layer; does not say whether history is valid.
 
-  // Atmosphere. Read by the host only.
+  // Atmosphere and water.
   float fog_mode;             // 0 = Vanilla, 1 = Enhanced.
   float fog_shadow_strength;  // 0 to 1.
   float fog_height_falloff;   // 0 to 1.

@@ -39,7 +39,6 @@ struct Materials {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> specular;
   uint64_t generation = 0;
   uint64_t observation = 0;
-  uintptr_t context = 0;
 };
 
 struct Snapshot {
@@ -380,7 +379,6 @@ inline void CaptureCompositeInputs(reshade::api::command_list* cmd_list) {
   // captured whether or not any feature needs motion.
   materials.generation = generation;
   materials.observation = ticket;
-  materials.context = reinterpret_cast<uintptr_t>(context);
   Materials retired;
   bool first_capture = false;
   {

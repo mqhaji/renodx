@@ -505,15 +505,24 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
   // The output-size route redirects the rest of this list's post-processing
   // into this output, so make it the active output now.
   if (post_output != nullptr) {
+    // Release any replaced route or output after unlocking; destroying its
+    // resources can call back into the add-on.
+    std::shared_ptr<output_size::Output> retired_active;
+    std::shared_ptr<output_size::OutputProducer> retired_producer;
+    output_size::Recording retired_pooled;
+    output_size::Recording retired_sequence;
+    output_size::Recording retired_recording;
     const std::unique_lock lock(output_size::state.mutex);
     output_size::Recording route = {.output = post_output, .producer = output_producer, .frame = inputs.frame_token, .generation = output_size::state.generation, .owner = scope.owner};
-    output_producer->reconstruction_recorded = true;
-    output_size::state.active = post_output;
-    output_size::state.producer = output_producer;
+    if (output_producer != nullptr) {
+      output_producer->reconstruction_recorded = true;
+    }
+    retired_active = std::exchange(output_size::state.active, post_output);
+    retired_producer = std::exchange(output_size::state.producer, output_producer);
     output_size::state.frame = inputs.frame_token;
     output_size::state.active_owner = scope.owner;
     if (const auto pooled = std::ranges::find(output_size::state.pool, post_output, &output_size::Recording::output); pooled != output_size::state.pool.end()) {
-      *pooled = route;
+      retired_pooled = std::exchange(*pooled, route);
     }
     const auto existing = std::ranges::find_if(output_size::state.sequences, [&](const output_size::Recording& candidate) {
       return candidate.owner.scene == scope.owner.scene && candidate.owner.generation == scope.owner.generation;
@@ -521,12 +530,12 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
     if (existing == output_size::state.sequences.end()) {
       output_size::state.sequences.push_back(route);
     } else {
-      *existing = route;
+      retired_sequence = std::exchange(*existing, route);
     }
     if (auto* recording = cmd_list->get_private_data<output_size::Recording>(); recording != nullptr) {
       output_size::RetainOutput(cmd_list, recording->output);
       route.retained_outputs = std::move(recording->retained_outputs);
-      *recording = std::move(route);
+      retired_recording = std::exchange(*recording, std::move(route));
     }
   }
   if (fill_only) return;

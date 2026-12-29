@@ -65,9 +65,9 @@ inline Microsoft::WRL::ComPtr<IDXGIAdapter> GameAdapter(ID3D11Device* device) {
 }
 
 // Whether the GPU and Windows run the mod's own D3D12 shaders: Shader Model
-// 6.8, and resource binding tier 3 for the bindless descriptor heaps the main
-// block will use. The mod uses the D3D12 runtime built into Windows, so that
-// runtime decides with the driver. Unknown until the first swapchain.
+// 6.8, and resource binding tier 3 for the mod's D3D12 compute passes. The mod
+// uses the D3D12 runtime built into Windows, so that runtime decides with the
+// driver. Unknown until the first swapchain.
 enum class ShaderSupport : uint8_t {
   UNKNOWN,
   SUPPORTED,
@@ -135,7 +135,7 @@ struct SharedImage {
 
   SharedImage() = default;
   SharedImage(ID3D11Device* device11, ID3D12Device* device12, ID3D11Texture2D* original,
-              const D3D11_TEXTURE2D_DESC& description, UINT binding, SharedTexture* shared_texture, uint64_t* import_count) {
+              const D3D11_TEXTURE2D_DESC& description, UINT binding, SharedTexture* shared_texture) {
     // Images the mod creates as shareable are imported directly. A game image
     // usually is not shareable, so it goes through a shared copy instead.
     direct = shared_texture != nullptr && CanImport(description, binding);
@@ -167,7 +167,6 @@ struct SharedImage {
       Check(device12->OpenSharedHandle(shared->handle.get(), IID_PPV_ARGS(&imported)), "Import shared image into D3D12");
       shared->resource = std::move(imported);
       shared->device = device12;
-      ++*import_count;
     }
     resource = shared->resource;
   }
@@ -194,21 +193,8 @@ struct Dispatch {
   }
 };
 
-struct Statistics {
-  uint64_t submitted = 0u;
-  uint64_t allocations = 0u;
-  uint64_t reused = 0u;
-  uint64_t busy = 0u;
-  uint64_t input_copies = 0u;
-  uint64_t output_copies = 0u;
-  uint64_t image_imports = 0u;
-  uint64_t d3d11_completion = 0u;
-  uint64_t d3d12_completion = 0u;
-  Scene last_scene;
-};
-
 // Optional CPU measurements for one submission. Ordinary rendering leaves
-// this disabled and only updates the inexpensive lifetime counters above.
+// this disabled.
 struct SubmissionTiming {
   double preparation_us = 0.;
   double recording_us = 0.;
@@ -254,7 +240,6 @@ class Bridge {
   std::unique_ptr<renodx::utils::gpu_fence::Fence> d3d11_fence;
   std::unique_ptr<renodx::utils::gpu_fence::Fence> d3d12_fence;
   std::vector<std::unique_ptr<Slot>> slots;
-  Statistics statistics;
   const char* rejection = nullptr;
   bool failed = false;
 
@@ -312,7 +297,7 @@ class Bridge {
   // Reconstruction and lighting share this ordering. `prepare` and `complete`
   // run any D3D11 copies before and after the D3D12 work.
   template <typename Prepare, typename Complete>
-  void Submit(ID3D11DeviceContext* context, Slot* slot, const Scene& scene,
+  void Submit(ID3D11DeviceContext* context, Slot* slot,
               Prepare prepare, Complete complete, bool copied_input, bool copied_output,
               SubmissionTiming* timing = nullptr) {
     // If prepare throws, nothing has been queued yet. After that, `failed` stays
@@ -353,10 +338,6 @@ class Bridge {
     // Direct output has no return copy. Its D3D12 completion already covers
     // this slot's last image access, so it needs no additional D3D11 signal.
     failed = false;
-    ++statistics.submitted;
-    statistics.d3d11_completion = slot->d3d11_completion;
-    statistics.d3d12_completion = slot->d3d12_completion;
-    statistics.last_scene = scene;
     if (timing != nullptr) {
       const auto finished = std::chrono::steady_clock::now();
       timing->wait12_us = std::chrono::duration<double, std::micro>(waited12 - waiting12).count();
@@ -396,7 +377,6 @@ class Bridge {
     if (index == pool->size()) {
       if (pool->size() == MAX_IN_FLIGHT) {
         rejection = "Compute command slots are still in use";
-        ++statistics.busy;
         return false;
       }
       auto slot = std::make_unique<Slot>();
@@ -404,9 +384,6 @@ class Bridge {
       Check(device12->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, slot->allocator.Get(), nullptr, IID_PPV_ARGS(&slot->commands)), "Create compute command list");
       Check(slot->commands->Close(), "Close initial compute list");
       pool->push_back(std::move(slot));
-      ++statistics.allocations;
-    } else {
-      ++statistics.reused;
     }
     auto* slot = (*pool)[index].get();
     Check(slot->allocator->Reset(), "Reset compute allocator");
@@ -424,7 +401,7 @@ class Bridge {
     }
     timing.Finish();
     Check(slot->commands->Close(), "Close compute list");
-    Submit(context, slot, scene, prepare, complete, true, copied_output);
+    Submit(context, slot, prepare, complete, true, copied_output);
     return true;
   }
 
@@ -495,7 +472,6 @@ class Bridge {
     }
     if (selected == nullptr) {
       if (slots.size() == MAX_IN_FLIGHT) {
-        ++statistics.busy;
         return false;
       }
       slots.push_back(std::make_unique<Slot>());
@@ -509,15 +485,12 @@ class Bridge {
       Check(device12->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, replacement.allocator.Get(), nullptr, IID_PPV_ARGS(&replacement.commands)), "Create bridge command list");
       Check(replacement.commands->Close(), "Close initial bridge command list");
       *selected = std::move(replacement);
-      ++statistics.allocations;
-    } else {
-      ++statistics.reused;
     }
     if (!matches(*selected)) {
       // Only retired slots reach this point. Replace their images after both
       // APIs have finished using the previous pair.
-      auto input = SharedImage(device11.Get(), device12.Get(), source, description, D3D11_BIND_SHADER_RESOURCE, shared_source, &statistics.image_imports);
-      auto output = SharedImage(device11.Get(), device12.Get(), destination, target, D3D11_BIND_UNORDERED_ACCESS, shared_destination, &statistics.image_imports);
+      auto input = SharedImage(device11.Get(), device12.Get(), source, description, D3D11_BIND_SHADER_RESOURCE, shared_source);
+      auto output = SharedImage(device11.Get(), device12.Get(), destination, target, D3D11_BIND_UNORDERED_ACCESS, shared_destination);
       selected->input = std::move(input);
       selected->output = std::move(output);
       selected->description = description;
@@ -552,17 +525,15 @@ class Bridge {
       timing->recording_us = std::chrono::duration<double, std::micro>(recorded - prepared).count();
     }
     Submit(
-        context, selected, scene,
+        context, selected,
         [&]() {
           if (!selected->input.direct) {
             context->CopyResource(selected->input.texture.Get(), source);
-            ++statistics.input_copies;
           }
         },
         [&]() {
           if (!selected->output.direct) {
             context->CopyResource(destination, selected->output.texture.Get());
-            ++statistics.output_copies;
           }
         },
         !selected->input.direct, !selected->output.direct, timing);

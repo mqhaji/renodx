@@ -92,7 +92,7 @@ inline SharedInput CreateSharedInput(d3d12_bridge::Bridge* bridge, UINT width, U
   input.allocation = ExportTexture(input.texture.Get());
   if (input.allocation == nullptr) throw std::runtime_error("Cannot export shared input");
   input.image = d3d12_bridge::SharedImage(bridge->device11.Get(), bridge->device12.Get(), input.texture.Get(), description,
-                                          D3D11_BIND_SHADER_RESOURCE, input.allocation.get(), &bridge->statistics.image_imports);
+                                          D3D11_BIND_SHADER_RESOURCE, input.allocation.get());
   if (!input.image.direct) throw std::runtime_error("Shared input must be imported directly");
   return input;
 }
