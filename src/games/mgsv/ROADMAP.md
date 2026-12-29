@@ -6,14 +6,14 @@ The goal is a path-traced method with DLSS Ray Reconstruction as the highest-qua
 
 ## Overview
 
-**Next, in this order (2026-12-28):**
+**Next, in this order (2026-12-29):**
 
-1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, which ends the fixes for forward-drawn surfaces.
-2. **[Coverage](#coverage)**: the situations, settings and graphics cards nobody has run yet. The mod changes most of the frame and has been tested on one computer.
-3. **[Exposure and bloom](#exposure-and-bloom)**. They are visible in every frame, and stages 5 and 8 are simpler once the scene is stored without the exposure.
-4. **[Stage 7's trials](#stage-7-the-scene-on-d3d12)**, which run outside the game and decide whether the traced stages are affordable. Stage 5's offline study can run beside them.
-5. **[Stage 5](#stage-5-the-physical-medium)**, because it is visible, needs only what is built, and gives stage 8's rays their fog.
-6. The rest of stage 7, then stages 8 and 9.
+1. **[Reflections on the last glass](#fixes-for-forward-drawn-surfaces)**, which finishes the fixes for forward-drawn surfaces.
+2. **[Post-scene exposure](#exposure-and-bloom)**, so every scene lighting pass works in consistent unexposed linear units before stage 5 and bloom.
+3. **[Stage 5](#stage-5-the-physical-medium)**, which unifies sky, clouds and fog into one Atmosphere medium and setting, removing their circular shader includes. Its offline fog study runs first.
+4. **[Pipeline unification and performance](#pipeline-unification-and-performance)**, combining unified engine cut detection, shareable engine render targets, output-size post-processing cleanup (including temporally unjittered output-size depth and convolution bloom), cross-API overlap, and [stage 4](#stage-4-raster-lighting-and-materials)'s `Lighting Quality` ladder and gather/reflection optimizations.
+5. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, DRED device-removal records, and the situations and story missions not yet run.
+6. **[Stage 7's offline trials](#stage-7-the-scene-on-d3d12)**, then the rest of stage 7, stage 8 and stage 9.
 
 Stages keep their numbers when the order changes, because other pages refer to them.
 
@@ -30,6 +30,7 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
 | Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on glass and liquids (built), reflections on the last glass | In progress | 2 |
 | Exposure and bloom | Exposure applied after the scene, bloom by convolution | Not started | — |
+| Pipeline unification and performance | Engine cut signals, shareable render targets, post-processing copies and DoF culling, temporally unjittered output-size depth, cross-API overlap | Not started | 2, 5 |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
 | Lowest priority | XeSS, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | Not started | — |
 
@@ -109,11 +110,21 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 - **The Enhanced clouds** in reflections and other views.
 - **The game's [painted light shafts](docs/DESIGN.md#atmosphere)** under the African canopy, dimmed by the fog's sun visibility.
 - **Less latency with FSR Frame Generation**, which has no limiter of its own.
-- **Camera cuts from the engine**, for frame generation, the upscalers and the denoisers. Today a cut is found from the camera alone, and a cut to a nearby view is missed. The engine sets its cut flag only in cutscene code, but every map change passes through a black fade with the loading flag set, and the pause word, the title flag and the active camera can be read each frame.
+
+## Pipeline unification and performance
+
+Structural and performance work on the raster pipeline before stage 7 begins:
+
+- **Unified engine cut and frame state.** Drive NRD, temporal reconstruction and Frame Generation history resets from the engine's fade, loading, pause, title and active-camera flags ([notes/frame-and-engine.md](notes/frame-and-engine.md)) instead of camera-matrix heuristics. Today a cut is found from the camera alone, so a cut to a nearby view is missed.
+- **Shareable engine render targets at creation.** Create eligible engine targets with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` in `engine/render_targets.hpp` so D3D12 reads them directly without per-frame D3D11 copy steps, laying the groundwork for zero-copy texture sharing in stage 7.
+- **Output-size post-processing and temporally unjittered depth.** Remove redundant output-size scene copies across depth of field, bloom and motion blur, and cull zero-blur depth-of-field quads. Test replacing `post_depth_align`'s single-frame jittered nearest copy with temporal nearest-depth reprojection (reprojecting the previous output-size depth with unjittered motion, clamping to the current render-size depth neighborhood and splatting the current frame's jittered sample without linearly averaging across depth edges) to give depth of field, motion blur and 3D overlays crisp silhouettes and remove depth of field's un-reprojected far-layer coverage history. Pre-reconstruction passes keep jittered render-size depth so rebuilt positions stay aligned with the G-buffer.
+- **Cross-API overlap.** Measure a D3D12 compute queue alongside shareable targets to shrink idle gaps across the two D3D11/D3D12 hand-offs.
+
+**Gate:** verified against fixed-camera captures and probe timelines (`Measure`, `FrameTimeline`, `D3D12Timing`) with no visual regression and measurable frame-time reduction.
 
 ## Stage 4: raster lighting and materials
 
-What stage 8 builds on is done. The rest makes the raster method cheaper or adds options, and waits until a measurement or a later stage asks for it. No single pass measured on 2026-12-27 leaves a saving above 5% of the frame.
+What stage 8 builds on is done. The remaining items below run alongside the pre-RT unification and performance pass, starting with `Lighting Quality` if slower cards need cheaper defaults. No single pass measured on 2026-12-27 leaves a saving above 5% of the frame.
 
 - **A cheaper [gather](docs/DESIGN.md#raster-method).** An offline study shows where the error at 24 to 32 steps comes from. A schedule that keeps the near steps, or a gap test on a pyramid of two depths, is built only if it saves at least 5% of the frame. One slice per frame at the default is the owner's choice, since it trades noise for cost.
 - **Variable ray density** for reflections, only for the lower Lighting Quality tiers and without a pass that reuses neighbors' rays. Its ceiling at the default tier is a few percent of the frame.
