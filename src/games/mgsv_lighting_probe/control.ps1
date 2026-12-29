@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'LiveShaders', 'Screenshot', 'FrameTimeline', 'SceneCensus')]
+    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Capture', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'Gamepad', 'LiveShaders', 'Screenshot', 'FrameTimeline', 'SceneCensus')]
     [string]$Action = 'Status',
     [ValidateSet('Reflections', 'Bend', 'ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Pixels', 'Reconstruction')]
     [string]$Feature = 'Reflections',
@@ -409,6 +409,12 @@ try {
         } while ($polled.lua.completed -lt $target -and [DateTime]::UtcNow -lt $deadline)
         if ($polled.lua.completed -lt $target) { throw 'The game did not run the Lua chunk in time; is a mission or the ACC loaded?' }
         $status = [ordered]@{ ok = $polled.lua.ok; result = $polled.lua.result }
+    } elseif ($Action -eq 'Gamepad') {
+        # Plays -Code, a JSON list of controller steps, for example
+        # -Code '[{"ms":800,"left_trigger":255},{"ms":80,"left_trigger":255,"right_trigger":255}]' to aim and fire once.
+        if (!$Code) { throw 'Gamepad requires -Code.' }
+        $steps = @($Code | ConvertFrom-Json | ForEach-Object { $_ })
+        $status = Send-Control @{ action = 'gamepad'; steps = $steps }
     } elseif ($Action -eq 'Screenshot') {
         # Saves the next presented frame, HUD and menus included, without the game window in front:
         # -OutputDirectory (default build/analysis/mgsv/mgsv-screenshots) gets <Label>.png from the raw back buffer.

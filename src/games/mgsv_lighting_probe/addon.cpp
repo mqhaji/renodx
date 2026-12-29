@@ -75,6 +75,7 @@
 #include "command_tree.hpp"
 #include "frame_timeline.hpp"
 #include "game_lua.hpp"
+#include "gamepad.hpp"
 #include "lighting_controls.hpp"
 #include "ownership.hpp"
 #include "present_watch.hpp"
@@ -614,6 +615,7 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
   if (directory.empty()) return;
   reply["dx12_reflections"] = mgsv_probe::reflection_reload::Status();
   reply["lua"] = mgsv_probe::game_lua::Status();
+  reply["gamepad"] = mgsv_probe::gamepad::Status();
   reply["screenshot"] = mgsv_probe::screenshot::Status();
   reply["frame_timeline"] = mgsv_probe::frame_timeline::Status();
   reply["scene_census"] = mgsv_probe::scene_census::Status();
@@ -904,6 +906,11 @@ bool ProcessControl(const Json& command) {
     if (action == "lua") {
       mgsv_probe::game_lua::Queue(command.at("code").get<std::string>());
       FinishControl(request, true, "Lua chunk queued; lua.completed reaches lua.queued once the game has run it");
+      return true;
+    }
+    if (action == "gamepad") {
+      mgsv_probe::gamepad::Play(command.at("steps"));
+      FinishControl(request, true, "Controller script started; gamepad.reads counts the game's reads");
       return true;
     }
     if (action == "live-shaders") {
