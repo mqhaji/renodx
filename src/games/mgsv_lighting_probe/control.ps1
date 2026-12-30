@@ -621,7 +621,7 @@ try {
             $built = & cmake --build (Join-Path $repoRoot 'build') --config $BuildConfig --target mgsv-shaders 2>&1
             if ($LASTEXITCODE -ne 0) { throw ('Shader build failed: ' + (($built | Select-String 'error' | Select-Object -First 5 | ForEach-Object Line) -join ' | ')) }
         }
-        $names = if ($Shader.Count -gt 0) { $Shader } else { @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_history', 'fog_terrain_heights', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow', 'sky_environment', 'sky_change', 'sky_transmittance', 'sky_multiple_scattering', 'sky_view', 'panorama', 'panorama_shadow') }
+        $names = if ($Shader.Count -gt 0) { $Shader } else { @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_terrain_heights', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow', 'sky_environment', 'sky_change', 'sky_transmittance', 'sky_multiple_scattering', 'sky_view', 'panorama', 'panorama_shadow') }
         $status = Send-Control @{ action = 'live-shaders'; shaders = $names }
     } elseif ($Action -eq 'Lua') {
         if (!$Code) { throw 'Lua requires -Code.' }
