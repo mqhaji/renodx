@@ -79,6 +79,34 @@ def segment_hits(occluder, p0, p1):
         t = np.where(crosses, x0 / np.where(crosses, x0 - x1, 1.0), 0.0)
         height = p0[:, 2] + t * (p1[:, 2] - p0[:, 2])
         return crosses & (height < occluder['height'])
+    if occluder['kind'] == 'roof':
+        hx, hy, top = occluder['half_x'], occluder['half_y'], occluder['height']
+        z0, z1 = p0[:, 2], p1[:, 2]
+        crosses = (z0 - top) * (z1 - top) < 0.0
+        t = np.where(crosses, (z0 - top) / np.where(crosses, z0 - z1, 1.0), 0.0)
+        x = p0[:, 0] + t * (p1[:, 0] - p0[:, 0])
+        y = p0[:, 1] + t * (p1[:, 1] - p0[:, 1])
+        hits = crosses & (np.abs(x) <= hx) & (np.abs(y) <= hy)
+        walls = occluder.get('walls')
+        if walls:
+            x0, x1 = p0[:, 0], p1[:, 0]
+            y0, y1 = p0[:, 1], p1[:, 1]
+            for wall in walls:
+                if wall in ('-x', '+x'):
+                    plane = -hx if wall == '-x' else hx
+                    wc = (x0 - plane) * (x1 - plane) < 0.0
+                    wt = np.where(wc, (x0 - plane) / np.where(wc, x0 - x1, 1.0), 0.0)
+                    wy = y0 + wt * (y1 - y0)
+                    wz = z0 + wt * (z1 - z0)
+                    hits |= wc & (np.abs(wy) <= hy) & (wz >= 0.0) & (wz <= top)
+                elif wall in ('-y', '+y'):
+                    plane = -hy if wall == '-y' else hy
+                    wc = (y0 - plane) * (y1 - plane) < 0.0
+                    wt = np.where(wc, (y0 - plane) / np.where(wc, y0 - y1, 1.0), 0.0)
+                    wx = x0 + wt * (x1 - x0)
+                    wz = z0 + wt * (z1 - z0)
+                    hits |= wc & (np.abs(wx) <= hx) & (wz >= 0.0) & (wz <= top)
+        return hits
     half, top = occluder['half'], occluder['height']
     low = np.array([-half, -half, 0.0])
     high = np.array([half, half, top])
@@ -169,6 +197,172 @@ def single(cfg, probe, view):
     sun_dir = np.array([math.cos(elevation), 0.0, -math.sin(elevation)])
     s1 = phase(cfg['g'], float(np.dot(sun_dir, view))) * E0 * math.exp(-(layer.u_top - float(layer.u(probe[2]))) / math.sin(elevation))
     return s1, bool(sun_visible(cfg.get('occluder'), np.asarray([probe], float), -sun_dir)[0])
+
+
+def phase_rayleigh(cosine):
+    return (3.0 / (16.0 * math.pi)) * (1.0 + cosine * cosine)
+
+
+def sample_rayleigh_cosine(rng, n):
+    q = 4.0 * (2.0 * rng.random(n) - 1.0)
+    s = np.cbrt(0.5 * q + np.sqrt(0.25 * q * q + 1.0))
+    return np.clip(s - 1.0 / s, -1.0, 1.0)
+
+
+def phase_mix_rgb(cosine, w_mie, w_ray, w_iso, g):
+    """Normalized 3-channel mixture phase function for Mie (HG) + Rayleigh + isotropic."""
+    c = np.asarray(cosine, float)
+    wm = np.asarray(w_mie, float)
+    wr = np.asarray(w_ray, float)
+    wi = np.asarray(w_iso, float)
+    denom = np.maximum(wm + wr + wi, 1.0e-12)
+    pm = phase(g, c)[..., None] * wm
+    pr = phase_rayleigh(c)[..., None] * wr
+    pi_iso = (1.0 / (4.0 * math.pi)) * wi
+    return (pm + pr + pi_iso) / denom
+
+
+def sample_phase_mix(rng, n, w_mie, w_ray, w_iso, g):
+    """Sample cosine from scalarized mixture weights and return (cosine, pdf_scalar)."""
+    sm = float(np.mean(w_mie))
+    sr = float(np.mean(w_ray))
+    si = float(np.mean(w_iso))
+    tot = max(sm + sr + si, 1.0e-12)
+    pm_sel, pr_sel, pi_sel = sm / tot, sr / tot, si / tot
+    u = rng.random(n)
+    cos = np.empty(n)
+    m_mie = u < pm_sel
+    m_ray = (~m_mie) & (u < pm_sel + pr_sel)
+    m_iso = ~(m_mie | m_ray)
+    if m_mie.any():
+        cos[m_mie] = sample_phase_cosine(rng, int(m_mie.sum()), g)
+    if m_ray.any():
+        cos[m_ray] = sample_rayleigh_cosine(rng, int(m_ray.sum()))
+    if m_iso.any():
+        cos[m_iso] = 1.0 - 2.0 * rng.random(int(m_iso.sum()))
+    pdf = pm_sel * phase(g, cos) + pr_sel * phase_rayleigh(cos) + pi_sel * (1.0 / (4.0 * math.pi))
+    return cos, np.maximum(pdf, 1.0e-12)
+
+
+def _eval_sky_radiance(sky_radiance, dirs):
+    if callable(sky_radiance):
+        return np.asarray(sky_radiance(dirs), float)
+    return np.broadcast_to(np.asarray(sky_radiance, float), (len(dirs), 3))
+
+
+def single_rgb(cfg, probe, view):
+    """3-channel single-scattered direct sun source term S1 at probe, and whether probe sees the sun."""
+    layer = Layer(*cfg['layer'])
+    elevation = math.radians(cfg['elevation'])
+    sun_dir = np.array([math.cos(elevation), 0.0, -math.sin(elevation)])
+    e_sun = np.asarray(cfg['sun_irradiance'], float)
+    w_mie = np.asarray(cfg['w_mie'], float)
+    w_ray = np.asarray(cfg['w_ray'], float)
+    w_iso = np.asarray(cfg['w_iso'], float)
+    p_rgb = phase_mix_rgb(np.array([float(np.dot(sun_dir, view))]), w_mie, w_ray, w_iso, cfg['g'])[0]
+    sine = max(math.sin(elevation), 1.0e-5)
+    tau_sun = (layer.u_top - float(layer.u(probe[2]))) / sine
+    s1 = p_rgb * e_sun * np.exp(-tau_sun)
+    return s1, bool(sun_visible(cfg.get('occluder'), np.asarray([probe], float), -sun_dir)[0])
+
+
+def backward_rgb(cfg, probe, view, n, seed, max_vertices=400):
+    """3-channel multi-order source S_sky + S_ms at one probe and view direction (excludes S1)."""
+    rng = np.random.default_rng(seed)
+    layer = Layer(*cfg['layer'])
+    g = cfg['g']
+    w_mie = np.asarray(cfg['w_mie'], float)
+    w_ray = np.asarray(cfg['w_ray'], float)
+    w_iso = np.asarray(cfg['w_iso'], float)
+    omega = np.clip(w_mie + w_ray + w_iso, 0.0, 1.0)
+    ground = np.asarray(cfg['ground'], float)
+    elevation = math.radians(cfg['elevation'])
+    sine = max(math.sin(elevation), 1.0e-5)
+    sun_dir = np.array([math.cos(elevation), 0.0, -math.sin(elevation)])
+    e_sun = np.asarray(cfg['sun_irradiance'], float)
+    sky_radiance = cfg['sky_radiance']
+    occluder = cfg.get('occluder')
+    has_sun = bool(np.any(e_sun > 0.0)) and elevation > 0.0
+    has_sky = callable(sky_radiance) or bool(np.any(np.asarray(sky_radiance, float) > 0.0))
+
+    free = np.zeros((n, 3))
+    occ = np.zeros((n, 3))
+    index = np.arange(n)
+    pos = np.tile(np.asarray(probe, float), (n, 1))
+    view_arr = np.tile(np.asarray(view, float), (n, 1))
+    cos0, pdf0 = sample_phase_mix(rng, n, w_mie, w_ray, w_iso, g)
+    w0 = around(view_arr, cos0, rng.random(n) * 2.0 * math.pi)
+    weight = phase_mix_rgb(cos0, w_mie, w_ray, w_iso, g) / pdf0[:, None]
+    ray = -w0
+    open_path = np.ones(n, bool)
+    omega_max = float(np.max(omega))
+    ground_max = float(np.max(ground))
+
+    for step_idx in range(max_vertices):
+        m = len(index)
+        if m == 0:
+            break
+        p_coll_survive = omega_max if (omega_max < 1.0 or step_idx < 1000) else 0.99
+        p_gnd_survive = ground_max if (ground_max < 1.0 or step_idx < 1000) else 0.99
+        dz = np.where(np.abs(ray[:, 2]) < 1.0e-7, np.copysign(1.0e-7, ray[:, 2]), ray[:, 2])
+        u0 = layer.u(pos[:, 2])
+        u1 = u0 - np.log(1.0 - rng.random(m)) * dz
+        leaves = u1 >= layer.u_top
+        lands = u1 <= 0.0
+        u1 = np.clip(u1, 0.0, layer.u_top * (1.0 - 1.0e-12))
+        z1 = np.where(lands, 0.0, layer.z(u1))
+        end = pos + ray * ((z1 - pos[:, 2]) / dz)[:, None]
+        end[:, 2] = z1
+        open_path &= ~segment_hits(occluder, pos, end)
+
+        if has_sky and leaves.any():
+            lv_open = leaves & open_path
+            sky_lv = weight[leaves] * _eval_sky_radiance(sky_radiance, ray[leaves])
+            np.add.at(free, index[leaves], sky_lv)
+            if lv_open.any():
+                sky_occ = weight[lv_open] * _eval_sky_radiance(sky_radiance, ray[lv_open])
+                np.add.at(occ, index[lv_open], sky_occ)
+
+        keep = ~leaves
+        collide = keep & ~lands
+        if has_sun and collide.any():
+            p = end[collide]
+            pm_sun = phase_mix_rgb(-(ray[collide] @ sun_dir), w_mie, w_ray, w_iso, g)
+            direct = weight[collide] * omega * pm_sun * e_sun * np.exp(-(layer.u_top - u1[collide]) / sine)[:, None]
+            np.add.at(free, index[collide], direct)
+            lit = open_path[collide] & sun_visible(occluder, p, -sun_dir)
+            if lit.any():
+                np.add.at(occ, index[collide][lit], direct[lit])
+        if has_sun and lands.any():
+            landed = lands & keep
+            if landed.any():
+                p = end[landed]
+                direct = weight[landed] * (ground / math.pi) * e_sun * sine * math.exp(-layer.u_top / sine)
+                np.add.at(free, index[landed], direct)
+                lit = open_path[landed] & sun_visible(occluder, p, -sun_dir)
+                if lit.any():
+                    np.add.at(occ, index[landed][lit], direct[lit])
+
+        survive_p = np.where(lands, p_gnd_survive, p_coll_survive)
+        survive = keep & (rng.random(m) < survive_p)
+        new_ray = np.empty_like(ray)
+        new_weight = np.empty_like(weight)
+        sc_coll = collide & survive
+        if sc_coll.any():
+            cc = int(sc_coll.sum())
+            cos_n, pdf_n = sample_phase_mix(rng, cc, w_mie, w_ray, w_iso, g)
+            new_w = around(-ray[sc_coll], cos_n, rng.random(cc) * 2.0 * math.pi)
+            new_ray[sc_coll] = -new_w
+            new_weight[sc_coll] = weight[sc_coll] * (omega / p_coll_survive) * (phase_mix_rgb(cos_n, w_mie, w_ray, w_iso, g) / pdf_n[:, None])
+        sc_land = lands & survive
+        if sc_land.any():
+            cl = int(sc_land.sum())
+            up = np.tile(np.array([0.0, 0.0, 1.0]), (cl, 1))
+            new_ray[sc_land] = around(up, np.sqrt(rng.random(cl)), rng.random(cl) * 2.0 * math.pi)
+            new_weight[sc_land] = weight[sc_land] * (ground / p_gnd_survive)
+            end[sc_land, 2] = 1.0e-6
+        index, pos, ray, weight, open_path = index[survive], end[survive], new_ray[survive], new_weight[survive], open_path[survive]
+    return free, occ, len(index)
 
 
 def forward_profile(cfg, views, n, seed, bins):
@@ -274,6 +468,46 @@ if __name__ == '__main__':
                 k, b = i % 3, (0 if i < 3 else 2)
                 print(f"  z {r['probe'][2]:5.1f} view {list(VIEWS)[k]:10}  backward {r['sm_free']:.5f} +- {r['sm_free_err']:.5f}   forward {forward[k][b]:.5f} +- {forward_err[k][b]:.5f}"
                       f"   S1 {r['s1']:.5f}  unfinished {r['unfinished']}")
+    elif mode == 'validate-rgb':
+        failed = False
+        print('Test 1: uniform-light energy conservation (expected [1, 1, 1] on every channel)')
+        for layer_name in ('exp1200', 'slab300'):
+            cfg = {
+                'layer': LAYERS[layer_name], 'g': 0.65,
+                'w_mie': [0.4, 0.4, 0.4], 'w_ray': [0.3, 0.3, 0.3], 'w_iso': [0.3, 0.3, 0.3],
+                'ground': [1.0, 1.0, 1.0], 'elevation': 48.5,
+                'sun_irradiance': [0.0, 0.0, 0.0], 'sky_radiance': [1.0, 1.0, 1.0],
+            }
+            for vname, vdir in VIEWS.items():
+                free_rgb, _, left = backward_rgb(cfg, (0.0, 0.0, 2.0), vdir, 20000, 101, max_vertices=4000)
+                mean_rgb = free_rgb.mean(axis=0)
+                max_err = float(np.max(np.abs(mean_rgb - 1.0)))
+                ok = max_err < 0.015
+                failed |= not ok
+                print(f"  {layer_name:8s} {vname:10s} mean={np.round(mean_rgb, 4)} max_err={max_err:.4f} left={left} {'PASS' if ok else 'FAIL'}")
+
+        print('Test 2: monochrome equivalence vs original backward() (expected < 2% diff)')
+        cfg_mono = {
+            'layer': LAYERS['slab300'], 'elevation': 48.5, 'g': 0.85,
+            'albedo': 1.0, 'ground': 0.25,
+        }
+        cfg_rgb = {
+            'layer': LAYERS['slab300'], 'elevation': 48.5, 'g': 0.85,
+            'w_mie': [1.0, 1.0, 1.0], 'w_ray': [0.0, 0.0, 0.0], 'w_iso': [0.0, 0.0, 0.0],
+            'ground': [0.25, 0.25, 0.25],
+            'sun_irradiance': [1.0, 1.0, 1.0], 'sky_radiance': [0.0, 0.0, 0.0],
+        }
+        for vname, vdir in VIEWS.items():
+            f_mono = np.array([backward(cfg_mono, (0.0, 0.0, 2.0), vdir, 50000, 42 + i)[0].mean() for i in range(6)])
+            f_rgb = np.array([backward_rgb(cfg_rgb, (0.0, 0.0, 2.0), vdir, 50000, 142 + i, max_vertices=4000)[0].mean(axis=0) for i in range(6)])
+            m_val = float(f_mono.mean())
+            r_val = f_rgb.mean(axis=0)
+            rel_err = float(np.max(np.abs(r_val - m_val) / max(m_val, 1.0e-12)))
+            ok = rel_err < 0.02
+            failed |= not ok
+            print(f"  slab300 {vname:10s} mono={m_val:.5f} rgb={np.round(r_val, 5)} rel_err={rel_err*100:.2f}% {'PASS' if ok else 'FAIL'}")
+        if failed:
+            raise SystemExit(1)
     else:
         jobs = []
         for c, cfg in enumerate(configurations()):
