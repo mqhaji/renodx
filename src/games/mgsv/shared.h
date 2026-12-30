@@ -100,7 +100,7 @@ struct ShaderInjectData {
   // Post-scene exposure (engine/exposure.hpp), set once per Present.
   float post_scene_exposure_scale;  // true_exposure / SCENE_SCALE; 1 while off.
   float true_exposure;              // Unmodified viewport exposure while active, 0 while off.
-  float dither_strength;            // 0 to 2 (1 = one 10-bit step, 0 = off).
+  float dither_strength;            // 0 to 1 (1 = one 10-bit step, 0 = off).
 };
 
 #ifndef __cplusplus

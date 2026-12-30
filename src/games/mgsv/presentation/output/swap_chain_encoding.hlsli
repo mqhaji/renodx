@@ -84,7 +84,7 @@ float3 DitherForSwapChain10Bit(float3 encoded, float2 pixel, Texture2DArray<floa
   const float3 tpdf = float3(nr.x - nr.y, ng.x - ng.y, nb.x - nb.y);
 
   const float3 clamped = saturate(encoded);
-  const float3 endpoint_guard = saturate(2.f * min(clamped, 1.f - clamped) * 1023.f / max(strength, 1.f));
+  const float3 endpoint_guard = saturate(2.f * min(clamped, 1.f - clamped) * 1023.f);
   return saturate(clamped + tpdf * (strength / 1023.f) * endpoint_guard);
 }
 

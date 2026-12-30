@@ -274,7 +274,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .label = "Output Dithering",
               .section = "Effects",
               .tooltip = "Reduces 10-bit PQ and gamma banding using spatiotemporal blue-noise TPDF dithering. 100 is one 10-bit step; 0 turns it off.",
-              .max = 200.f,
+              .max = 100.f,
               .parse = [](float value) { return value * 0.01f; },
           },
           new renodx::utils::settings::Setting{
