@@ -22,9 +22,11 @@
 #include "command_lists.hpp"
 #include "lighting_controls.hpp"
 
-// Saves the presented frame (HUD and menus included) through ReShade's
-// screenshot copy, or captures the linear pre-tonemap scene color input at the
-// tonemap draw (`pre_tonemap = true`). Bytes go to <path>.bin with <path>.json.
+// On D3D11, captures the UI-free scene texture from the final output pass
+// (`GammaControl`) during `present` before ReShade's overlay, falling back to
+// the back buffer if unavailable. Other APIs fall back to ReShade's screenshot
+// copy. `pre_tonemap = true` captures the linear scene color input at the
+// tonemap draw. Bytes go to <path>.bin with <path>.json.
 namespace mgsv_probe::screenshot {
 
 using Json = nlohmann::json;
@@ -33,6 +35,7 @@ using Microsoft::WRL::ComPtr;
 inline constexpr uint32_t NOT_SEEN = UINT32_MAX;
 inline constexpr uint32_t TONEMAP_HASH = 0xE04D1471u;
 inline constexpr uint32_t TONEMAP_LUT_HASH = 0xC0C26E46u;
+inline constexpr GUID SCENE_WITHOUT_UI_GUID = {0x7e4d1f2a, 0x9c3b, 0x4a5e, {0x8b, 0x1d, 0x6f, 0x2c, 0x4a, 0x9e, 0x3b, 0x11}};
 
 struct State {
   std::shared_mutex mutex;
@@ -256,9 +259,79 @@ inline void PollPreTonemap(ID3D11DeviceContext* immediate) {
   ++state.taken;
 }
 
-inline void OnPresent(reshade::api::command_queue* /*queue*/, reshade::api::swapchain* swapchain, const reshade::api::rect* /*source*/,
+inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect* /*source*/,
                       const reshade::api::rect* /*dest*/, uint32_t /*dirty_rect_count*/, const reshade::api::rect* /*dirty_rects*/) {
-  if (!state.requested.load(std::memory_order_acquire)) return;
+  if (!state.requested.load(std::memory_order_acquire) || swapchain == nullptr) return;
+  if (queue != nullptr && queue->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    const std::unique_lock lock(state.mutex);
+    if (!state.requested.load(std::memory_order_relaxed)) return;
+    state.requested.store(false, std::memory_order_relaxed);
+    state.error.clear();
+    try {
+      const auto back_buffer_handle = swapchain->get_back_buffer(swapchain->get_current_back_buffer_index()).handle;
+      auto* back_buffer = reinterpret_cast<ID3D11Texture2D*>(back_buffer_handle);  // NOLINT(performance-no-int-to-ptr)
+      if (back_buffer == nullptr) throw std::runtime_error("The swapchain back buffer is null");
+      ComPtr<ID3D11Texture2D> scene_without_ui;
+      ComPtr<IUnknown> stored_scene;
+      UINT scene_size = sizeof(IUnknown*);
+      if (SUCCEEDED(back_buffer->GetPrivateData(SCENE_WITHOUT_UI_GUID, &scene_size, stored_scene.GetAddressOf())) && stored_scene != nullptr) {
+        stored_scene.As(&scene_without_ui);
+      }
+      ID3D11Texture2D* capture_source = (scene_without_ui != nullptr ? scene_without_ui.Get() : back_buffer);
+      D3D11_TEXTURE2D_DESC desc = {};
+      capture_source->GetDesc(&desc);
+      const auto format = reshade::api::format_to_default_typed(static_cast<reshade::api::format>(desc.Format));
+      const uint32_t row_bytes = reshade::api::format_row_pitch(format, desc.Width);
+      if (row_bytes == 0u || desc.Height == 0u) throw std::runtime_error("The back buffer format has no per-pixel size");
+
+      ComPtr<ID3D11Device> device;
+      capture_source->GetDevice(&device);
+      if (device == nullptr) throw std::runtime_error("The capture source has no D3D11 device");
+      ComPtr<ID3D11DeviceContext> context;
+      device->GetImmediateContext(&context);
+      if (context == nullptr) throw std::runtime_error("Cannot get the immediate D3D11 device context");
+
+      D3D11_TEXTURE2D_DESC staging_desc = desc;
+      staging_desc.MipLevels = 1u;
+      staging_desc.ArraySize = 1u;
+      staging_desc.SampleDesc = {.Count = 1u, .Quality = 0u};
+      staging_desc.Usage = D3D11_USAGE_STAGING;
+      staging_desc.BindFlags = 0u;
+      staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      staging_desc.MiscFlags = 0u;
+      ComPtr<ID3D11Texture2D> staging;
+      if (FAILED(device->CreateTexture2D(&staging_desc, nullptr, &staging))) {
+        throw std::runtime_error("Cannot allocate pre-overlay back buffer staging texture");
+      }
+      context->CopySubresourceRegion(staging.Get(), 0u, 0u, 0u, 0u, capture_source, 0u, nullptr);
+
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(context->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped))) {
+        throw std::runtime_error("Cannot map pre-overlay back buffer staging texture");
+      }
+      std::filesystem::create_directories(state.pending.parent_path());
+      std::ofstream bin(std::filesystem::path(state.pending).replace_extension(".bin"), std::ios::binary);
+      for (uint32_t row = 0u; row < desc.Height; ++row) {
+        bin.write(static_cast<const char*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch),
+                  static_cast<std::streamsize>(row_bytes));
+      }
+      context->Unmap(staging.Get(), 0u);
+      if (!bin) throw std::runtime_error("Failed writing pre-overlay screenshot bytes");
+      std::ofstream(std::filesystem::path(state.pending).replace_extension(".json"))
+          << Json{
+                 {"width", desc.Width},
+                 {"height", desc.Height},
+                 {"format", static_cast<uint32_t>(format)},
+                 {"color_space", static_cast<uint32_t>(swapchain->get_color_space())},
+             }
+                 .dump();
+      state.saved = state.pending;
+    } catch (const std::exception& error) {
+      state.error = error.what();
+    }
+    ++state.taken;
+    return;
+  }
   state.color_space.store(static_cast<uint32_t>(swapchain->get_color_space()), std::memory_order_release);
 }
 
