@@ -18,10 +18,6 @@ static const float2 FOG_TILES = float2(32.0, 4.0);
 static const float FOG_SLICES = 128.0;
 static const float2 FOG_CLIP_SCALE = float2(16.0 / 15.0, 64.0 / 63.0);
 
-// The terrain shadow image stores how far away the ground that casts each
-// shadow is, in sweep steps over this count.
-static const float FOG_TERRAIN_SWEEP_STEPS = 512.0;
-
 // The game's scene constants (cPSScene), as the fog draw and the sun draw bind
 // them. Matrices are used with the vector on the left, as the game's shaders do.
 struct FogScene {
@@ -125,13 +121,6 @@ float3 CellPoints(uint2 texel) {
 // keeps the rain off the camera.
 float FogLobeSharpness(Texture2D<float4> rain_cover, SamplerState linear_clamp) {
   return fog_materials[2].w * ReadRainOpenness(rain_cover, linear_clamp, fog_object.m_localParam[0].xyz, fog_materials[4], 0.001);
-}
-
-// The world distance between two neighboring texels of a terrain image of
-// this many texels. Texel (i, j) lies at the map's first corner plus (i, j)
-// times this.
-float2 FogTerrainSpacing(float2 texels) {
-  return terrain_object.m_localParam[1].xz / texels;
 }
 
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_VOLUME_HLSLI_

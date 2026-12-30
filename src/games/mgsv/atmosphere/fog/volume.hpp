@@ -27,6 +27,7 @@
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../lighting/shadows/batch.hpp"
+#include "../../lighting/shadows/terrain_shadows.hpp"
 #include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/live_shaders.hpp"
@@ -54,10 +55,10 @@
 // the game's draw, and so does a view whose volume Fog_DrawVolume fills: that
 // shader reads none of the fog material.
 //
-// The cascade shadow maps end near the camera. Where the map has terrain, two
-// more passes give the fog the ground's shadows across the whole map:
-// fog_terrain_heights gathers the engine's height pages into one image and
-// fog_terrain_shadow turns it into the height the light clears at each place.
+// The cascade shadow maps end near the camera. Where the map has terrain,
+// fog_terrain_heights gathers the engine's height pages for horizon sky
+// visibility, and terrain sun shadows reuse the shared sweep from
+// lighting/shadows/terrain_shadows.hpp.
 //
 // Local lights light the fog too, which the game's fog does not have. Their
 // list is the one Enhanced shadows gather for contact shadows
@@ -101,7 +102,6 @@ inline void Destroy() {
   state.particle_visibility_input.Reset();
   state.particle_visibility_filled = false;
   state.terrain_heights = {};
-  state.terrain_shadow = {};
   state.light_bins = {};
   state.local_estimate = {};
   state.local_light = {};
@@ -118,7 +118,6 @@ inline void Destroy() {
   state.history_shader = {};
   state.volume_shader = {};
   state.terrain_heights_shader = {};
-  state.terrain_shadow_shader = {};
   state.light_bins_shader = {};
   state.local_lights_shader = {};
   state.spot_shadow_shader = {};
@@ -295,12 +294,11 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       std::span<const uint8_t> embedded;
       rendering::live_shaders::ComputeShader* shader;
     };
-    const std::array<Source, 8> sources = {{
+    const std::array<Source, 7> sources = {{
         {.name = "fog_visibility", .embedded = __fog_visibility, .shader = &state.visibility_shader},
         {.name = "fog_history", .embedded = __fog_history, .shader = &state.history_shader},
         {.name = "fog_volume", .embedded = __fog_volume, .shader = &state.volume_shader},
         {.name = "fog_terrain_heights", .embedded = __fog_terrain_heights, .shader = &state.terrain_heights_shader},
-        {.name = "fog_terrain_shadow", .embedded = __fog_terrain_shadow, .shader = &state.terrain_shadow_shader},
         {.name = "fog_light_bins", .embedded = __fog_light_bins, .shader = &state.light_bins_shader},
         {.name = "fog_local_lights", .embedded = __fog_local_lights, .shader = &state.local_lights_shader},
         {.name = "fog_spot_shadow", .embedded = __fog_spot_shadow, .shader = &state.spot_shadow_shader},
@@ -320,11 +318,8 @@ inline void Apply(reshade::api::command_list* cmd_list) {
                                       state.less_linear_clamp.ReleaseAndGetAddressOf(), D3D11_COMPARISON_LESS)
                     || FAILED(device->CreateBuffer(&previous_scene, nullptr, state.previous_scene.ReleaseAndGetAddressOf()))
                     || FAILED(device->CreateBuffer(&pass_constants, nullptr, state.pass_constants.ReleaseAndGetAddressOf()))
-                    // Heights as the engine's atlas stores them, and the
-                    // shadow's top in the same measure beside the distance to
-                    // the ground that casts it.
+                    // Heights as the engine's atlas stores them, for horizon sky visibility.
                     || !CreateImage(device.Get(), TERRAIN_TEXELS, TERRAIN_TEXELS, DXGI_FORMAT_R16_UNORM, &state.terrain_heights)
-                    || !CreateImage(device.Get(), TERRAIN_TEXELS, TERRAIN_TEXELS, DXGI_FORMAT_R16G16_UNORM, &state.terrain_shadow)
                     // The spot shadow atlas: stored depths as the game's maps
                     // hold them, which are small and close together far from
                     // the light, so half floats.
@@ -540,13 +535,15 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
       context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
     };
+    std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> terrain_shadow_views;
     if (terrain) {
       run(state.terrain_heights_shader.shader.Get(), {terrain_inputs.tiles.Get(), terrain_inputs.atlas.Get()}, {state.terrain_heights.output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
-      run(state.terrain_shadow_shader.shader.Get(), {state.terrain_heights.input.Get()}, {state.terrain_shadow.output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
+      terrain_shadow_views = lighting::shadows::terrain::EnsureForFog(
+          immediate, scene, shadow_maps ? state.sun_constants[0].Get() : nullptr, shadow_maps ? state.sun_constants[1].Get() : nullptr, terrain_inputs);
     }
     run(state.visibility_shader.shader.Get(),
-        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, state.rain_cover.Get(), state.world_shadow_mask.Get(), state.terrain_shadow.input.Get(),
-         state.terrain_heights.input.Get(), nullptr, nullptr, nullptr, state.noise.Get()},
+        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, state.rain_cover.Get(), state.world_shadow_mask.Get(), terrain_shadow_views[0].Get(),
+         state.terrain_heights.input.Get(), terrain_shadow_views[1].Get(), terrain_shadow_views[2].Get(), nullptr, state.noise.Get()},
         {state.estimate.output.Get()}, description.Width, description.Height);
     if (lights != nullptr) {
       // One thread per bin: the bins along x and those along depth side by

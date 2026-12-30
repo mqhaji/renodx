@@ -29,7 +29,7 @@
 // draw's list keeps them in step with its light, in every replay of the list.
 namespace mgsv::lighting::shadows::terrain {
 
-// Present stores here whether Shadows is Enhanced.
+// Present stores here whether Direct Shadows or Fog reads the terrain sweep.
 inline std::atomic<bool> enabled = false;
 
 // The light draws' input slot of the near level; the whole-map level and the
@@ -63,6 +63,7 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11Buffer> sweep_constants;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
   rendering::live_shaders::ComputeShader shader;
+  uint64_t recorded_scene = 0u;
   bool failed = false;
 };
 inline State state;
@@ -76,21 +77,19 @@ inline void Destroy() {
   state.sweep_constants.Reset();
   state.linear_clamp.Reset();
   state.shader = {};
+  state.recorded_scene = 0u;
   state.failed = false;
 }
 
-// Records both sweeps in the sun draw's list and returns the views its draws
-// read at INPUT_SLOT: the near level, the whole-map level and the record. All
-// null outside the presented main view or without the inputs, which the light
-// shaders read as no terrain shadow.
-inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(reshade::api::command_list* cmd_list) {
-  const auto owner = engine::views::GetScope().owner;
-  if (!enabled.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return {};
-  const auto terrain = rendering::terrain::Read(owner.scene);
-  if (terrain.tiles == nullptr || terrain.mark == nullptr) return {};
-  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  const std::unique_lock lock(state.mutex);
-  if (!enabled.load(std::memory_order_acquire) || state.failed) return {};
+// Runs level 1 (and level 2 when include_near is true) with state.mutex held.
+inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> RecordLevelsLocked(
+    reshade::api::command_list* cmd_list,
+    ID3D11DeviceContext* context,
+    uint64_t scene,
+    ID3D11Buffer* sun_scene,
+    ID3D11Buffer* sun_light,
+    const rendering::terrain::Inputs& terrain,
+    bool include_near) {
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   context->GetDevice(&device);
   if (state.record_output == nullptr) {
@@ -122,20 +121,20 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
     }
   }
   rendering::live_shaders::Update(device.Get(), "terrain_sweep", __terrain_sweep, &state.shader);
-  if (state.shader.shader == nullptr
-      || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return {};
+  if (state.shader.shader == nullptr) return {};
 
   const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
   const std::array<ID3D11Buffer*, 5> buffers = {
-      state.sweep_constants.Get(), state.sun_constants[0].Get(), state.sun_constants[1].Get(), terrain.constants[0].Get(), terrain.constants[1].Get()};
+      state.sweep_constants.Get(), sun_scene, sun_light, terrain.constants[0].Get(), terrain.constants[1].Get()};
   const std::array<ID3D11UnorderedAccessView*, 2> no_outputs = {};
   context->CSSetShader(state.shader.shader.Get(), nullptr, 0u);
   context->CSSetConstantBuffers(0u, static_cast<UINT>(buffers.size()), buffers.data());
   context->CSSetSamplers(0u, 1u, state.linear_clamp.GetAddressOf());
-  for (uint32_t level = 1u; level <= 2u; ++level) {
+  const uint32_t last_level = (include_near ? 2u : 1u);
+  for (uint32_t level = 1u; level <= last_level; ++level) {
     const SweepConstants constants = {
         .level = level,
-        .mark = static_cast<uint32_t>(owner.scene),
+        .mark = static_cast<uint32_t>(scene),
         .texels = (level == 1u ? FAR_TEXELS : NEAR_TEXELS),
         .spacing = NEAR_SPACING,
     };
@@ -150,11 +149,49 @@ inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(re
     context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
   }
   rendering::d3d11_compute_state::Restore(cmd_list, saved);
-  static std::atomic_flag reported = {};
-  if (!reported.test_and_set()) {
-    reshade::log::message(reshade::log::level::info, "MgsvShadows: the main view's sun pass sweeps the terrain for its shadow.");
+  state.recorded_scene = scene;
+  return {include_near ? state.levels[1].input : nullptr, state.levels[0].input, state.record_input};
+}
+
+// Records both sweeps in the sun draw's list and returns the views its draws
+// read at INPUT_SLOT: the near level, the whole-map level and the record. All
+// null outside the presented main view or without the inputs, which the light
+// shaders read as no terrain shadow.
+inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> Record(reshade::api::command_list* cmd_list) {
+  const auto owner = engine::views::GetScope().owner;
+  if (!enabled.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return {};
+  const auto terrain = rendering::terrain::Read(owner.scene);
+  if (terrain.tiles == nullptr || terrain.mark == nullptr) return {};
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  const std::unique_lock lock(state.mutex);
+  if (!enabled.load(std::memory_order_acquire) || state.failed) return {};
+  if (!rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, SUN_DRAW_RANGES, state.sun_constants)) return {};
+  const auto views = RecordLevelsLocked(cmd_list, context, owner.scene, state.sun_constants[0].Get(), state.sun_constants[1].Get(), terrain, true);
+  if (views[2] != nullptr) {
+    static std::atomic_flag reported = {};
+    if (!reported.test_and_set()) {
+      reshade::log::message(reshade::log::level::info, "MgsvShadows: the main view's sun pass sweeps the terrain for its shadow.");
+    }
   }
-  return {state.levels[1].input, state.levels[0].input, state.record_input};
+  return views;
+}
+
+// Reuses this scene's sweep when Direct Shadows already ran it; otherwise
+// records only the whole-map level on the immediate context for Enhanced fog.
+inline std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> EnsureForFog(
+    reshade::api::command_list* cmd_list,
+    uint64_t scene,
+    ID3D11Buffer* sun_scene,
+    ID3D11Buffer* sun_light,
+    const rendering::terrain::Inputs& terrain) {
+  const std::unique_lock lock(state.mutex);
+  if (!enabled.load(std::memory_order_acquire) || state.failed) return {};
+  if (state.recorded_scene == scene && state.record_input != nullptr) {
+    return {state.levels[1].input, state.levels[0].input, state.record_input};
+  }
+  if (sun_scene == nullptr || sun_light == nullptr || terrain.tiles == nullptr || terrain.mark == nullptr) return {};
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  return RecordLevelsLocked(cmd_list, context, scene, sun_scene, sun_light, terrain, false);
 }
 
 }  // namespace mgsv::lighting::shadows::terrain

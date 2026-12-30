@@ -19,6 +19,8 @@
 // thousand units) the density is varied by a drifting noise, around the
 // game's value as the mean; clear-weather haze stays even.
 
+#define TERRAIN_SHADOW_SWEEP
+#include "../../lighting/shadows/terrain_shadows.hlsli"
 #include "../clouds/cloud_shadow.hlsli"
 #include "./fog_volume.hlsli"
 
@@ -34,8 +36,10 @@ Texture2D<float4> cloud_shadow : register(t1);
 Texture2D<float> cloud_shadow_map : register(t2);
 Texture2D<float4> rain_cover : register(t4);
 Texture2D<float4> world_shadow_mask : register(t5);
-Texture2D<float2> terrain_shadow : register(t6);
+Texture2D<float2> terrain_shadow_near : register(t6);
 Texture2D<float> terrain_heights : register(t7);
+Texture2D<float2> terrain_shadow_far : register(t8);
+StructuredBuffer<float4> terrain_shadow_record : register(t9);
 Texture3D<float> noise : register(t11);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState less_linear_clamp : register(s1);
@@ -155,9 +159,16 @@ float SunVisibility(float3 view_position) {
   }
 
   uint terrain_width, terrain_height;
-  terrain_shadow.GetDimensions(terrain_width, terrain_height);
+  terrain_heights.GetDimensions(terrain_width, terrain_height);
   const float2 terrain_texels = float2(terrain_width, terrain_height);
-  const float2 terrain_spacing = FogTerrainSpacing(terrain_texels);
+  float4 terrain_light = 0.0;
+  float4 far_level = 0.0;
+  float4 near_level = 0.0;
+  if (from_terrain > 0.0) {
+    terrain_light = terrain_shadow_record[0];
+    far_level = terrain_shadow_record[1];
+    near_level = terrain_shadow_record[2];
+  }
 
   // 2. The points, which move every frame.
   const float3 offset = CellPoints(id.xy);
@@ -182,13 +193,33 @@ float SunVisibility(float3 view_position) {
     const float v_sky_shelter = 0.5 * (open_up + open_cone);
     float v_sky_terrain = 1.0;
     if (from_terrain > 0.0) {
-      // A point is lit at and above the shadow's top at its place on the
-      // map. Past the map's edge nothing is known to shade it.
-      const float2 map_fraction = (world_position.xz - terrain_object.m_localParam[2].xz) / terrain_object.m_localParam[1].xz;
-      if (all(map_fraction >= 0.0) && all(map_fraction <= 1.0)) {
-        const float2 top = terrain_shadow.SampleLevel(linear_clamp, map_fraction + 0.5 / terrain_texels, 0.0);
-        const float edge = TERRAIN_EDGE + top.y * FOG_TERRAIN_SWEEP_STEPS * min(terrain_spacing.x, terrain_spacing.y) * LIGHT_WIDTH;
-        reached *= lerp(1.0, smoothstep(-edge, 0.0, world_position.y - (top.x * terrain_object.m_localParam[1].y + terrain_object.m_localParam[2].y)), from_terrain);
+      // Shared terrain shadow sweep: world height of shadow top in x, horizontal
+      // distance to casting ground in y. Far level runs when Shadows is Vanilla.
+      if (terrain_light.w >= 0.5) {
+        const float2 near_texel = TerrainShadowTexel(near_level, terrain_light.xy, world_position.xz);
+        const float near_edge = min(min(near_texel.x, near_texel.y), min(near_level.w - 1.0 - near_texel.x, near_level.w - 1.0 - near_texel.y));
+        const float near_weight = (near_level.w > 0.0 ? saturate(near_edge / TERRAIN_SHADOW_BLEND_TEXELS) : 0.0);
+        float terrain_vis = 1.0;
+        if (near_weight < 1.0) {
+          const float2 far_texel = TerrainShadowTexel(far_level, terrain_light.xy, world_position.xz);
+          if (all(far_texel >= 0.0) && all(far_texel <= far_level.w - 1.0)) {
+            const float2 top = SampleTerrainShadow(terrain_shadow_far, linear_clamp, far_texel, far_level.w);
+            if (top.x > 0.5 * TERRAIN_SHADOW_NONE) {
+              const float edge = TERRAIN_EDGE + top.y * LIGHT_WIDTH;
+              terrain_vis = smoothstep(-edge, 0.0, world_position.y - top.x);
+            }
+          }
+        }
+        if (near_weight > 0.0) {
+          const float2 top = SampleTerrainShadow(terrain_shadow_near, linear_clamp, near_texel, near_level.w);
+          if (top.x > 0.5 * TERRAIN_SHADOW_NONE) {
+            const float edge = TERRAIN_EDGE + top.y * LIGHT_WIDTH;
+            terrain_vis = lerp(terrain_vis, smoothstep(-edge, 0.0, world_position.y - top.x), near_weight);
+          } else {
+            terrain_vis = lerp(terrain_vis, 1.0, near_weight);
+          }
+        }
+        reached *= lerp(1.0, terrain_vis, from_terrain);
       }
       // Terrain horizon sky visibility along the tap's jittered azimuth.
       float max_sin = 0.0;

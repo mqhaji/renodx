@@ -90,6 +90,7 @@ float4 WholeMapLevel(float2 toward_light, uint texels) {
   if (group.x == 0u && thread == 0u) {
     if (sweep_level == 1u) {
       record[0] = float4(u, toward_light.y / max(across, 1.0e-6), valid ? 1.0 : 0.0);
+      record[2] = 0.0;
     }
     record[sweep_level] = float4(grid.xyz, valid ? grid.w : 0.0);
   }

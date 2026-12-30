@@ -322,11 +322,11 @@ void OnPresent(
       // Turning off what reads the terrain drops the mod's references to its
       // images and the game's terrain textures; recorded lists, and the views
       // each deferred context bound last, hold theirs until recorded again.
-      if (mgsv::lighting::shadows::terrain::enabled.exchange(shadows_enhanced, std::memory_order_acq_rel) && !shadows_enhanced) {
+      const bool terrain_wanted = fog_volumetric || shadows_enhanced;
+      if (mgsv::lighting::shadows::terrain::enabled.exchange(terrain_wanted, std::memory_order_acq_rel) && !terrain_wanted) {
         mgsv::lighting::shadows::terrain::Destroy();
       }
-      if (const bool terrain_wanted = fog_volumetric || shadows_enhanced;
-          mgsv::rendering::terrain::wanted.exchange(terrain_wanted, std::memory_order_acq_rel) && !terrain_wanted) {
+      if (mgsv::rendering::terrain::wanted.exchange(terrain_wanted, std::memory_order_acq_rel) && !terrain_wanted) {
         mgsv::rendering::terrain::Destroy();
       }
       if (mgsv::water::enhanced.exchange(water_enhanced, std::memory_order_acq_rel) && !water_enhanced) {

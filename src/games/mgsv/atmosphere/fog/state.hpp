@@ -132,9 +132,8 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> particle_visibility_input;
   // Whether the passes have written the copy since it was created.
   bool particle_visibility_filled = false;
-  // The map's heights, and the height the light clears at each place on it.
+  // The map's heights, used by fog_visibility for horizon sky visibility.
   rendering::d3d11_resources::Image terrain_heights;
-  rendering::d3d11_resources::Image terrain_shadow;
   // The local lights each block of cells keeps: a row per bin.
   rendering::d3d11_resources::Image light_bins;
   // One frame's estimate of the local lights' light in each cell, and the two
@@ -157,7 +156,6 @@ struct State {
   rendering::live_shaders::ComputeShader history_shader;
   rendering::live_shaders::ComputeShader volume_shader;
   rendering::live_shaders::ComputeShader terrain_heights_shader;
-  rendering::live_shaders::ComputeShader terrain_shadow_shader;
   rendering::live_shaders::ComputeShader light_bins_shader;
   rendering::live_shaders::ComputeShader local_lights_shader;
   rendering::live_shaders::ComputeShader spot_shadow_shader;
