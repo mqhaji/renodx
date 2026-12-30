@@ -126,7 +126,6 @@ inline std::array<uint32_t, 2> recorded_size = {};
 struct Block {
   enum Pass : uint8_t {
     TEMPORAL,
-    DENOISER_INPUTS,
     DENOISER_OUTPUT,
     PASS_COUNT,
   };
@@ -378,10 +377,9 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         rendering::d3d12_bridge::Drain();
         const std::array<std::pair<const char*, std::span<const uint8_t>>, Block::PASS_COUNT> shaders = {{
             {"gtvbgi_temporal", __gtvbgi_temporal},
-            {"gtvbgi_nrd_inputs", __gtvbgi_nrd_inputs},
             {"gtvbgi_nrd_output", __gtvbgi_nrd_output},
         }};
-        constexpr std::array<std::array<UINT, 2>, Block::PASS_COUNT> views = {{{9u, 4u}, {5u, 5u}, {7u, 3u}}};
+        constexpr std::array<std::array<UINT, 2>, Block::PASS_COUNT> views = {{{10u, 9u}, {7u, 3u}}};
         for (size_t index = 0u; index < shaders.size(); ++index) {
           // The settings bind at b13 (shared.h), so each root signature spans b0 to b13.
           block.pipelines[index] = {};
@@ -552,16 +550,13 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         const auto traced = [&](size_t index) { return compute::ImageView{.resource = block.trace[index].image.resource.Get()}; };
         pass(Block::TEMPORAL,
              std::array{shared(Block::DEPTH), traced(0u), traced(1u), traced(2u),
-                        image(held[0]), image(held[1]), image(held[2]), image(held[3]), shared(Block::RECEIVER_MOTION)},
-             std::array{image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3])});
-        dispatch.Mark("temporal");
+                        image(held[0]), image(held[1]), image(held[2]), image(held[3]), shared(Block::RECEIVER_MOTION), shared(Block::RECEIVER_NORMAL)},
+             std::array{image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3]),
+                        image(block.denoiser_images[0]), image(block.denoiser_images[1]), image(block.denoiser_images[2]),
+                        image(block.denoiser_images[3]), image(block.denoiser_images[4])});
+        dispatch.Mark("temporal + NRD inputs");
         rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_temporal_history", averaged[0].Get(), D3D12_RESOURCE_STATE_COMMON);
         if (denoise) {
-          pass(Block::DENOISER_INPUTS,
-               std::array{shared(Block::DEPTH), shared(Block::RECEIVER_NORMAL), traced(0u), shared(Block::RECEIVER_MOTION), traced(1u)},
-               std::array{image(block.denoiser_images[0]), image(block.denoiser_images[1]), image(block.denoiser_images[2]), image(block.denoiser_images[3]),
-                          image(block.denoiser_images[4])});
-          dispatch.Mark("NRD inputs");
           std::array<ID3D12Resource*, rendering::denoising::Runtime::RESOURCE_COUNT> resources = {};
           resources[static_cast<size_t>(nrd::ResourceType::IN_MV)] = block.denoiser_images[0].Get();
           resources[static_cast<size_t>(nrd::ResourceType::IN_NORMAL_ROUGHNESS)] = block.denoiser_images[1].Get();

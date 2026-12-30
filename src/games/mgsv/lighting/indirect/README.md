@@ -46,8 +46,8 @@ Enhanced needs all of these, and a red note names the missing one:
 | [source_preparation.hpp](source_preparation.hpp), [CopyBuffer_0xD71E843E.ps_5_0.hlsl](CopyBuffer_0xD71E843E.ps_5_0.hlsl) | The light each surface sends out, written beside the game's diffuse copy |
 | [trace/gtvbgi_source.cs_5_0.hlsl](trace/gtvbgi_source.cs_5_0.hlsl) | Adds the previous frame's bounce light to the source, and hands depth, normals, motion and materials to D3D12 |
 | [trace/gtvbgi.cs_5_0.hlsl](trace/gtvbgi.cs_5_0.hlsl) | The search |
-| [trace/gtvbgi_temporal.cs_6_8.hlsl](trace/gtvbgi_temporal.cs_6_8.hlsl) | The average over frames |
-| [trace/gtvbgi_nrd_inputs.cs_6_8.hlsl](trace/gtvbgi_nrd_inputs.cs_6_8.hlsl), [trace/gtvbgi_nrd_output.cs_6_8.hlsl](trace/gtvbgi_nrd_output.cs_6_8.hlsl) | The denoiser's inputs, and its result packed as the trace's |
+| [trace/gtvbgi_temporal.cs_6_8.hlsl](trace/gtvbgi_temporal.cs_6_8.hlsl) | The average over frames, fused with NRD's diffuse input packing |
+| [trace/gtvbgi_nrd_output.cs_6_8.hlsl](trace/gtvbgi_nrd_output.cs_6_8.hlsl) | NRD's result packed as the trace's |
 | [compose/gtvbgi_add.cs_5_0.hlsl](compose/gtvbgi_add.cs_5_0.hlsl) | Applies AO and bounce light, exports per-pixel bent normal and AO (`bent_ao`), and measures macro sky openness over each surface for reflections |
 | [reprojection.hlsli](reprojection.hlsli), [signal_exposure.hlsli](signal_exposure.hlsli), [indirect_diffuse.hlsli](indirect_diffuse.hlsli) | Where a surface was in the previous frame, the exposure then and now, and the packing of the result |
 
@@ -71,7 +71,7 @@ The probe sum is read in place, since no capture shows a write to it between the
 1. **Source.** Beside the game's diffuse copy, material color without any baked cube, times diffuse light, goes into a float target, linear and pre-exposed. Alpha is 0 where a cube material was changed after its draw and the game's albedo had to stand in. The receiver's albedo comes later, in deferred composition.
 2. **Multiple Bounces.** The application records how much it changed each pixel's diffuse light. The next frame's source pass finds that change through the camera's or object's motion, rescales it to the new exposure and adds it, so each frame adds a bounce and occluded corners send back less. Where depth does not match, or without a record, a surface bounces once.
 3. **Search**, [below](#the-search).
-4. **Average.** Each pixel averages the result with its receiver's history over up to 32 frames. The history is first held within the range of the 3x3 pixels around it in this frame, so changing light is not held back, and starts over where depth does not match.
+4. **Average and NRD inputs.** Each pixel averages the result with its receiver's history over up to 32 frames, held within the range of the 3x3 pixels around it and restarted where depth does not match. When NRD is active, the same dispatch packs NRD's motion, normal/roughness, view depth, signal, and spherical harmonics and skips redundant temporal accumulation of the direction fit.
 5. **Denoise.** NVIDIA's REBLUR filters the trace result across neighbors and frames, with its default settings and its final stabilization pass on. It gets the light without exposure, as NRD's guide asks, so the result does not lag while the view adapts; ambient visibility as its hit distance; and the light's change with facing as its spherical harmonics. Where REBLUR has no result, the average from step 4 is used.
 6. **Apply**, [below](#applying-it).
 

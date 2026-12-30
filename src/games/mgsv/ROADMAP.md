@@ -114,10 +114,10 @@ The unified physical atmosphere medium (`atmosphere/medium.hlsli`), per-cell sky
 
 ### Pass fusion and `Lighting Quality`
 
-- **One terrain shadow sweep.** Share the terrain shadow sweep in `lighting/shadows/terrain_shadows.hpp` across Direct Shadows, Water and Fog so `fog_terrain_heights` and `fog_terrain_shadow` are removed.
+- **One terrain shadow sweep** (done). `lighting/shadows/terrain_shadows.hpp` is shared across Direct Shadows, Water and Fog via `EnsureForFog`; `fog_terrain_shadow` is retired (with `fog_terrain_heights` kept for horizon `v_sky_terrain` taps).
 - **Remove the standalone D3D12 sky submission.** Once Sky and GI run under the unified lighting path, delete `sky/runtime.hpp`'s separate D3D12 submission fallback so sky tables always build inside Block 1.
 - **Trim `gtvbgi_source` copy outputs.** Read eligible shareable engine G-buffer and motion targets directly from D3D12 where formats allow, cutting intermediate copy writes.
-- **Fuse consecutive D3D12 diffuse passes.** Merge `gtvbgi_temporal` and `gtvbgi_nrd_inputs` into one D3D12 compute pass and drop unused ping-pong history textures when NRD is active.
+- **Fuse consecutive D3D12 diffuse passes** (done for input packing). `gtvbgi_temporal` and `gtvbgi_nrd_inputs` are fused into one D3D12 compute pass, skipping redundant `previous_direction` accumulation when NRD is active; dropping unused ping-pong history textures when NRD is active remains open.
 - **Fuse 3D fog froxel passes.** Merge consecutive fog volume passes to cut 3D texture bandwidth, and measure whether froxel shading is faster on D3D11 or D3D12 within the 2D-only sharing rule.
 - **Check river depth-pyramid reuse.** Verify whether rivers can reuse Block 1's depth pyramid without missing depth-writing forward props before keeping a second pyramid on D3D11.
 - **Cross-API overlap.** Measure a D3D12 compute queue alongside shareable targets to shrink idle gaps across the D3D11/D3D12 hand-offs.
