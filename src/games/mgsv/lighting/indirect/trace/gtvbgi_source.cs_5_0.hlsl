@@ -46,20 +46,17 @@ RWTexture2D<float4> source_output : register(u0);
 // 43), which the trace lets light through, so the trace learns it from the
 // depth it reads anyway.
 RWTexture2D<float> depth_output : register(u1);
-// At lighting resolution, written from each lighting pixel's receiver.
-RWTexture2D<float4> receiver_normal_output : register(u2);
-RWTexture2D<float4> receiver_motion_output : register(u3);
 // The geometry constants (b0) in four texels, then SignalExposure
 // (signal_exposure.hlsli).
-RWTexture2D<uint4> geometry_output : register(u4);
+RWTexture2D<uint4> geometry_output : register(u2);
 // View-space normal and roughness (roughness -1: not a reflection receiver).
-RWTexture2D<float4> reflection_normal_output : register(u5);
+RWTexture2D<float4> reflection_normal_output : register(u3);
 // F0 and the game's reflection rate.
-RWTexture2D<float4> reflection_material_output : register(u6);
+RWTexture2D<float4> reflection_material_output : register(u4);
 // Previous-minus-current UV motion without jitter (NRD's form), the view depth
 // the surface had in the previous frame and how far a record of it may differ.
 // Zero where the previous frame did not show the surface or is unknown.
-RWTexture2D<float4> motion_output : register(u7);
+RWTexture2D<float4> motion_output : register(u5);
 
 // m_exposure, whose z is the scene's exposure: of this frame's sky record
 // (atmosphere/sky/game_light.hpp), and of the frame the last application ran
@@ -96,13 +93,6 @@ static const float SIGNAL_LIGHT = 256.0;
                                                      normal, native_material.Load(int3(pixel, 0)), depth);
   // Background stays exactly zero.
   depth_output[pixel] = depth > 0.0 ? asfloat((asuint(depth) & ~1u) | (material.id == MATERIAL_ID_FOLIAGE ? 1u : 0u)) : depth;
-  // The trace places lighting pixel p's receiver at floor((p + 0.5) * scale).
-  const uint scale = (uint)max(CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR, 1.0);
-  const uint2 lighting_pixel = uint2(pixel) / scale;
-  if (all(uint2(pixel) == min(lighting_pixel * scale + scale / 2u, size - 1u))) {
-    receiver_normal_output[lighting_pixel] = normal;
-    receiver_motion_output[lighting_pixel] = object_motion;
-  }
   // Reflection receivers. Cube materials changed after their draw, pixels
   // without captured environment light and invalid materials or normals take
   // no reflection. A pixel that cannot receive can still be hit by other rays,

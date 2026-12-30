@@ -134,10 +134,13 @@ struct Block {
   enum Input : uint8_t {
     // Native depth, with the foliage mark in its lowest bit.
     DEPTH,
-    RECEIVER_NORMAL,
-    RECEIVER_MOTION,
     GEOMETRY,
     INPUT_COUNT,
+  };
+  struct ImportedTarget {
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> source;
+    rendering::d3d12_bridge::SharedImage shared;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   };
   // What the application reads: GI in RGB with ambient visibility in alpha,
   // how the GI's luminance changes with the surface's facing, and which way
@@ -164,9 +167,14 @@ struct Block {
   std::array<rendering::d3d12_compute::Pipeline, PASS_COUNT> pipelines;
   uint32_t shader_revision = 0u;
   bool pipelines_ready = false;
-  // The 32 noise layers stacked top to bottom, uploaded once.
+  // The 32 noise layers stacked top to bottom, uploaded once, plus a 1x1 zero
+  // fallback texture used when object velocity is unavailable.
   rendering::d3d12_compute::SharedInput noise;
+  rendering::d3d12_compute::SharedInput empty_motion;
   std::array<rendering::d3d12_compute::SharedInput, INPUT_COUNT> inputs;
+  ImportedTarget engine_normal;
+  ImportedTarget engine_motion;
+  std::array<std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2>, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> retained_engine_inputs;
   std::array<rendering::d3d12_compute::SharedInput, OUTPUT_COUNT> outputs;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, OUTPUT_COUNT> output_views;
   // The scatter's geometry constants (b0) and the exposure
@@ -175,8 +183,8 @@ struct Block {
   // The trace's light and visibility, direction fit and blocked direction,
   // written on D3D11.
   std::array<rendering::d3d12_compute::SharedInput, 3> trace;
-  // The trace's D3D11 views of the depth, the receiver normals and the noise.
-  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 3> trace_views;
+  // The trace's D3D11 views of the depth and the noise (normal is read directly).
+  std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2> trace_views;
   // The temporal average: light and visibility, the receiver's view depth with
   // the frames averaged, the direction fit and the blocked direction. The pass
   // writes one slot from the other.
@@ -392,6 +400,9 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
       if (block.noise.texture == nullptr) {
         const D3D11_SUBRESOURCE_DATA noise_data = {.pSysMem = FAST_NOISE_RG8.data(), .SysMemPitch = 128u * 2u};
         block.noise = compute::CreateSharedInput(&bridge, 128u, 128u * 32u, DXGI_FORMAT_R8G8_UNORM, 1u, &noise_data);
+        const std::array<uint16_t, 4> zero_motion = {};
+        const D3D11_SUBRESOURCE_DATA motion_data = {.pSysMem = zero_motion.data(), .SysMemPitch = sizeof(zero_motion)};
+        block.empty_motion = compute::CreateSharedInput(&bridge, 1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT, 1u, &motion_data);
         block.geometry = compute::CreateBuffer(bridge.device12.Get(), D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_HEAP_TYPE_DEFAULT,
                                                D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
       }
@@ -416,8 +427,6 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         // The reflection passes fill the depth's mips.
         block.inputs[Block::DEPTH] = compute::CreateSharedInput(&bridge, frame.width, frame.height, DXGI_FORMAT_R32_FLOAT,
                                                                 std::min(8u, static_cast<UINT>(std::bit_width(std::min(frame.width, frame.height)))));
-        block.inputs[Block::RECEIVER_NORMAL] = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R8G8B8A8_UNORM);
-        block.inputs[Block::RECEIVER_MOTION] = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
         // One row of the constant buffer's size, so D3D12 copies it whole.
         block.inputs[Block::GEOMETRY] = compute::CreateSharedInput(&bridge, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT / 16u, 1u, DXGI_FORMAT_R32G32B32A32_UINT);
         for (size_t index = 0u; index < block.outputs.size(); ++index) {
@@ -428,7 +437,7 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         for (auto& image : block.trace) {
           image = compute::CreateSharedInput(&bridge, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
-        const std::array trace_inputs = {block.inputs[Block::DEPTH].texture.Get(), block.inputs[Block::RECEIVER_NORMAL].texture.Get(), block.noise.texture.Get()};
+        const std::array trace_inputs = {block.inputs[Block::DEPTH].texture.Get(), block.noise.texture.Get()};
         for (size_t index = 0u; index < trace_inputs.size(); ++index) {
           rendering::d3d12_bridge::Check(bridge.device11->CreateShaderResourceView(trace_inputs[index], nullptr, &block.trace_views[index]), "Create trace input view");
         }
@@ -514,6 +523,35 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         reflections::Finish(false, true);
         LogLight(reshade::log::level::warning, "Reflection preparation failed; the composite keeps environment lighting: ", error.what());
       }
+      // Import shareable engine normal and object velocity targets directly on
+      // D3D12 (falling back to a copy only if not created shareable).
+      const auto import_engine_srv = [&](ID3D11ShaderResourceView* srv, Block::ImportedTarget* cache) {
+        if (srv == nullptr) return false;
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        srv->GetResource(&resource);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        if (FAILED(resource.As(&texture))) return false;
+        if (cache->source == texture && cache->shared.resource != nullptr) return true;
+        D3D11_TEXTURE2D_DESC desc = {};
+        texture->GetDesc(&desc);
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
+        srv->GetDesc(&srv_desc);
+        const auto shared_tex = rendering::d3d12_bridge::SharedImage::CanImport(desc, D3D11_BIND_SHADER_RESOURCE)
+                                    ? rendering::GetOrExportTexture(texture.Get())
+                                    : std::shared_ptr<rendering::SharedTexture>{};
+        cache->shared = rendering::d3d12_bridge::SharedImage(
+            bridge.device11.Get(), bridge.device12.Get(), texture.Get(), desc, D3D11_BIND_SHADER_RESOURCE, shared_tex.get());
+        cache->source = std::move(texture);
+        cache->format = (srv_desc.Format != DXGI_FORMAT_UNKNOWN ? srv_desc.Format : desc.Format);
+        return cache->shared.resource != nullptr;
+      };
+      const bool has_normal = import_engine_srv(reinterpret_cast<ID3D11ShaderResourceView*>(frame.normal.handle), &block.engine_normal);  // NOLINT(performance-no-int-to-ptr)
+      const bool has_motion = import_engine_srv(temporal.motion.object_velocity.Get(), &block.engine_motion);
+      if (!has_normal) throw std::runtime_error("Cannot import engine G-buffer normal for diffuse D3D12 pass");
+      if (block.engine_normal.shared.direct && has_motion && block.engine_motion.shared.direct) {
+        static std::atomic_flag reported_direct = {};
+        LogLightOnce(&reported_direct, reshade::log::level::info, "GT-VBGI: reading shareable engine normal and object motion directly on D3D12");
+      }
       const bool sky_prepared = atmosphere::sky::Prepare(&bridge);
       const uint32_t next_slot = block.history_slot ^ 1u;
       const auto record = [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
@@ -522,6 +560,11 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         const auto shared = [&](Block::Input input) { return compute::ImageView{.resource = block.inputs[input].image.resource.Get()}; };
         const auto image = [](const Microsoft::WRL::ComPtr<ID3D12Resource>& resource) { return compute::ImageView{.resource = resource.Get()}; };
         const auto result = [&](Block::Output output) { return compute::ImageView{.resource = block.outputs[output].image.resource.Get()}; };
+        const compute::ImageView normal_view = {.resource = block.engine_normal.shared.resource.Get(), .format = block.engine_normal.format};
+        const compute::ImageView motion_view = (has_motion
+                                                    ? compute::ImageView{.resource = block.engine_motion.shared.resource.Get(), .format = block.engine_motion.format}
+                                                    : compute::ImageView{.resource = block.empty_motion.image.resource.Get()});
+        block.retained_engine_inputs[dispatch.slot_index] = {normal_view.resource, motion_view.resource};
         auto* geometry_texels = block.inputs[Block::GEOMETRY].image.resource.Get();
         compute::Transition(dispatch.commands, geometry_texels, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
         compute::Transition(dispatch.commands, block.geometry.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -550,7 +593,7 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         const auto traced = [&](size_t index) { return compute::ImageView{.resource = block.trace[index].image.resource.Get()}; };
         pass(Block::TEMPORAL,
              std::array{shared(Block::DEPTH), traced(0u), traced(1u), traced(2u),
-                        image(held[0]), image(held[1]), image(held[2]), image(held[3]), shared(Block::RECEIVER_MOTION), shared(Block::RECEIVER_NORMAL)},
+                        image(held[0]), image(held[1]), image(held[2]), image(held[3]), motion_view, normal_view},
              std::array{image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3]),
                         image(block.denoiser_images[0]), image(block.denoiser_images[1]), image(block.denoiser_images[2]),
                         image(block.denoiser_images[3]), image(block.denoiser_images[4])});
@@ -571,7 +614,7 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         }
         pass(Block::DENOISER_OUTPUT,
              std::array{image(block.denoiser_images[5]), image(averaged[0]), image(averaged[1]), image(averaged[2]), image(averaged[3]),
-                        shared(Block::RECEIVER_NORMAL), image(block.denoiser_images[6])},
+                        normal_view, image(block.denoiser_images[6])},
              std::array{result(Block::RESULT), result(Block::DIRECTION), result(Block::OCCLUSION_DIRECTION)});
         dispatch.Mark("result");
         rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_output", block.outputs[Block::RESULT].image.resource.Get(), D3D12_RESOURCE_STATE_COMMON);
@@ -590,6 +633,12 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         return true;
       };
       const auto hand_off = [&]() {
+        if (!block.engine_normal.shared.direct && block.engine_normal.shared.texture != nullptr) {
+          context->CopyResource(block.engine_normal.shared.texture.Get(), block.engine_normal.source.Get());
+        }
+        if (has_motion && !block.engine_motion.shared.direct && block.engine_motion.shared.texture != nullptr) {
+          context->CopyResource(block.engine_motion.shared.texture.Get(), block.engine_motion.source.Get());
+        }
         context->UpdateSubresource(history_constants.Get(), 0u, nullptr, &reprojection, 0u, 0u);
         context->CSSetConstantBuffers(1u, 1u, history_constants.GetAddressOf());
         const std::array exposures = {sky_light.Get(), recorded_exposure.Get()};
@@ -619,11 +668,14 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
           outputs[1u + block.inputs.size() + index] = (reflections_prepared ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(reflection_hand_off.outputs[index])}
                                                                             : fallback_outputs[block.inputs.size() + index]);
         }
+        for (size_t index = 1u + block.inputs.size() + reflection_hand_off.outputs.size(); index < outputs.size(); ++index) {
+          outputs[index] = fallback_outputs[index - 1u];
+        }
         DispatchLightPass(cmd_list, &source_pass, constants, inputs, outputs, frame.width, frame.height);
         const auto trace_view = [&](size_t index) { return reshade::api::resource_view{reinterpret_cast<uintptr_t>(block.trace_views[index].Get())}; };
         const auto trace_target = [&](size_t index) { return reshade::api::resource_view{reinterpret_cast<uintptr_t>(block.trace[index].uav.Get())}; };
         DispatchLightPass(cmd_list, &trace_pass, constants,
-                          {trace_view(0u), trace_view(1u), trace_source.view, trace_view(2u)},
+                          {trace_view(0u), frame.normal, trace_source.view, trace_view(1u)},
                           {trace_target(1u), trace_target(0u), diagnostic.uav, trace_target(2u)}, width, height);
       };
       if (history_constants != nullptr

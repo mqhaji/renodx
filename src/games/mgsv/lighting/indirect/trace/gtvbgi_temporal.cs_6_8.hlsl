@@ -40,7 +40,7 @@ Texture2D<float4> previous_history : register(t4);
 Texture2D<float4> previous_receiver : register(t5);
 Texture2D<float4> previous_direction : register(t6);
 Texture2D<float4> previous_occlusion_direction : register(t7);
-// At lighting resolution: the object motion and normal at each lighting pixel's receiver.
+// Full-resolution engine object motion and G-buffer normal.
 Texture2D<float4> receiver_motion : register(t8);
 Texture2D<float4> receiver_normal : register(t9);
 RWTexture2D<float4> history_output : register(u0);
@@ -73,7 +73,6 @@ cbuffer DenoiserConstants : register(b2) {
   const float4 current = trace_result.Load(int3(lighting_pixel, 0));
   const float4 current_direction = trace_direction.Load(int3(lighting_pixel, 0));
   const float4 current_occlusion_direction = trace_occlusion_direction.Load(int3(lighting_pixel, 0));
-  const float4 object_motion = receiver_motion.Load(int3(lighting_pixel, 0));
   const bool denoise = (denoiser_flags & 2u) == 0u;
 
   // 1. The receiver the trace placed at this lighting pixel (the application
@@ -81,6 +80,11 @@ cbuffer DenoiserConstants : register(b2) {
   const float scale = max(CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR, 1.0);
   const uint2 size = uint2(buffer_width, buffer_height);
   const int2 pixel = min(int2(floor((float2(lighting_pixel) + 0.5) * scale)), int2(size) - 1);
+  uint motion_width, motion_height;
+  receiver_motion.GetDimensions(motion_width, motion_height);
+  const float4 object_motion = (motion_width == buffer_width && motion_height == buffer_height)
+                                   ? receiver_motion.Load(int3(pixel, 0))
+                                   : 0.0;
   const float depth = depth_buffer.Load(int3(pixel, 0)).x;
   const float z = LinearZ(depth);
   const bool usable = depth > 0.0 && z > 0.0 && z < 1.0e6 && HasDiffuseGI(current) && HasAmbientVisibility(current);
@@ -89,7 +93,7 @@ cbuffer DenoiserConstants : register(b2) {
   // and motion are already in registers.
   if (denoise) {
     // Normals facing away from the camera are mirrored across the view vector, matching trace and output.
-    float3 normal = DecodeNormal(receiver_normal.Load(int3(lighting_pixel, 0)).xyz);
+    float3 normal = DecodeNormal(receiver_normal.Load(int3(pixel, 0)).xyz);
     const float3 surface_view = normalize(-ViewPos(float2(pixel), z));
     normal -= 2.0 * min(dot(normal, surface_view), 0.0) * surface_view;
     float3 world_normal = normalize(mul(view_to_world, float4(normal, 0.0)));

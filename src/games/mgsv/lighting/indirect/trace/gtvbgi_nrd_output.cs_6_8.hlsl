@@ -22,7 +22,7 @@ Texture2D<float4> history : register(t1);
 Texture2D<float4> history_receiver : register(t2);
 Texture2D<float4> history_direction : register(t3);
 Texture2D<float4> history_occlusion_direction : register(t4);
-// At lighting resolution: each lighting pixel's receiver.
+// Full-resolution G-buffer normal, read directly at each lighting pixel's receiver.
 Texture2D<float4> receiver_normal : register(t5);
 Texture2D<float4> denoised_direction : register(t6);
 RWTexture2D<float4> result_output : register(u0);
@@ -67,7 +67,7 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   const float3 gradient = mul(denoised_direction.Load(int3(lighting_pixel, 0)).xyz, (float3x3)view_to_world) * (luminance / signal.x);
   const float scale = max(CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR, 1.0);
   const int2 pixel = min(int2(floor((float2(lighting_pixel) + 0.5) * scale)), int2(buffer_width, buffer_height) - 1);
-  float3 normal = DecodeNormal(receiver_normal.Load(int3(lighting_pixel, 0)).xyz);
+  float3 normal = DecodeNormal(receiver_normal.Load(int3(pixel, 0)).xyz);
   // The direction to the camera does not depend on the depth, which can
   // overflow the receiver image's half floats far away.
   const float3 surface_view = normalize(-ViewPos(float2(pixel), 1.0));

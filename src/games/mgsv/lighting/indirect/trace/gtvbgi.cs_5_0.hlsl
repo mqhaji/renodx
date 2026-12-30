@@ -60,7 +60,7 @@
 #define AO_SURFACE_SLOPE 0.25
 
 Texture2D<float4> depth_buffer : register(t0);
-// At lighting resolution: the normal of each lighting pixel's receiver.
+// Full-resolution G-buffer normal, read directly at each lighting pixel's receiver.
 Texture2D<float4> receiver_normal : register(t1);
 // Linear, pre-exposed outgoing radiance of each full-resolution pixel.
 Texture2D<float4> source_radiance : register(t2);
@@ -218,7 +218,7 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
   // when it faces away; this changes smoothly, unlike flipping the whole
   // normal.
   const float2 pixel = float2(receiver_pixel);
-  float3 normal = DecodeNormal(receiver_normal.Load(int3(ao_pixel, 0)).xyz);
+  float3 normal = DecodeNormal(receiver_normal.Load(int3(receiver_pixel, 0)).xyz);
   const float3 surface_position = ViewPos(pixel, z);
   const float3 surface_view = normalize(-surface_position);
   normal -= 2.0 * min(dot(normal, surface_view), 0.0) * surface_view;

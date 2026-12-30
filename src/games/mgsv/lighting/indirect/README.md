@@ -44,7 +44,7 @@ Enhanced needs all of these, and a red note names the missing one:
 | [passes.hpp](passes.hpp) | The D3D11 passes, their layout and images |
 | [ambient_diffuse.hpp](ambient_diffuse.hpp) | Copies of the game's ambient inputs, and the light probes' direction target |
 | [source_preparation.hpp](source_preparation.hpp), [CopyBuffer_0xD71E843E.ps_5_0.hlsl](CopyBuffer_0xD71E843E.ps_5_0.hlsl) | The light each surface sends out, written beside the game's diffuse copy |
-| [trace/gtvbgi_source.cs_5_0.hlsl](trace/gtvbgi_source.cs_5_0.hlsl) | Adds the previous frame's bounce light to the source, and hands depth, normals, motion and materials to D3D12 |
+| [trace/gtvbgi_source.cs_5_0.hlsl](trace/gtvbgi_source.cs_5_0.hlsl) | Adds the previous frame's bounce light to the source, and hands depth, geometry constants, and reflection inputs to D3D12 (shareable engine normals and object motion are imported directly) |
 | [trace/gtvbgi.cs_5_0.hlsl](trace/gtvbgi.cs_5_0.hlsl) | The search |
 | [trace/gtvbgi_temporal.cs_6_8.hlsl](trace/gtvbgi_temporal.cs_6_8.hlsl) | The average over frames, fused with NRD's diffuse input packing |
 | [trace/gtvbgi_nrd_output.cs_6_8.hlsl](trace/gtvbgi_nrd_output.cs_6_8.hlsl) | NRD's result packed as the trace's |

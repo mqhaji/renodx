@@ -241,6 +241,7 @@ struct ImageView {
   ID3D12Resource* resource = nullptr;
   UINT mip = 0u;
   UINT mips = 1u;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 };
 
 // Records one pass: width x height threads in groups of 8 x 8 (one group for
@@ -255,7 +256,7 @@ inline void DispatchPass(ID3D12Device* device, ID3D12GraphicsCommandList* comman
   for (size_t index = 0u; index < inputs.size(); ++index) {
     const auto& input = inputs[index];
     const auto description = input.resource->GetDesc();
-    const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = description.Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MostDetailedMip = input.mip, .MipLevels = input.mips}};
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = (input.format != DXGI_FORMAT_UNKNOWN ? input.format : description.Format), .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MostDetailedMip = input.mip, .MipLevels = input.mips}};
     device->CreateShaderResourceView(input.resource, &view, frame->Cpu(first + static_cast<UINT>(index)));
     for (UINT mip = input.mip; mip < input.mip + input.mips; ++mip) {
       Transition(commands, input.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, mip);
