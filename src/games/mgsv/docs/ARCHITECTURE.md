@@ -32,7 +32,7 @@ Each feature's folder is described by the guide in it. This table covers the res
 | `rendering/inputs.hpp` | The selected device and swap chain, and the G-buffer and motion views kept from the game's draws |
 | `rendering/producer_records.hpp` | Records of the camera, motion, diffuse copy, light source and material table, in the order the game submits them |
 | `rendering/camera_state.hpp` | The camera each scene was set up with, and the previous one that passes reproject against |
-| `rendering/surface_record.hpp` | The water's depth and motion, which the river draws leave for reconstruction |
+| `rendering/surface_record.hpp` | FP32 surface depth and flow written by rivers (Enhanced) and the Fourier ocean (whenever reconstruction is on) for reconstruction |
 | `rendering/submission.hpp` | Cuts a recorded command list where a feature schedules a job, and runs the job when the game executes the list |
 | `rendering/d3d11_state.hpp`, `rendering/d3d11_resources.hpp`, `rendering/live_shaders.hpp` | Saved and restored D3D11 state, the images, samplers and compute shaders that the added passes set up alike, and live shader swaps |
 | `rendering/game_shader_common.hlsli`, `rendering/geometry.hlsli`, `rendering/depth_trace.hlsli` | The constants and library functions the game's pixel shaders share, position reconstruction, and the depth-pyramid ray march of the reflections and the water |

@@ -42,7 +42,7 @@ These are saved outside the presets, so Preset Off and Reset All leave them as t
 - **Generated Frames** is how many frames are shown for each of the game's. A value above what the DLLs report (`numFramesToGenerateMax`) gives that maximum.
 - **NVIDIA Reflex** holds each frame's start until the GPU needs the frame, so less time passes between input and display. On + Boost also asks the driver to keep the GPU's clocks high. The control is hidden on other GPUs and grayed where the driver does not run Reflex.
   - Without frame generation it runs through NVAPI on the game's D3D11 device.
-  - After a start with NVIDIA DLSS it runs through Streamline. While frames are generated it is On and grayed, because the generator needs it.
+  - After a start with NVIDIA DLSS it runs through Streamline. While frames are generated `Off` is disabled, while `On` and `On + Boost` remain selectable because the generator requires Reflex active.
   - It does not run after a start with AMD FSR, and a red note says so.
 - **Debug View** draws AMD's marks, after a start with AMD FSR. Inputs shows what the generator reads and builds.
 
@@ -51,7 +51,7 @@ These are saved outside the presets, so Preset Off and Reset All leave them as t
 Every frame generation SDK generates and paces inside a D3D12 swap chain it creates, a window takes one flip swap chain, and MGSV presents through D3D11. So the game gets a stand-in:
 
 1. **The stand-in** (`stand_in.hpp`). The mod hooks DXGI's `IDXGIFactory::CreateSwapChain` at the game's device creation. It reads the function's address from the DXGI file on disk, so the hook sits below ReShade's and any other on the method table. The hook returns a swap chain object of the mod's, which ReShade wraps and the engine uses like any other. Its one back buffer is a D3D11 texture shared with the mod's D3D12 device.
-2. **Present.** The stand-in signals a D3D11 fence and flushes. A D3D12 queue waits for it, copies the texture into the output swap chain and presents with the game's sync interval, allowing tearing without vertical sync. The next frame's D3D11 work waits on that queue, because it draws into the textures the queue reads.
+2. **Present.** The stand-in signals a D3D11 fence and flushes. A D3D12 queue waits for it, copies the texture into the output swap chain and presents with a snapshotted engine frame ID and the game's sync interval (clamped to `1` for Streamline), allowing tearing without vertical sync. The next frame's D3D11 work waits on that queue, because it draws into the textures the queue reads.
 3. **The output swap chain** is the provider's, on the game's window. Without the provider's DLLs it is a plain D3D12 one, and if D3D12 fails a D3D11 one; neither generates.
 4. **The generator's inputs.** Reconstruction publishes each scene's depth, motion and camera (`reconstruction/presented_scene.hpp`), the textures the upscalers read. A frame without a reconstructed scene, such as a loading screen, turns generation off for that frame, and history starts again at the next scene. On the first frame after a restart AMD shows the real frame twice.
 5. **The UI**, below.
@@ -72,13 +72,13 @@ AMD's contexts take one call at a time, so one mutex covers a whole Present, res
 
 ### NVIDIA DLSS (`dlss.hpp`)
 
-Streamline starts when the stand-in creates its output. The presentation queue and swap chain are created through Streamline's objects, and every other call goes to D3D12's and DXGI's, as its manual hooking asks. At each Present the mod gives Streamline the camera, each matrix transposed to its row-vector layout, and tags depth, motion and the image without the UI. Nothing is copied: Streamline reads the textures inside Present, and the queue waits on its fence before the D3D11 device may draw into them again. It shuts down after its swap chain is released, unless the upscaler still uses it; `sl.interposer.dll` stays loaded until the process ends.
+Streamline starts when the stand-in creates its output. The presentation queue and swap chain are created through Streamline's objects, and every other call goes to D3D12's and DXGI's, as its manual hooking asks. Before the first `SetOptions`, the generator queries `numFramesToGenerateMax`, `bIsDynamicMFGSupported` and `minWidthOrHeight`. Generation pauses while the engine reports `loading` or `faded_out` (retaining resources), guards duplicate per-frame `set_constants` calls, and registers a non-blocking `onErrorCallback` to report async Present API errors. At each Present the mod gives Streamline the camera, each matrix transposed to its row-vector layout, and tags depth, motion and the image without the UI. Nothing is copied: Streamline reads the textures inside Present, and the queue waits on its fence before the D3D11 device may draw into them again. It shuts down after its swap chain is released, unless the upscaler still uses it; `sl.interposer.dll` stays loaded until the process ends.
 
 ### Reflex (`reflex.hpp`)
 
 **The game's frame.** `GameFrame::EnterFrame` reads input, the frame's jobs simulate, and `Render::BuildRenderingALL` records the command lists. `DgDx11::Kick` executes them early in the next frame and wakes the presenting thread. `engine/game_frame.hpp` hooks the three and numbers the frames; Streamline's frame tokens use the same numbers.
 
-**Sleep and markers.** The sleep runs before `EnterFrame`, and the simulation start marker follows it. Simulation end and submission start are at `BuildRenderingALL`. Submission end and present start come together just before the Present, because `Kick` wakes the presenting thread before it returns. Each marker carries its frame's number, so the last ones come during the next frame. Sleep and markers are sent also while Reflex is Off, as NVIDIA's guides ask. DLSS generates only for frames that started with Reflex running, since Streamline reports an error for others.
+**Sleep and markers.** The sleep runs before `EnterFrame`, and the simulation start marker follows it. Simulation end is marked at `BUILD_END` and render submit start at `KICK`. Submission end and present start come together just before the Present, using the snapshotted frame ID for that Present. Each marker carries its frame's number, so the last ones come during the next frame. Sleep and markers are sent also while Reflex is Off, as NVIDIA's guides ask. `slReflexSetOptions` preserves `idThread` for PC Latency Stats. DLSS generates only for frames that started with Reflex running, since Streamline reports an error for others.
 
 **Latency tools** follow the frames through PC Latency Stats. Through Streamline, a thread receives its ping message and the next frame sends the ping marker. Through NVAPI, the mod writes the same events itself (`pcl_stats.hpp`), with a ping every 100 to 300 ms while a tool listens and the game has focus. A left click sends Reflex's flash marker.
 
@@ -90,12 +90,12 @@ Streamline starts when the stand-in creates its output. The presentation queue a
 
 ### Motion blur
 
-A generated frame shows the blur of the frames around it, and each frame is shown for a shorter time, so the blur would look longer. As NVIDIA's guide asks, the motion blur shader halves its strength while generated frames are shown (`frame_generation` in `shared.h`).
+A generated frame shows the blur of the frames around it, and each frame is shown for a shorter time, so the blur would look longer. The motion blur shader scales its shutter by `1/N`, where `N` is the total number of frames presented per game frame (`frame_generation` in `shared.h`: `1` while off, `2` at 2x, `3` at 3x, `4` at 4x, and so on).
 
 ## Decisions
 
 - **A D3D12 swap chain behind a stand-in.** No provider documents a D3D11 path. The stand-in sits behind ReShade, whose factory order allows that, and answers the frame-latency calls itself, because Streamline forbids forwarding them. Two alternatives were kept only in case it failed: running the generator alone and presenting ourselves, and a second window over the game's.
-- **Motion blur is halved, not turned off**, because NVIDIA's guide asks for that and it keeps the game's look.
+- **Motion blur scales by `1/N` presented frames**, matching each frame's shorter display interval across 2x and Multi Frame Generation while keeping the game's look.
 - **AMD's default pacing.** Measured on the swap chain's presents, it spaces real and generated frames evenly and releases the game at even intervals. AMD's alternative tuning (a 0.75 ms margin with a 0.9 variance factor) was less even.
 - **Streamline's swap chain stays while Frame Generation is Off** after a start with NVIDIA DLSS, so it can be turned on again without a restart. NVIDIA's checklist asks to recreate the swap chain without it. The price is a little GPU time; a start with Off removes it.
 - **Generation continues under menus.** The pause menu and the iDroid still render the scene.

@@ -18,7 +18,7 @@ SDK files and versions are in the [FSR guide](fsr/README.md), and the device, qu
 | Control | Behavior | Default |
 |---|---|---|
 | Temporal Reconstruction | Off (the game's FXAA), Analytical TAA, FSR, NVIDIA DLSS | FSR |
-| DLSS Model | Presets E, F and J to M, where the DLL supports them (Streamline no longer offers A to D). An unavailable one falls back to the DLL's default | F |
+| DLSS Model | Presets E, F and J to M, where the DLL supports them (Streamline no longer offers A to D). An unavailable one falls back to Preset K | K |
 | Upscaling Quality | Auto, Native, Quality, Balance, Performance, Ultra Performance; for FSR and DLSS on the supported executable | Auto |
 | TAA Clip Tightness | From broad history bounds to a tighter cross-shaped neighborhood | `0.50` |
 | TAA History Clip Strength | How strongly history is held to the current colors | `1.00` |
@@ -110,7 +110,8 @@ The game encodes motion for an 8-bit image: B and A map -64..64 render pixels to
 - The G-buffer pair writes object motion. The camera-velocity port writes the composed image: camera motion from depth, replaced by object motion under the mask.
 - Input and reflection preparation read object pixels from the object image, and the composed image only where camera motion cannot be computed from depth.
 - Motion from behind the camera plane is written as none. Motion longer than twice the larger render dimension is shortened to that, which still points off screen.
-- Motion blur's tile pass and velocity bake read either form and apply the game's 64-pixel limit, so the blur looks as before. Nothing else in the engine reads the composed image.
+- **Motion blur's tile pass and velocity bake** read either form and apply the game's 64-pixel limit. `MotionBlurBakeVelocityDepth` samples render-size velocity at the jittered coordinate and subtracts the projection jitter from `m_cameraCenterOffset` before scaling to output pixels, so static scenes do not blur from camera jitter. `MotionBlurMcGuire` scales the shutter by `1/N`, where `N` is the total number of frames presented per game frame.
+- **Water surface depth and flow.** Rivers (on Enhanced) and the Fourier ocean (whenever reconstruction is on, on both Enhanced and Vanilla Water) write FP32 reverse-Z depth to `surface_record` using `[earlydepthstencil]`, and `prepare_reconstruction.cs_5_0.hlsl` writes that depth into the shared depth input so upscalers, frame generation and `temporal_depth` see water instead of the bed or sky plane behind it. River pattern flow is gated immediately on `pause_mask` and scroll updates while keeping water depth active.
 
 **Exact previous positions.** The two character-motion vertex shaders multiply a previous model-to-world matrix (b2 c12-c15) by a previous world-to-clip matrix (c16-c19) in single precision, which loses subpixels at large world coordinates. The constant upload combines the two in double precision and sends the result with an identity. It applies only where that vertex and pixel shader pair is bound at the verified upload, since the same registers mean other things in lighting shaders. It stays on with reconstruction Off.
 
@@ -123,7 +124,7 @@ The engine sizes every post pass from its render size. The mod leaves that as it
 - **What is enlarged.** Depth of field, motion blur's color work, grading and UI. Geometry, lighting and the game's reflections stay at render size, and search reaches convert from output to render pixels. A draw qualifies by its scene, its viewport and the images it reads; matching sizes or a stale binding are not enough, because the game uses the same shaders and pooled textures for small captures such as the 512 x 512 rain map.
 - **All or nothing.** A draw's targets, depth, rectangles and constant buffers are checked before anything changes. A rejected draw leaves the images, the bindings and the producer roles as they were.
 - **UI.** Draws of the 2D renderer, and the outline of marked enemies (`tpp3dfw_TargetMaker`), which is a skinned mesh drawn over the finished image. The 2D renderer's normal, normal-encoding and roughness blends write packed data and are not UI. UI can record before the tonemap on another worker, or without a new scene, as on loading screens; both reach the scene's allocation.
-- **Depth and stencil.** On reconstructed upscaled frames, `temporal_depth.cs_5_0.hlsl` builds output-size geometry depth inside Block 2's D3D12 submission from the shared render-size depth, unjittered motion and previous output-size depth (keeping the best current-frame depth in the 3x3 render neighborhood at edges); `post_depth_align` remains only for fill-only and fallback frames. UI depth takes one fullscreen draw and the stencil eight masked ones, so all bits survive.
+- **Depth and stencil.** On reconstructed upscaled frames, `temporal_depth.cs_6_8.hlsl` builds output-size geometry depth inside Block 2's D3D12 submission from the shared render-size depth, unjittered motion and previous output-size depth (reprojecting along the foreground reverse-Z neighbor at edges, skipping flat-depth waves with `WaveActiveAnyTrue`, and guarding against non-finite depth); `post_depth_align` remains only for fill-only and fallback frames. `encode_reconstruction.cs_6_8.hlsl` uses the static bilinear clamp sampler for upscaled alpha and guards linear output and alpha against non-finite values and FP16 overflow. UI depth takes one fullscreen draw and the stencil eight masked ones, so all bits survive.
 - **Constants.** Size fields come from one immutable set per reduction level. Values that change on the GPU's timeline are adjusted there with a small compute pass, because a buffer's address does not prove its contents. Depth-of-field sprites come in many small batches, so [post_sprite](output_size/post_sprite.vs_5_0.hlsl), a port of their vertex shader, reads the shared constants instead.
 - **Bloom** keeps its 246x138 working region ([bloom](../postprocess/bloom/README.md)).
 - **Lens flares** (`0x93A0C8D8`) draw into a separate half-size layer that keeps its role between frames, because another worker may record its copy before the flares draw.
@@ -142,7 +143,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 
 **DLSS** runs through NVIDIA's Streamline. It needs `sl.interposer.dll`, `sl.common.dll` and `sl.dlss.dll` from `bin/x64` of the [Streamline SDK 2.14.16 release](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), and `nvngx_dlss.dll`, beside the game executable. The addon does not bundle them. It receives the shared 1x1 `R32_FLOAT` `exposure` texture (`true_exposure / SCENE_SCALE` when post-scene exposure is active, `1.0` otherwise) with automatic exposure off, pre-exposure `1.0`, and no sharpening.
 
-- One Streamline instance serves the upscaler (viewport 1) and DLSS Frame Generation (viewport 0) ([dlss/streamline.hpp](dlss/streamline.hpp)), with frame tokens from the engine's frame numbers. While frame generation holds no swap chain of Streamline's, the mod hands each Present to Streamline's bookkeeping itself.
+- One Streamline instance serves the upscaler (viewport 1) and DLSS Frame Generation (viewport 0) ([dlss/streamline.hpp](dlss/streamline.hpp)), with frame tokens from the engine's frame numbers and duplicate per-frame `set_constants` calls guarded. When projection column 0 is negative, `cameraViewToClip` and `clipToCameraView` negate column 0 so they match `GetPose()`'s left-handed screen-right basis. While frame generation holds no swap chain of Streamline's, the mod hands each Present to Streamline's bookkeeping itself.
 - Streamline makes the feature for its optimal render size and takes nothing larger, so the render size is that size rounded down to even.
 - Its warning that VRAM is over budget comes after DLSS has run, so that evaluation counts as a success.
 
@@ -161,7 +162,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 - **Our motion encoding, because rounding was visible.** Slow characters wobbled, clearest on the idle character of the title screen. The two causes were the 8-bit encoding and single-precision previous positions; both fixes are needed.
 - **No motion vectors for particles, rain or grass.** A prototype redrew every particle draw into the motion image. Upscaled and generated frames measured the same with and without it, in rain and with flies, and it cost far more than it could give back.
 - **No reactive masks or sharpening; explicit exposure texture for post-scene exposure.** Both DLSS and FSR receive the shared 1x1 `R32_FLOAT` exposure texture (`true_exposure / SCENE_SCALE` while post-scene exposure is active, `1.0` otherwise) with automatic exposure off and pre-exposure `1.0`, and output encoding multiplies by that same factor once. FSR automatic exposure and `preExposure`-only were tested and dropped because the explicit exposure texture matched closer with less chroma shift. Rain and particles hold up without reactive masks, which stay an option for later.
-- **DLSS model F by default**, for speed. NVIDIA marks it as deprecated, so choose again when the DLLs are updated. The FSR version is AMD's choice.
+- **DLSS model K by default**, replacing deprecated Preset F. The FSR version is AMD's choice.
 - **The D3D12 work does not overlap the game's.** Running the depth and stencil copies beside it needs an explicit D3D11 flush that costs more than the overlap gains.
 - **Dropped:** separate jitter scales, other motion signs and sampling with jitter off, which served only to find the two causes above.
 
@@ -176,7 +177,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 
 Follow the [build notes](../README.md#build-and-deploy). These cover reconstruction; the [lighting guide](../lighting/indirect/README.md#build-and-gameplay-checks) covers its history and filtering.
 
-1. Fresh defaults are FSR, Auto and DLSS F. Presets do not change reconstruction, and Off restores FXAA and the projection without a shift.
+1. Fresh defaults are FSR, Auto and DLSS K. Presets do not change reconstruction, and Off restores FXAA and the projection without a shift.
 2. With TAA or FSR, and Frame Generation Off or on AMD FSR, Streamline is not loaded.
 3. Compare still detail, characters, hair, foliage, wires, camera motion, binoculars, cuts, menus, fog, rain, bright moving lights, skin, depth of field, motion blur and night vision. Tell wobble apart from ghost trails.
 4. Go through every method, quality and DLSS model, and start once with DLSS Auto saved. Cancel a switch, remove a DLL, resize the window, load a save.

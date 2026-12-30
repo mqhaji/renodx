@@ -37,6 +37,7 @@ Scope: `src/games/mgsv/**`. These rules add to the [root guidance](../../../AGEN
 - Feature headers must not depend on `addon.cpp`'s anonymous namespace or its hidden globals. Preserve contributor copyright and research attribution when combining files.
 - Keep MGSV work inside the game folder and local development tools. Do not change shared RenoDX code, global build files, `.gitmodules` or submodule registrations. Configure NRD through its public API, and keep bundled third-party files unchanged.
 - Keep scene and lighting data reusable across graphics APIs, and native API objects in backend code. Use RenoDX's `utils::gpu_fence` and the [D3D12 bridge](docs/ARCHITECTURE.md#d3d12-bridge) for work on D3D12.
+- Target Shader Model 6.8 (`*.cs_6_8.hlsl`) for D3D12 compute passes and take advantage of its features directly; do not maintain pre-SM 6.8 fallbacks for D3D12 passes.
 - Keep logs to useful changes, failures and recovery: no per-frame success messages or repeated warnings.
 
 ## Settings and defaults
