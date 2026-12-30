@@ -48,7 +48,7 @@ Enhanced needs all of these, and a red note names the missing one:
 | [trace/gtvbgi.cs_5_0.hlsl](trace/gtvbgi.cs_5_0.hlsl) | The search |
 | [trace/gtvbgi_temporal.cs_6_8.hlsl](trace/gtvbgi_temporal.cs_6_8.hlsl) | The average over frames |
 | [trace/gtvbgi_nrd_inputs.cs_6_8.hlsl](trace/gtvbgi_nrd_inputs.cs_6_8.hlsl), [trace/gtvbgi_nrd_output.cs_6_8.hlsl](trace/gtvbgi_nrd_output.cs_6_8.hlsl) | The denoiser's inputs, and its result packed as the trace's |
-| [compose/gtvbgi_add.cs_5_0.hlsl](compose/gtvbgi_add.cs_5_0.hlsl) | Applies AO and bounce light, and measures how open the sky is over each surface for the reflections |
+| [compose/gtvbgi_add.cs_5_0.hlsl](compose/gtvbgi_add.cs_5_0.hlsl) | Applies AO and bounce light, exports per-pixel bent normal and AO (`bent_ao`), and measures macro sky openness over each surface for reflections |
 | [reprojection.hlsli](reprojection.hlsli), [signal_exposure.hlsli](signal_exposure.hlsli), [indirect_diffuse.hlsli](indirect_diffuse.hlsli) | Where a surface was in the previous frame, the exposure then and now, and the packing of the result |
 
 Shader callbacks are registered in [shaders.hpp](../../shaders.hpp), [materials/capture.hpp](../../materials/capture.hpp) records the materials that bake a cube map into albedo, and [producer_records.hpp](../../rendering/producer_records.hpp) publishes camera, motion, source and material tables in submission order.

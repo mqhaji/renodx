@@ -131,7 +131,7 @@ float4 WholeMapLevel(float2 toward_light, uint texels) {
     const float4 whole = WholeMapLevel(u, whole_texels);
     const float2 texel = TerrainShadowTexel(whole, u, line_start + last * grid.z * u);
     if (all(texel >= 0.0) && all(texel <= whole_texels - 1.0)) {
-      const float2 top = whole_map_level.SampleLevel(linear_clamp, (texel + 0.5) / whole_texels, 0.0);
+      const float2 top = SampleTerrainShadow(whole_map_level, linear_clamp, texel, float(whole_texels));
       if (top.x > 0.5 * TERRAIN_SHADOW_NONE) {
         past_end = float2(top.x - last * climb, last + top.y / grid.z);
       }

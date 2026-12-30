@@ -48,36 +48,19 @@ ParticleOutput main(RaindropInput input) {
   particle.rgb = GammaDecode(particle.rgb);
   particle *= input.color;
 
+  // Mod edit.
+  const bool shows_sky = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && sky_level.Load(int3(0, 0, 0)).a > 0.5;
   // The lamps, and an electric spark at the camera (NGetSparkLightParam).
   const float4 params = g_psMaterial.m_materials[0];  // x: diffuse scale. y: specular power. z: specular scale.
   const float4 spark = g_psMaterial.m_materials[5];   // xyz: position. w: range.
   const float3 to_spark = spark.xyz - world_position;
   const float3 spark_light = g_psMaterial.m_materials[6].xyz * g_psMaterial.m_materials[6].w * saturate(1.0 - dot(to_spark, to_spark) / (spark.w * spark.w));
-  float3 diffuse = 1.0;
-  float3 specular = spark_light * GetRaindropLightFactors(normal, normalize(world_position + eye_direction), eye_direction, params.y).y * params.z;
-  float3 near_lamps = GetPointLight(2, world_position, 0.01) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
-  [unroll]
-  for (int i = 0; i < 2; ++i) {
-    const float3 lamp_light = GetPointLight(i, world_position, 0.01) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
-    const float2 factors = GetRaindropLightFactors(normal, normalize(g_psLight.m_lightParams[2 + 2 * i].xyz - world_position), eye_direction, params.y);
-    diffuse += lamp_light * factors.x;
-    specular += lamp_light * factors.y * params.z;
-    near_lamps += lamp_light;
-  }
-  // NAddThreeLights, NCalcOutputColorTppLiquid
-  particle.rgb *= min(diffuse * params.x, 0.5) + min(specular, 1.0);
-  near_lamps /= max(max(near_lamps.x, near_lamps.y), max(near_lamps.z, 0.001));
-  particle.rgb /= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
-
-  // NCalcCubemapColor
-  const float3 fresnel_shape = g_psMaterial.m_materials[1].zyx;  // x: bias. y: power. z: scale.
-  const float cosine = max(dot(-eye_direction, normal), 0.0);
-  const float fresnel = max(fresnel_shape.x + (1.0 - fresnel_shape.x) * pow(abs(1.0 - cosine), fresnel_shape.y), 0.0);
-  const float3 mirror = reflect(eye_direction, normal);
-  const float3 cube = inReflectionTexture.Sample(g_samplerLinear_Wrap, mirror).rgb;
-  // Mod edit.
-  const bool shows_sky = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && sky_level.Load(int3(0, 0, 0)).a > 0.5;
+  const float3 spark_specular = spark_light * GetRaindropLightFactors(normal, normalize(world_position + eye_direction), eye_direction, params.y).y * params.z;
   if (shows_sky) {
+    // Keep only the camera spark on the base sprite; drop_light supplies the
+    // sky and all three lamps so lamps 0-1 are not counted twice and night rain
+    // drops the vanilla diffuse = 1.0 floor.
+    particle.rgb = particle.rgb * min(spark_specular, 1.0) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
     // A drop bends light from the half of the world behind it to the eye.
     float3 drop_light = ReadSky(eye_direction, renodx::math::PI);
     [unroll]
@@ -87,6 +70,28 @@ ParticleOutput main(RaindropInput input) {
     }
     particle.rgb += drop_light * (DROP_COVER * particle.a);
   } else {
+    float3 diffuse = 1.0;
+    float3 specular = spark_specular;
+    float3 near_lamps = GetPointLight(2, world_position, 0.01) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
+    [unroll]
+    for (int i = 0; i < 2; ++i) {
+      const float3 lamp_light = GetPointLight(i, world_position, 0.01) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
+      const float2 factors = GetRaindropLightFactors(normal, normalize(g_psLight.m_lightParams[2 + 2 * i].xyz - world_position), eye_direction, params.y);
+      diffuse += lamp_light * factors.x;
+      specular += lamp_light * factors.y * params.z;
+      near_lamps += lamp_light;
+    }
+    // NAddThreeLights, NCalcOutputColorTppLiquid
+    particle.rgb *= min(diffuse * params.x, 0.5) + min(specular, 1.0);
+    near_lamps /= max(max(near_lamps.x, near_lamps.y), max(near_lamps.z, 0.001));
+    particle.rgb /= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
+
+    // NCalcCubemapColor
+    const float3 fresnel_shape = g_psMaterial.m_materials[1].zyx;  // x: bias. y: power. z: scale.
+    const float cosine = max(dot(-eye_direction, normal), 0.0);
+    const float fresnel = max(fresnel_shape.x + (1.0 - fresnel_shape.x) * pow(abs(1.0 - cosine), fresnel_shape.y), 0.0);
+    const float3 mirror = reflect(eye_direction, normal);
+    const float3 cube = inReflectionTexture.Sample(g_samplerLinear_Wrap, mirror).rgb;
     particle.rgb = (particle.rgb + cube * cube / CUSTOM_POST_SCENE_EXPOSURE_SCALE * fresnel * fresnel_shape.z * particle.a) * (1.0 + near_lamps);
   }
 

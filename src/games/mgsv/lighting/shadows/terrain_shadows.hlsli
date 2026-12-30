@@ -32,6 +32,22 @@ float2 TerrainShadowTexel(float4 level, float2 toward_light, float2 world_xz) {
   return float2(dot(offset, toward_light), dot(offset, float2(-toward_light.y, toward_light.x)));
 }
 
+// Bilinearly samples a terrain shadow level while ignoring TERRAIN_SHADOW_NONE
+// sentinel texels so -1e9 never contaminates footprints near map rims.
+float2 SampleTerrainShadow(Texture2D<float2> map, SamplerState linear_clamp, float2 texel, float size) {
+  const float2 clamped = clamp(texel, 0.0, size - 1.0);
+  const float2 base = floor(clamped);
+  const float2 f = clamped - base;
+  const float2 corner = (base + 1.0) / size;
+  const float4 tops = map.GatherRed(linear_clamp, corner);
+  const float4 distances = map.GatherGreen(linear_clamp, corner);
+  const float4 bilinear = float4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+  const float4 weights = bilinear * float4(tops > 0.5 * TERRAIN_SHADOW_NONE);
+  const float weight_sum = dot(weights, 1.0);
+  if (weight_sum <= 1e-6) return float2(TERRAIN_SHADOW_NONE, 0.0);
+  return float2(dot(weights, tops), dot(weights, distances)) / weight_sum;
+}
+
 #ifndef TERRAIN_SHADOW_SWEEP
 
 #include "./pcss.hlsli"
@@ -68,13 +84,13 @@ float TerrainSunVisibility(float3 world_position, SamplerState linear_clamp) {
   if (near_weight < 1.0) {
     const float2 far_texel = TerrainShadowTexel(far_level, light.xy, world_position.xz);
     if (all(far_texel >= 0.0) && all(far_texel <= far_level.w - 1.0)) {
-      const float2 top = terrain_shadow_far.SampleLevel(linear_clamp, (far_texel + 0.5) / far_level.w, 0.0);
+      const float2 top = SampleTerrainShadow(terrain_shadow_far, linear_clamp, far_texel, far_level.w);
       visibility = TerrainShadowVisibility(top, world_position.y, far_level.z, light.z);
     }
   }
   [branch]
   if (near_weight > 0.0) {
-    const float2 top = terrain_shadow_near.SampleLevel(linear_clamp, (near_texel + 0.5) / near_level.w, 0.0);
+    const float2 top = SampleTerrainShadow(terrain_shadow_near, linear_clamp, near_texel, near_level.w);
     visibility = lerp(visibility, TerrainShadowVisibility(top, world_position.y, near_level.z, light.z), near_weight);
   }
   return visibility;

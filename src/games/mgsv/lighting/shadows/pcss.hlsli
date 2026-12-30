@@ -351,6 +351,7 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
   const uint filter_samples = PCSS_FILTER_SAMPLES;
   float2 uv_per_unit = focal / receiver_distance;
   float blocker_sum = 0.0;
+  float closest_blocker_gap = 1.0;
   uint blockers = 0u;
   result.valid = true;
   if (light_radius == 0.0) return result;
@@ -367,8 +368,11 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
                        + gradient.x * (corner.x - coordinate.x + PCSS_GATHER_U * texel.x)
                        + gradient.y * (corner.y - coordinate.y + PCSS_GATHER_V * texel.y);
     float4 depth = shadow_map.GatherRed(gather_sampler, corner);
-    float4 blocker = float4(depth > reference) * float4(depth > a);
+    float4 depth_gap = depth - coordinate.z;
+    float4 blocker = float4(depth > reference) * float4(depth > a) * float4(depth_gap > 0.0);
     blocker_sum += dot(blocker, b / (max(depth - a, 1e-7) * w_scale));
+    float4 gaps = blocker * depth_gap + (1.0 - blocker);
+    closest_blocker_gap = min(closest_blocker_gap, min(min(gaps.x, gaps.y), min(gaps.z, gaps.w)));
     blockers += uint(dot(blocker, 1.0));
   }
   result.outcome = PCSS_OUTCOME_NO_BLOCKER;
@@ -381,6 +385,8 @@ PcssResult FilterSpotShadow(Texture2D<float4> shadow_map, SamplerComparisonState
   float2 uv_radius = result.radius * uv_per_unit;
   result.outcome = PCSS_OUTCOME_SUBTEXEL;
   if (max(uv_radius.x / texel.x, uv_radius.y / texel.y) <= PCSS_MINIMUM_TEXELS) return result;
+  result.outcome = PCSS_OUTCOME_PLANE;
+  if (dot(abs(gradient), uv_radius) + bias >= closest_blocker_gap) return result;
   result.filtered = true;
   result.outcome = PCSS_OUTCOME_UMBRA;
   if (blockers == 4u * (blocker_samples + 1u)) return result;
@@ -454,7 +460,9 @@ PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonStat
   float light_radius = SHADOW_LOCAL_SOURCE_RADIUS * max(CUSTOM_SHADOW_SOFTNESS, 0.0);
   const uint blocker_samples = PCSS_LOCAL_BLOCKER_SAMPLES;
   const uint filter_samples = PCSS_FILTER_SAMPLES;
+  const float receiver_depth = 1.0 - receiver_distance * inverse_range;
   float blocker_sum = 0.0;
+  float closest_blocker_gap = 1.0;
   uint blockers = 0u;
   result.valid = true;
   if (light_radius == 0.0) return result;
@@ -488,8 +496,10 @@ PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonStat
       if (abs(plane_dot) <= 1e-20) continue;
       float sample_distance = plane_distance / plane_dot;
       if (sample_distance <= 0.0) continue;
-      if (depth[texel_index] > 1.0 - sample_distance * inverse_range + bias) {
+      const float depth_gap = depth[texel_index] - receiver_depth;
+      if (depth[texel_index] > 1.0 - sample_distance * inverse_range + bias && depth_gap > 0.0) {
         blocker_sum += (1.0 - depth[texel_index]) / inverse_range;
+        closest_blocker_gap = min(closest_blocker_gap, depth_gap);
         ++blockers;
       }
     }
@@ -503,6 +513,8 @@ PcssResult FilterPointShadow(Texture2D<float4> shadow_map, SamplerComparisonStat
   // The native four taps cover smaller footprints more reliably.
   result.outcome = PCSS_OUTCOME_SUBTEXEL;
   if (filter_spread * min(float(width) * 0.25, float(height) * 0.5) <= PCSS_MINIMUM_TEXELS) return result;
+  result.outcome = PCSS_OUTCOME_PLANE;
+  if (dot(abs(gradient), filter_spread * float2(0.25, 0.5)) + bias >= closest_blocker_gap) return result;
   // Only a search whose every texel faced the receiver plane can be an umbra.
   result.outcome = PCSS_OUTCOME_UMBRA;
   if (blockers == 4u * (blocker_samples + 1u)) {
