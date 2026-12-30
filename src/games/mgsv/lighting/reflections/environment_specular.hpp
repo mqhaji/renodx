@@ -75,6 +75,8 @@ struct Target {
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> openness_uav;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> openness_srv;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> bent_ao_uav;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bent_ao_srv;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> material;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> normal;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> depth_view;
@@ -92,9 +94,9 @@ inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr
 // The composition's added inputs (lighting/compose/specular_composition.hlsli):
 // the environment capture, the material records' owner, the normal and material
 // targets, the records' color, the material palette, the sky environment map
-// with its level texels, and the sky's openness.
+// with its level texels, the sky's openness, and the bent normal with AO.
 inline constexpr UINT COMPOSITE_INPUT_SLOT = 16u;
-inline constexpr UINT COMPOSITE_INPUTS = 9u;
+inline constexpr UINT COMPOSITE_INPUTS = 10u;
 
 // Per-command-list state saved by a Begin callback and restored by the matching
 // End callback: the light-draw capture (BeginCapture/EndCapture) and the
@@ -268,10 +270,16 @@ inline void BeginCapture(reshade::api::command_list* cmd_list, bool lighting_ena
     openness_description.Format = DXGI_FORMAT_R11G11B10_FLOAT;
     openness_description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     openness_description.MiscFlags = 0u;
+    auto bent_ao_description = openness_description;
+    bent_ao_description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> openness;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> bent_ao;
     if (FAILED(device->CreateTexture2D(&openness_description, nullptr, &openness))
         || FAILED(device->CreateUnorderedAccessView(openness.Get(), nullptr, &created->openness_uav))
         || FAILED(device->CreateShaderResourceView(openness.Get(), nullptr, &created->openness_srv))
+        || FAILED(device->CreateTexture2D(&bent_ao_description, nullptr, &bent_ao))
+        || FAILED(device->CreateUnorderedAccessView(bent_ao.Get(), nullptr, &created->bent_ao_uav))
+        || FAILED(device->CreateShaderResourceView(bent_ao.Get(), nullptr, &created->bent_ao_srv))
         || FAILED(device->CreateTexture2D(&description, nullptr, &created->texture))
         || FAILED(device->CreateRenderTargetView(created->texture.Get(), nullptr, &created->rtv))
         || FAILED(device->CreateShaderResourceView(created->texture.Get(), nullptr, &created->srv))
@@ -557,6 +565,7 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
     inputs[6] = sky.map.Get();
     inputs[7] = sky.level.Get();
     inputs[8] = target->openness_srv.Get();
+    inputs[9] = target->bent_ao_srv.Get();
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> albedo;
     Microsoft::WRL::ComPtr<ID3D11Resource> albedo_resource;
     Microsoft::WRL::ComPtr<ID3D11Resource> material_resource;

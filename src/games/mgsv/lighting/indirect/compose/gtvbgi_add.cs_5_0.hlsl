@@ -81,6 +81,7 @@ RWTexture2D<float4> scattering_copy : register(u2);
 // has.
 RWTexture2D<float4> captured_environment : register(u4);
 RWTexture2D<float3> sky_openness : register(u5);
+RWTexture2D<float4> bent_ao : register(u6);
 
 // The most the GI's change with facing may brighten it; measured against one
 // trace per pixel, 4 matched 2 in error and flickered less.
@@ -128,7 +129,7 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   const float depth = depth_buffer.Load(int3(pixel, 0)).x;
   const float z = LinearZ(depth);
   light_change[pixel] = 0.0;
-  if (!(z > 0.0) || z > 1.0e6) {
+  if (!(depth > 0.0 && z > 0.0) || z > 1.0e6) {
     return;
   }
   const bool gi_receiver_valid = depth > 0.0 && z < 1.0e6;
@@ -137,7 +138,7 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   float visibility = 0.0;
   float3 blocked_lean = 0.0;
   float visibility_weight = 0.0;
-  const int diagnostic = (int)clamp(CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW, 0.0, 18.0);
+  const int diagnostic = (int)clamp(CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW, 0.0, 19.0);
   float3 diagnostic_sum = 0.0;
   float diagnostic_weight = 0.0;
   float3 radiance = 0.0;
@@ -159,7 +160,10 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
       const float weight = bilinear * depth_match;
       const float4 tap = lighting_buffer.Load(int3(q, 0));
       visibility += (HasAmbientVisibility(tap) ? saturate(tap.a) : 1.0) * weight;
-      if (HasAmbientVisibility(tap)) blocked_lean += occlusion_direction_buffer.Load(int3(q, 0)).xyz * weight;
+      if (HasAmbientVisibility(tap)) {
+        const float3 tap_lean = occlusion_direction_buffer.Load(int3(q, 0)).xyz;
+        if (all(isfinite(tap_lean))) blocked_lean += tap_lean * weight;
+      }
       visibility_weight += weight;
       // Valid black GI stays usable; missing or invalid results and taps
       // without valid geometry do not.
@@ -385,7 +389,20 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
       const float4 captured = captured_environment.Load(pixel);
       if (captured.a >= 0.5) {
         captured_environment[pixel] = float4(captured.rgb, 2.0);
-        sky_openness[pixel] = saturate(ambient / max(open_light, 1.0e-20)) * applied_visibility;
+        // Pure macro sky openness from the game's probes/occlusion volumes, with
+        // an L2 SH ringing guard so a near-zero channel cannot saturate to 1.0.
+        const float open_luma = max(renodx::color::y::from::BT709(max(open_light, 0.0)), 1.0e-20);
+        sky_openness[pixel] = saturate(ambient / max(open_light, 0.05 * open_luma));
+        float3 bent_normal = normal;
+        float open_ao = 1.0;
+        if (directional) {
+          open_ao = saturate(ao);
+          const float open_len = length(view_open_moment);
+          const float3 raw_bent = open_len > 1.0e-4 ? view_open_moment / open_len : normal;
+          const float3 hemi_bent = raw_bent - min(dot(raw_bent, normal), 0.0) * normal;
+          bent_normal = dot(hemi_bent, hemi_bent) > 1.0e-6 ? normalize(hemi_bent) : normal;
+        }
+        bent_ao[pixel] = float4(bent_normal * 0.5 + 0.5, open_ao);
       }
     }
   }

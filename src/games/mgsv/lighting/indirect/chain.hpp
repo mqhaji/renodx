@@ -745,6 +745,7 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
                         physical_sky.ground != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(physical_sky.ground.Get())} : fallback_outputs[2],
                         environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->uav.Get())} : fallback_outputs[3],
                         environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->openness_uav.Get())} : fallback_outputs[4],
+                        environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->bent_ao_uav.Get())} : fallback_outputs[5],
                     },
                     frame.width, frame.height);
   change_recorded = multiple_bounces;

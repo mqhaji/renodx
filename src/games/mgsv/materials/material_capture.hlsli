@@ -23,8 +23,8 @@ void main(MaterialInput input,
   normal = output.normal;
   material = output.material;
   clean_material = float4(0.0, 0.0, 0.0, -1.0);
-  // Blended draws get no capture flag and keep this default: depth only, color unknown.
-  material_owner = uint4(0u, 0u, 0u, asuint(input.position.z));
+  // Blended draws get no capture flag and keep this sentinel: color unknown regardless of depth.
+  material_owner = uint4(0u, 0u, 0u, 0xFFFFFFFFu);
   const uint capture = material_capture_parameters.Load(int3(0, 0, 0));
   if ((capture & 1u) == 0u) return;
   // The compiler shares the texture and geometry work of the two evaluations.

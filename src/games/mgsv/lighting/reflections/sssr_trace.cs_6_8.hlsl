@@ -255,13 +255,17 @@ void main(uint3 id: SV_DispatchThreadID) {
         blocked = false;
         int2 previous_hit;
         if (FindPreviousPixel(hit_pixel, previous_hit)) {
-          // Fade screen light out near the screen edge, where the next ray
-          // leaves the screen and takes the environment; the faded share
-          // takes the environment too, unblocked.
-          const float edge = min(min(hit_uv.x, hit_uv.y), min(1.0 - hit_uv.x, 1.0 - hit_uv.y));
-          const float confidence = smoothstep(0.0, 0.025, edge);
-          light = previous_scene.Load(int3(previous_hit, 0)).rgb * weight * confidence;
-          remaining_weight = weight * (1.0 - confidence);
+          const float4 previous_sample = previous_scene.Load(int3(previous_hit, 0));
+          // Sky pixels clamp to MAX_STORED_DEPTH (60000); reject foreground objects that reprojected onto sky.
+          if (!sky_hit || previous_sample.a >= 59400.0) {
+            // Fade screen light out near the screen edge, where the next ray
+            // leaves the screen and takes the environment; the faded share
+            // takes the environment too, unblocked.
+            const float edge = min(min(hit_uv.x, hit_uv.y), min(1.0 - hit_uv.x, 1.0 - hit_uv.y));
+            const float confidence = smoothstep(0.0, 0.025, edge);
+            light = previous_sample.rgb * weight * confidence;
+            remaining_weight = weight * (1.0 - confidence);
+          }
         }
       }
     }

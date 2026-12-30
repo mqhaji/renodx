@@ -23,9 +23,19 @@ Texture2D<float4> material_palette : register(t21);
 // is not drawn.
 Texture2D<float4> sky_environment : register(t22);
 Texture2D<float4> sky_environment_level : register(t23);
-// The share of the sky's light that reaches the surface, per color channel
-// (gtvbgi_add.cs_5_0.hlsl).
+// The macro share of the sky's light that reaches the surface, per color
+// channel, and the screen-space bent normal with AO (gtvbgi_add.cs_5_0.hlsl).
 Texture2D<float3> sky_openness : register(t24);
+Texture2D<float4> bent_ao : register(t25);
+
+// Smooth solid-angle overlap fraction between open sky cone_a and specular
+// cone_b at angular separation angle (Oat & Sander / Jimenez cone intersection).
+float SpecularConeOverlap(float angle, float cone_a, float cone_b) {
+  const float min_cone = min(cone_a, cone_b);
+  const float full_in = (1.0 - cos(min_cone)) / max(1.0 - cos(cone_b), 1.0e-6);
+  const float t = saturate((cone_a + cone_b - angle) / max(2.0 * min_cone, 1.0e-6));
+  return t * t * (3.0 - 2.0 * t) * full_in;
+}
 
 // The host binds the environment capture only for the view whose diffuse gather
 // and late reflections also run. Other views draw with these same shaders and
@@ -88,7 +98,28 @@ bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float nat
   if (surface.valid && captured.a >= 1.5 && sky_environment_level.Load(int3(0, 0, 0)).a > 0.5) {
     const float3 mirror = mul(reflect(view, material.normal), (float3x3)g_psScene.m_view);
     const float3 sky = sky_environment.SampleLevel(g_samplerAnisotropic_Clamp, SkyEnvironmentUv(mirror), SkyEnvironmentMip(surface.roughness * surface.roughness)).rgb;
-    environment = max(sky_openness.Load(int3(pixel, 0)) * reflected * sky, cube);
+    float specular_visibility = 1.0;
+    uint bent_width = 0u, bent_height = 0u;
+    bent_ao.GetDimensions(bent_width, bent_height);
+    if (bent_width > 0u && bent_height > 0u) {
+      const float4 bent_sample = bent_ao.Load(int3(pixel, 0));
+      const float3 surface_view = -view;
+      const float3 normal = material.normal - 2.0 * min(dot(material.normal, surface_view), 0.0) * surface_view;
+      const float3 refl = reflect(view, normal);
+      const float3 raw_bent = bent_sample.rgb * 2.0 - 1.0;
+      const float3 unit_bent = dot(raw_bent, raw_bent) > 1.0e-6 ? normalize(raw_bent) : normal;
+      const float3 hemi_bent = unit_bent - min(dot(unit_bent, normal), 0.0) * normal;
+      const float3 bent_normal = dot(hemi_bent, hemi_bent) > 1.0e-6 ? normalize(hemi_bent) : normal;
+      const float open_ao = saturate(bent_sample.a);
+      const float alpha = surface.roughness * surface.roughness;
+      // GGX 50%-energy reflected half-angle with a floor against quarter-res bent-normal aliasing.
+      const float cone_b = clamp(2.0 * atan(alpha), 0.06, 1.57079633);
+      const float cone_a = acos(sqrt(saturate(1.0 - open_ao)));
+      const float overlap = SpecularConeOverlap(acos(clamp(dot(refl, bent_normal), -1.0, 1.0)), cone_a, cone_b);
+      const float unoccluded = SpecularConeOverlap(acos(saturate(dot(refl, normal))), 1.57079633, cone_b);
+      specular_visibility = saturate(overlap / max(unoccluded, 1.0e-4));
+    }
+    environment = max(sky_openness.Load(int3(pixel, 0)) * specular_visibility * reflected * sky, cube);
   }
   light += max(native_specular - captured.rgb, 0.0) + environment;
   if (material.albedo_known) environment_output = float4(environment, 1.0);

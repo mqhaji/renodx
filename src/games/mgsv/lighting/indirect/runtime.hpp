@@ -83,7 +83,7 @@ inline void ScheduleChain(reshade::api::command_list* cmd_list, const ShaderInje
   {
     const std::shared_lock lock(renodx::utils::mutex::global_mutex);
     constants = shader_injection;
-    constants.indirect_lighting_debug_view = std::clamp(constants.indirect_lighting_debug_view, 0.f, 18.f);
+    constants.indirect_lighting_debug_view = std::clamp(constants.indirect_lighting_debug_view, 0.f, 19.f);
   }
 
   // Lighting runs only on the device selected at the first Present, and not during a resize.

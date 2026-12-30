@@ -64,6 +64,7 @@ float4 LoadCleanMaterial(Texture2D<float4> color, Texture2D<uint4> owner, int2 p
   if (width != size.x || height != size.y) return float4(albedo, 0.0);
   const uint4 cube_record = owner.Load(int3(pixel, 0));
   if (cube_record.w == 0u) return float4(albedo, 0.0);
+  if (cube_record.w == 0xFFFFFFFFu) return float4(0.0, 0.0, 0.0, -1.0);
   const bool albedo_matches = MatchAlbedoUNorm(cube_record.x, PackMaterialUNorm(float4(renodx::color::srgb::Encode(saturate(albedo)), 0.0)));
   if (cube_record.w != asuint(depth)
       && !(albedo_matches && MatchMaterialUNorm(cube_record.y, PackMaterialUNorm(normal)) && MatchMaterialUNorm(cube_record.z, PackMaterialUNorm(material)))) {

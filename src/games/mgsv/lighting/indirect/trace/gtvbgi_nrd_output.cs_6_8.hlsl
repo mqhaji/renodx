@@ -70,7 +70,10 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // overflow the receiver image's half floats far away.
   const float3 surface_view = normalize(-ViewPos(float2(pixel), 1.0));
   normal -= 2.0 * min(dot(normal, surface_view), 0.0) * surface_view;
-  direction_output[lighting_pixel] = signal.x > 1.0e-8 && all(isfinite(gradient)) ? float4(gradient, luminance - dot(gradient, normal)) : float4(0.0, 0.0, 0.0, luminance);
+  direction_output[lighting_pixel] = signal.x > 1.0e-8 && all(isfinite(gradient)) ? clamp(float4(gradient, luminance - dot(gradient, normal)), -65504.0, 65504.0) : float4(0.0, 0.0, 0.0, luminance);
   const float held_occlusion = 1.0 - held.a;
-  occlusion_direction_output[lighting_pixel] = held_occlusion > 1e-6 ? held_occlusion_direction * ((1.0 - visibility) / held_occlusion) : held_occlusion_direction;
+  float4 out_occ_dir = held_occlusion > 1e-6 ? held_occlusion_direction * min((1.0 - visibility) / held_occlusion, 16.0) : held_occlusion_direction;
+  const float out_occ_len = length(out_occ_dir.xyz);
+  if (out_occ_len > (2.0 / 3.0)) out_occ_dir.xyz *= (2.0 / 3.0) / out_occ_len;
+  occlusion_direction_output[lighting_pixel] = out_occ_dir;
 }

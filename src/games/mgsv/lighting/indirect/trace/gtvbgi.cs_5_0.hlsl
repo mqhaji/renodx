@@ -278,20 +278,18 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
   // The blocked share's directions, each weighted by its share: the first
   // moment of the blocked part of the cosine-weighted hemisphere.
   float3 blocked_moment = 0.0;
-  // The samples that send light, for step 5: each one's pixel, packed, and the
-  // sectors it newly covers. Every sample claims at least one of its slice's
-  // sectors.
-  uint2 pending[AO_SECTORS * AO_MAX_SLICES];
-  uint pending_count = 0u;
-
   // The noise changes with each camera sample so the denoiser averages it.
   const uint noise_frame = (uint)CUSTOM_MGSV_DIFFUSE_NOISE_FRAME;
   const uint2 noise_pixel = ao_pixel & 127u;
 
   // 4. Rotate each slice using IS-FAST noise (EA's importance-sampled
   // filter-adapted spatiotemporal noise). Each slice searches both screen
-  // directions, with distances growing as the square of the step.
+  // directions, with distances growing as the square of the step, then gathers
+  // bounce radiance for that slice's newly covered sectors using a single-slice
+  // pending buffer (32 entries instead of 256) to avoid scratch spilling.
   [loop] for (int slice = 0; slice < slices; ++slice) {
+    uint2 pending[AO_SECTORS];
+    uint pending_count = 0u;
     // The noise texel holds two uniform values: slice angle and step phase.
     // A second read at an R2-sequence offset supplies the sector offset and
     // the thickness scale, following EA's guidance. Noise is indexed by
@@ -449,7 +447,7 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
         // search (step 5). Few steps find new sectors, and reading here made
         // the threads that run together wait at every one that did.
         const uint fresh_sectors = covered & lit_sectors & ~occupied;
-        if (fresh_sectors != 0u) {
+        if (fresh_sectors != 0u && pending_count < AO_SECTORS) {
           pending[pending_count] = uint2(uint(sample_pixel.x) | (uint(sample_pixel.y) << 16u), fresh_sectors);
           ++pending_count;
         }
@@ -495,57 +493,46 @@ uint2 GetCoverageMask(float3 sample_point, float thickness, float3 occluder_star
       previous_weight = weight;
     }
     blocked_moment += 4.0 * cdf_scale * (slice_moment.x * view_direction + slice_moment.y * slice_direction_3d);
-  }
 
-  // 5. Gather radiance for the newly covered diffuse sectors.
-  [loop] for (uint entry = 0u; entry < pending_count; ++entry) {
-    const int2 sample_pixel = int2(pending[entry].x & 0xFFFFu, pending[entry].x >> 16u);
-    const float sample_depth = depth_buffer.Load(int3(sample_pixel, 0)).x;
-    const float sample_z = LinearZ(sample_depth);
-    const bool foliage = (asuint(sample_depth) & 1u) != 0u;
-    uint fresh = pending[entry].y;
-    // A surface the receiver sees from behind still occludes but sends no
-    // light: the receiver would see its hidden side, not the color the camera
-    // sees. The surface's facing comes from the depth around it, on the side of
-    // each axis that continues it. The G-buffer normal follows normal maps,
-    // which turn parts of a flat wall away from receivers on the same wall.
-    // Foliage is lit through, so it is exempt.
-    [branch] if (!foliage) {
-      const float3 source_point = ViewPos(float2(sample_pixel), sample_z);
-      const float2 z_x = float2(LinearZ(depth_buffer.Load(int3(sample_pixel.x - 1, sample_pixel.y, 0)).x),
-                                LinearZ(depth_buffer.Load(int3(sample_pixel.x + 1, sample_pixel.y, 0)).x));
-      const float2 z_y = float2(LinearZ(depth_buffer.Load(int3(sample_pixel.x, sample_pixel.y - 1, 0)).x),
-                                LinearZ(depth_buffer.Load(int3(sample_pixel.x, sample_pixel.y + 1, 0)).x));
-      const float3 along_x = abs(z_x.x - sample_z) < abs(z_x.y - sample_z)
-                                 ? source_point - ViewPos(float2(sample_pixel.x - 1, sample_pixel.y), z_x.x)
-                                 : ViewPos(float2(sample_pixel.x + 1, sample_pixel.y), z_x.y) - source_point;
-      const float3 along_y = abs(z_y.x - sample_z) < abs(z_y.y - sample_z)
-                                 ? source_point - ViewPos(float2(sample_pixel.x, sample_pixel.y - 1), z_y.x)
-                                 : ViewPos(float2(sample_pixel.x, sample_pixel.y + 1), z_y.y) - source_point;
-      // Toward the camera, which sees the surface's front.
-      float3 source_facing = cross(along_x, along_y);
-      source_facing *= dot(source_facing, source_point) > 0.0 ? -1.0 : 1.0;
-      const float3 to_receiver = position - source_point;
-      // Within AO_BACKFACE_MARGIN of the surface's plane still counts as in
-      // front, so a flat surface lights itself where a receiver's normal map
-      // tips its hemisphere below the surface.
-      if (dot(source_facing, to_receiver) < -AO_BACKFACE_MARGIN * sqrt(dot(source_facing, source_facing) * dot(to_receiver, to_receiver))) fresh = 0u;
-    }
-    if (fresh != 0u) {
-      // Black is a valid source. One that is not finite adds no light but
-      // still blocks: marking the result invalid instead would void the GI of
-      // every receiver whose search reaches that pixel.
-      const float3 radiance = source_radiance.Load(int3(sample_pixel, 0)).rgb;
-      if (all(isfinite(radiance))) {
-        const float fresh_coverage = float(countbits(fresh)) / float(AO_SECTORS);
-        // Foliage sends its light from the share it does not pass. A solid
-        // behind it still blocks the passed share, which then stays dark:
-        // tracking it cost more than the light it adds.
-        const float3 light = max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
-        indirect += light;
-        const float3 toward = normalize(ViewPos(float2(sample_pixel), sample_z) - position);
-        moment += renodx::color::y::from::BT709(light) / max(dot(toward, normal), AO_DIRECTION_MIN_COSINE) * toward;
-        accepted_coverage += fresh_coverage;
+    // 5. Gather radiance for this slice's newly covered diffuse sectors.
+    [loop] for (uint entry = 0u; entry < pending_count; ++entry) {
+      const int2 sample_pixel = int2(pending[entry].x & 0xFFFFu, pending[entry].x >> 16u);
+      const float sample_depth = depth_buffer.Load(int3(sample_pixel, 0)).x;
+      const float sample_z = LinearZ(sample_depth);
+      const bool foliage = (asuint(sample_depth) & 1u) != 0u;
+      uint fresh = pending[entry].y;
+      [branch] if (!foliage) {
+        const float3 source_point = ViewPos(float2(sample_pixel), sample_z);
+        const int2 max_pixel = int2((int)buffer_width - 1, (int)buffer_height - 1);
+        const int2 px_l = clamp(int2(sample_pixel.x - 1, sample_pixel.y), int2(0, 0), max_pixel);
+        const int2 px_r = clamp(int2(sample_pixel.x + 1, sample_pixel.y), int2(0, 0), max_pixel);
+        const int2 px_u = clamp(int2(sample_pixel.x, sample_pixel.y - 1), int2(0, 0), max_pixel);
+        const int2 px_d = clamp(int2(sample_pixel.x, sample_pixel.y + 1), int2(0, 0), max_pixel);
+        const float2 z_x = float2(LinearZ(depth_buffer.Load(int3(px_l, 0)).x),
+                                  LinearZ(depth_buffer.Load(int3(px_r, 0)).x));
+        const float2 z_y = float2(LinearZ(depth_buffer.Load(int3(px_u, 0)).x),
+                                  LinearZ(depth_buffer.Load(int3(px_d, 0)).x));
+        const float3 along_x = abs(z_x.x - sample_z) < abs(z_x.y - sample_z)
+                                   ? source_point - ViewPos(float2(px_l), z_x.x)
+                                   : ViewPos(float2(px_r), z_x.y) - source_point;
+        const float3 along_y = abs(z_y.x - sample_z) < abs(z_y.y - sample_z)
+                                   ? source_point - ViewPos(float2(px_u), z_y.x)
+                                   : ViewPos(float2(px_d), z_y.y) - source_point;
+        float3 source_facing = cross(along_x, along_y);
+        source_facing *= dot(source_facing, source_point) > 0.0 ? -1.0 : 1.0;
+        const float3 to_receiver = position - source_point;
+        if (dot(source_facing, to_receiver) < -AO_BACKFACE_MARGIN * sqrt(dot(source_facing, source_facing) * dot(to_receiver, to_receiver))) fresh = 0u;
+      }
+      if (fresh != 0u) {
+        const float3 radiance = source_radiance.Load(int3(sample_pixel, 0)).rgb;
+        if (all(isfinite(radiance))) {
+          const float fresh_coverage = float(countbits(fresh)) / float(AO_SECTORS);
+          const float3 light = max(radiance, 0.0) * fresh_coverage * (foliage ? 1.0 - AO_FOLIAGE_PASS : 1.0);
+          indirect += light;
+          const float3 toward = normalize(ViewPos(float2(sample_pixel), sample_z) - position);
+          moment += renodx::color::y::from::BT709(light) / max(dot(toward, normal), AO_DIRECTION_MIN_COSINE) * toward;
+          accepted_coverage += fresh_coverage;
+        }
       }
     }
   }

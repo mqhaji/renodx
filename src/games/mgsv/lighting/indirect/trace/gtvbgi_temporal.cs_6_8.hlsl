@@ -101,9 +101,10 @@ RWTexture2D<float4> occlusion_direction_output : register(u3);
       accepted += weight;
     }
   }
+  const float stored_z = min(z, 60000.0);
   if (!(accepted > 0.25) || any(!isfinite(history)) || any(!isfinite(direction)) || any(!isfinite(occlusion_direction))) {
     history_output[lighting_pixel] = current;
-    receiver_output[lighting_pixel] = float4(z, 1.0, 0.0, 0.0);
+    receiver_output[lighting_pixel] = float4(stored_z, 1.0, 0.0, 0.0);
     direction_output[lighting_pixel] = current_direction;
     occlusion_direction_output[lighting_pixel] = current_occlusion_direction;
     return;
@@ -136,14 +137,17 @@ RWTexture2D<float4> occlusion_direction_output : register(u3);
   history = clamp(history, low, high);
   // A black history that the clamp lifts has no fit to scale; it starts flat.
   const float clamped_luminance = renodx::color::y::from::BT709(history.rgb);
-  direction = held_luminance > 1e-8 ? direction * (clamped_luminance / held_luminance) : float4(0.0, 0.0, 0.0, clamped_luminance);
+  direction = held_luminance > 1e-8 ? clamp(direction * min(clamped_luminance / held_luminance, 16.0), -65504.0, 65504.0) : float4(0.0, 0.0, 0.0, clamped_luminance);
   // A history with nothing blocked that the clamp darkens has no direction to
   // scale; it takes this frame's.
   const float clamped_occlusion = 1.0 - history.a;
-  occlusion_direction = held_occlusion > 1e-6 ? occlusion_direction * (clamped_occlusion / held_occlusion) : current_occlusion_direction;
+  occlusion_direction = held_occlusion > 1e-6 ? occlusion_direction * min(clamped_occlusion / held_occlusion, 16.0) : current_occlusion_direction;
+  float4 next_occ_dir = lerp(occlusion_direction, current_occlusion_direction, 1.0 / frames);
+  const float occ_len = length(next_occ_dir.xyz);
+  if (occ_len > (2.0 / 3.0)) next_occ_dir.xyz *= (2.0 / 3.0) / occ_len;
 
   history_output[lighting_pixel] = lerp(history, current, 1.0 / frames);
-  receiver_output[lighting_pixel] = float4(z, frames, 0.0, 0.0);
-  direction_output[lighting_pixel] = lerp(direction, current_direction, 1.0 / frames);
-  occlusion_direction_output[lighting_pixel] = lerp(occlusion_direction, current_occlusion_direction, 1.0 / frames);
+  receiver_output[lighting_pixel] = float4(stored_z, frames, 0.0, 0.0);
+  direction_output[lighting_pixel] = clamp(lerp(direction, current_direction, 1.0 / frames), -65504.0, 65504.0);
+  occlusion_direction_output[lighting_pixel] = next_occ_dir;
 }

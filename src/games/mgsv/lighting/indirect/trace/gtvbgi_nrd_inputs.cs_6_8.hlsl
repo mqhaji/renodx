@@ -56,20 +56,24 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // The temporal pass's test, so its receiver record marks the same pixels.
   const bool usable = depth > 0.0 && z > 0.0 && z < 1.0e6 && HasDiffuseGI(current) && HasAmbientVisibility(current);
 
-  // Normals facing away from the camera are flipped, as for reflections.
-  const float3 normal = DecodeNormal(receiver_normal.Load(int3(lighting_pixel, 0)).xyz);
-  const float orientation = dot(normal, ViewPos(float2(pixel), z)) > 0.0 ? -1.0 : 1.0;
-  float3 world_normal = normalize(mul(view_to_world, float4(normal, 0.0))) * orientation;
+  // Normals facing away from the camera are mirrored across the view vector, matching trace and output.
+  float3 normal = DecodeNormal(receiver_normal.Load(int3(lighting_pixel, 0)).xyz);
+  const float3 surface_view = normalize(-ViewPos(float2(pixel), z));
+  normal -= 2.0 * min(dot(normal, surface_view), 0.0) * surface_view;
+  float3 world_normal = normalize(mul(view_to_world, float4(normal, 0.0)));
   if (!usable || any(!isfinite(world_normal))) world_normal = float3(0.0, 0.0, 1.0);
   normal_roughness_output[lighting_pixel] = NRD_FrontEnd_PackNormalAndRoughness(world_normal, 1.0, 0.0);
   view_depth_output[lighting_pixel] = usable ? z : 1.0e6;
   const float4 signal = usable ? REBLUR_FrontEnd_PackRadianceAndNormHitDist(current.rgb / signal_unit, current.a, true) : 0.0;
   signal_output[lighting_pixel] = signal;
   // NRD keeps the linear part in step with its luma, which is not BT.709's, so
-  // it gets the change relative to the GI's luminance in its luma's units.
+  // it gets the change relative to the GI's luminance in its luma's units,
+  // clamped to REBLUR_FrontEnd_PackSh's unit-length direction bound.
   const float luminance = renodx::color::y::from::BT709(current.rgb);
-  const float3 gradient = trace_direction.Load(int3(lighting_pixel, 0)).xyz * (signal.x / luminance);
-  direction_output[lighting_pixel] = float4(usable && luminance > 1.0e-8 ? mul(view_to_world, float4(gradient, 0.0)) : 0.0, 0.0);
+  const float3 raw_dir = trace_direction.Load(int3(lighting_pixel, 0)).xyz / max(luminance, 1.0e-8);
+  const float dir_len = length(raw_dir);
+  const float3 gradient = (dir_len > 1.0 ? raw_dir / dir_len : raw_dir) * signal.x;
+  direction_output[lighting_pixel] = float4(usable && luminance > 1.0e-8 && all(isfinite(gradient)) ? mul(view_to_world, float4(gradient, 0.0)) : 0.0, 0.0);
 
   // NRD takes previous-minus-current UV motion; velocity is current minus
   // previous. Pixels in the object mask move with the object image's motion,

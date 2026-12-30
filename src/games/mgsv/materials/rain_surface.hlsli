@@ -95,7 +95,7 @@ void main(float4 screen : TEXCOORD0, float4 position : SV_Position0,
       || !MatchAlbedoUNorm(record_owner.x, PackMaterialUNorm(float4(renodx::color::srgb::Encode(saturate(albedo.rgb)), 0.0)))) {
     return;
   }
-  record_color = float4(DarkenWetAlbedo(max(record_color.rgb, 0.0), porous_wetness), 1.0);
+  record_color = float4(DarkenWetAlbedo(max(record_color.rgb, 0.0), porous_wetness), record_color.a);
   record_owner = uint4(PackMaterialUNorm(wet_albedo), record_owner.y, PackMaterialUNorm(wet_material), record_owner.w);
 }
 
