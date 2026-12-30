@@ -31,6 +31,7 @@
 #include "../../../../utils/command_action.hpp"
 #include "../../engine/shader_names.hpp"
 #include "../../engine/views.hpp"
+#include "../../lighting/shadows/noise.hpp"
 #include "../../reconstruction/output_size/runtime.hpp"
 #include "../../rendering/d3d11_resources.hpp"
 #include "ui_compose.hpp"
@@ -138,8 +139,8 @@ struct __declspec(uuid("3349adda-b3c3-48c7-9bdf-8a65e8adf75c")) ListState {
   std::array<float, 4> blend_factor = {};
   UINT sample_mask = 0u;
   bool blend_replaced = false;
-  // The textures the composite displaced from the layer's and the tint's slots, and the two it read.
-  rendering::d3d11_resources::DisplacedInputs<1u, 2u> displaced_inputs;
+  // The textures the composite displaced from the layer, tint, and dither noise slots (t1..t3).
+  rendering::d3d11_resources::DisplacedInputs<1u, 3u> displaced_inputs;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> composed_layer;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> composed_tint;
   // The composite's own target, set while a second one is bound beside it.
@@ -665,7 +666,8 @@ inline constexpr auto COMPOSE_CALLBACK = [](auto& command) {
   if (outputs == nullptr && layer_target != nullptr && !unknown_output_reported.test_and_set()) {
     Log(reshade::log::level::warning, "the last pass draws into a target without UI textures; the UI in its layer is not shown");
   }
-  list->displaced_inputs.Replace(context, {outputs != nullptr ? layer_view.Get() : nullptr, outputs != nullptr ? tint_view.Get() : nullptr});
+  const auto noise_view = lighting::shadows::GetNoiseView(command.cmd_list->get_device());
+  list->displaced_inputs.Replace(context, {outputs != nullptr ? layer_view.Get() : nullptr, outputs != nullptr ? tint_view.Get() : nullptr, noise_view.Get()});
   if (layer_target != nullptr) {
     // Emptied after the draw, so from here on this list knows the layer is empty.
     list->layer_image = std::move(image);

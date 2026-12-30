@@ -25,7 +25,7 @@ The encoding for the display is in `presentation/output/swap_chain_encoding.hlsl
 1. **Scene passes.** Each port leaves out the game's curve and writes the scene sRGB-encoded into a float target.
 2. **The Tonemap pass** adds [bloom](../postprocess/bloom/README.md) and the color LUT (`Sample2DLUTWithScaling`). The LUT is 16 texels a side and takes SDR, so its input is a copy whose smallest and largest channels are compressed below 1, with the middle one keeping its place between them. The upgrade then adds back what the compression took from those two channels, times the grade's gain on each, measured from the LUT's black. The LUT is read tetrahedrally, which blends grays from its gray entries only.
 3. **The last pass** decodes the image, which now also holds what the game draws after post-processing, such as target markers, and runs `ApplyFinalTonemap`: exposure, the 2.2 emulation, contrast and the other tonal controls around middle gray (0.18), a roll-off that leaves everything up to middle gray alone and approaches the peak smoothly, and last the saturation controls in BT.2020. The tonal controls and the roll-off work in custom primaries that the HITMAN mod uses too. Colors are clamped to BT.2020, without gamut compression.
-4. **Film grain** is added in linear light, the scene is scaled to Game Brightness, and the image is encoded as gamma 2.2 for SDR or BT.2020 PQ for HDR. The UI is blended over it at Present, at UI Brightness ([frame generation guide](../presentation/README.md#how-it-works)).
+4. **Film grain and 10-bit dithering.** Film grain is added in linear light, the scene is scaled to Game Brightness, and the image is encoded as gamma 2.2 for SDR or BT.2020 PQ for HDR. `GammaControl` then applies 10-bit TPDF output dithering in encoded code-value space by subtracting the two uncorrelated uniform channels of the shared `128x128x32` IS-FAST blue-noise array (`assets/noise/`) with decorrelated RGB offsets, `CUSTOM_SHADOW_NOISE_FRAME` animation, and a `2x` endpoint guard that preserves exact `0.0` blacks and `1.0` peak whites (`Output Dithering` scales the step: `100` is one 10-bit step, `0` turns it off, up to `200`). At Present, `ui_compose` passes non-UI pixels through bit-for-bit untouched and applies variance-matched uncorrelated dithering (`sqrt(1 - share^2)`, layer offset `16`) only where UI blends over the scene at UI Brightness ([frame generation guide](../presentation/README.md#how-it-works)).
 
 On Vanilla every pass keeps its curve, the LUT is read as the game reads it, the last pass clamps the scene to 1, and the encoding applies the game's gamma curve.
 
@@ -40,6 +40,7 @@ On Vanilla every pass keeps its curve, the LUT is read as the game reads it, the
 | Tone Mapper | `ToneMapType` | RenoDX |
 | Scene Grading | `ColorGradeScene` | 100 |
 | Scene Grading Scaling | `ColorGradeSceneScaling` | 100 |
+| Output Dithering | `FxDitherStrength` | 100 |
 
 - Scene Grading blends from the ungraded color to the LUT's grade. Scene Grading Scaling removes the raised black that some of the game's LUTs have.
 - The other Color Grading controls start at values that change nothing, and only the RenoDX tone mapper has them.

@@ -15,6 +15,8 @@ Texture2D<float4> ui_layer : register(t1);
 // The layer's tint: per-channel factors from UI that multiplies the scene. 1 without such UI;
 // bound with the layer.
 Texture2D<float4> ui_tint : register(t2);
+// Shared 128x128x32 two-channel IS-FAST blue noise array for 10-bit output dithering.
+Texture2DArray<float2> dither_noise : register(t3);
 
 void main(
     float4 position : SV_Position,
@@ -41,7 +43,7 @@ void main(
     scene.rgb = renodx::color::srgb::EncodeSafe(linear_scene);
   }
 
-  image = float4(EncodeForSwapChain(scene.rgb), saturate(scene.a));
+  image = float4(DitherForSwapChain10Bit(EncodeForSwapChain(scene.rgb), position.xy, dither_noise, CUSTOM_DITHER_STRENGTH), saturate(scene.a));
 
   // The blend at Present computes ui_color + ui_share x scene on the scene's values above, which are
   // encoded as the game's were when it blended its UI. An unbound layer reads as alpha 0, which would

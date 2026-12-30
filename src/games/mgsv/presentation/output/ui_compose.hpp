@@ -26,6 +26,7 @@
 #include <embed/ui_generation_image.h>
 #include <include/reshade.hpp>
 
+#include "../../lighting/shadows/noise.hpp"
 #include "../../shared.h"
 
 // The GammaControl port writes the scene to the back buffer and the UI layer
@@ -399,8 +400,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     context->ClearState();
   }
   context->CopyResource(outputs.scene.Get(), back_buffer.resource.Get());
+  const auto noise_view = lighting::shadows::GetNoiseView(swapchain->get_device());
   internal::DrawFullscreen(state, outputs, back_buffer.target.Get(), state->compose.Get(),
-                           {outputs.scene_view.Get(), outputs.color_view.Get(), outputs.share_view.Get(), nullptr});
+                           {outputs.scene_view.Get(), outputs.color_view.Get(), outputs.share_view.Get(), noise_view.Get()});
   // The UI image waits for ReShade's overlay; without a runtime or a UI image there is nothing to wait for.
   if (runtime == nullptr || outputs.ui_image_target == nullptr) {
     internal::Finish(state, back_buffer);

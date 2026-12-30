@@ -100,6 +100,7 @@ struct ShaderInjectData {
   // Post-scene exposure (engine/exposure.hpp), set once per Present.
   float post_scene_exposure_scale;  // true_exposure / SCENE_SCALE; 1 while off.
   float true_exposure;              // Unmodified viewport exposure while active, 0 while off.
+  float dither_strength;            // 0 to 2 (1 = one 10-bit step, 0 = off).
 };
 
 #ifndef __cplusplus
@@ -131,6 +132,7 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_BLOOM_STRENGTH       shader_injection.bloom_strength
 #define CUSTOM_FILM_GRAIN_RANDOM    shader_injection.film_grain_random
 #define CUSTOM_FILM_GRAIN_STRENGTH  shader_injection.film_grain_strength
+#define CUSTOM_DITHER_STRENGTH      shader_injection.dither_strength
 #define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.motion_blur_strength
 #define CUSTOM_FRAME_GENERATION     shader_injection.frame_generation
 #define CUSTOM_RECONSTRUCTION_MODE  shader_injection.reconstruction_mode

@@ -58,4 +58,34 @@ float3 DecodeFromSwapChain(float3 color) {
   return color;
 }
 
+// 10-bit TPDF output dithering in encoded code-value space (ST.2084 PQ or
+// gamma 2.2) using the shared 128x128x32 two-channel IS-FAST blue-noise array.
+// Subtracting the two uncorrelated uniform channels (rg.x - rg.y) produces an
+// exact [-1, +1] LSB triangular PDF while linearly preserving the full blue-noise
+// spatial hole. Prime spatial/layer offsets decorrelate R, G, and B to break up
+// chroma as well as luma bands, and the 2x endpoint guard keeps exact 0.0 blacks
+// and 1.0 peak whites intact with zero bias at >= 0.5 LSB.
+float3 DitherForSwapChain10Bit(float3 encoded, float2 pixel, Texture2DArray<float2> dither_noise, float3 strength = 1.f, uint layer_offset = 0u) {
+  if (all(strength <= 0.f)) return encoded;
+  uint noise_w = 0u;
+  uint noise_h = 0u;
+  uint noise_layers = 0u;
+  dither_noise.GetDimensions(noise_w, noise_h, noise_layers);
+  if (noise_w == 0u || noise_h == 0u || noise_layers == 0u) return encoded;
+
+  const uint mask_x = noise_w - 1u;
+  const uint mask_y = noise_h - 1u;
+  const uint mask_z = noise_layers - 1u;
+  const uint2 p = uint2(pixel);
+  const uint layer = (uint(CUSTOM_SHADOW_NOISE_FRAME) + layer_offset) & mask_z;
+  const float2 nr = dither_noise.Load(int4(int(p.x & mask_x), int(p.y & mask_y), int(layer), 0));
+  const float2 ng = dither_noise.Load(int4(int((p.x + 43u) & mask_x), int((p.y + 83u) & mask_y), int((layer + 11u) & mask_z), 0));
+  const float2 nb = dither_noise.Load(int4(int((p.x + 89u) & mask_x), int((p.y + 37u) & mask_y), int((layer + 23u) & mask_z), 0));
+  const float3 tpdf = float3(nr.x - nr.y, ng.x - ng.y, nb.x - nb.y);
+
+  const float3 clamped = saturate(encoded);
+  const float3 endpoint_guard = saturate(2.f * min(clamped, 1.f - clamped) * 1023.f / max(strength, 1.f));
+  return saturate(clamped + tpdf * (strength / 1023.f) * endpoint_guard);
+}
+
 #endif  // SRC_GAMES_MGSV_PRESENTATION_OUTPUT_SWAP_CHAIN_ENCODING_HLSLI_
