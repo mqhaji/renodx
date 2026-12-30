@@ -47,7 +47,7 @@ Each feature's folder is described by the guide in it. This table covers the res
 | `lighting/compose/` | The game's deferred composition with its fog and early tone curves. `specular_composition.hlsli` composes the light with Global Illumination on Enhanced |
 | `lighting/indirect_lighting_mode.hpp` | The one check that decides whether a view gets Enhanced indirect lighting |
 | `atmosphere/medium.hlsli`, `atmosphere/settings.hpp`, `atmosphere/rain_cover.hlsli` | The shared physical atmosphere medium math (with no cbuffer register bindings), the Fog and Sky controls, and the lookup into the game's top-down map of what shelters from rain |
-| `postprocess/depth_of_field/`, `postprocess/motion_blur/` | Ports of those passes for output-size post-processing ([reconstruction guide](../reconstruction/README.md)) |
+| `postprocess/scene_pyramid.hpp`, `postprocess/bloom/`, `postprocess/depth_of_field/`, `postprocess/motion_blur/` | Shared Block 2 SM 6.8 linear HDR scene mip pyramid (`1/2..1/16`, reusable by bloom and future DoF), FFT/near-field optical glare bloom, and ports for output-size post-processing ([bloom guide](../postprocess/bloom/README.md), [reconstruction guide](../reconstruction/README.md)) |
 | `copy/`, `antialiasing/`, `ui/` | Ports of the game's image copies, FXAA and subtitles |
 | `presentation/output/` | The encoding for the display, the UI layer, and the blend of the UI at Present ([tone mapping](../tonemap/README.md), [frame generation](../presentation/README.md#how-it-works)) |
 

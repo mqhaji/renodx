@@ -138,16 +138,16 @@ using HandoffCallback = void (*)(const char* stream, HandoffStage stage, void* d
 // Live-editable optical parameters for the FFT convolution bloom and HDR
 // ghosts, owned by the local probe add-on without touching saved presets.
 struct BloomTuning {
-  float scatter_weight = 0.08f;        // Blend fraction at Bloom=100 (0.00..0.30)
+  float scatter_weight = 0.12f;        // Blend fraction at Bloom=100 (0.00..0.30)
   int32_t iris_blades = 0;             // 0 = circular, 5..10 polygonal cinema blades
   float iris_radius = 175.f;           // Aperture circumradius in pupil px (24..220)
   float iris_rotation_deg = 12.f;      // Iris blade rotation in degrees (0..60)
-  float diffraction_mix = 0.55f;       // Fraunhofer diffraction share vs steep halo (0..1)
-  float halo_inner_radius = 2.4f;      // Steep halo inner scale px (0.8..10.0)
-  float halo_outer_radius = 7.2f;      // Steep halo outer scale px (2.0..24.0)
-  float halo_power = 3.0f;             // Radial falloff exponent (2.0..4.5)
-  float halo_outer_share = 0.30f;      // Share of outer halo lobe vs inner lobe (0..1)
-  float taper_start = 27.9f;           // Squared-smoothstep taper start px (12..56)
+  float diffraction_mix = 0.25f;       // Fraunhofer diffraction share vs steep halo (0..1)
+  float halo_inner_radius = 1.6f;      // Steep halo inner scale px (0.8..10.0)
+  float halo_outer_radius = 11.5f;     // Steep halo outer scale px (2.0..24.0)
+  float halo_power = 2.05f;            // Radial falloff exponent (2.0..4.5)
+  float halo_outer_share = 0.58f;      // Share of outer halo lobe vs inner lobe (0..1)
+  float taper_start = 36.0f;           // Squared-smoothstep taper start px (12..56)
   float ghost_strength = 1.0f;         // Multiplier on HDR AR-coated ghosts (0..3)
   float ghost_chroma = 1.0f;           // Multiplier on glass chromatic dispersion (0..2.5)
   float ghost_bokeh_radius = 1.0f;     // Scale multiplier on defocused bokeh radii (0.25..2.0)

@@ -35,8 +35,9 @@ static const float3 SKY_SUN_LIMB = float3(0.376, 0.515, 0.633);
 // The moon reflects sunlight a little redder (Jensen et al. 2001), scaled so
 // the disc casts the moon's lux.
 static const float3 SKY_MOON_COLOR = float3(1.1664, 0.9704, 0.8031);
-// The moon's mean level as a share of the display's peak.
-static const float SKY_MOON_LEVEL = 0.5;
+// The moon's mean scene-referred level relative to diffuse white (independent
+// of display peak brightness; GammaControl tone maps it to the display).
+static const float SKY_MOON_SCENE_LEVEL = 1.5;
 // The share of the moon texture's width its disc covers.
 static const float SKY_MOON_TEXTURE_RADIUS = 0.454;
 
@@ -59,13 +60,6 @@ float4 SkyDisc(float3 view, float3 body, float radius, float camera_radius, floa
   return float4(coverage * lux / solid_angle * pow(surface_cosine, limb) * (limb + 2.0) * 0.5 * color * transmittance, coverage);
 }
 
-// What the sky shows of a disc. The sun is far past the tone map's peak and
-// shows white, so the edge stops at the level that reaches the peak: at the
-// disc's level every pixel it touches clips and the edge shows as a cut-out.
-float3 SkyDiscShown(float4 disc, float peak) {
-  return disc.a < 1.0 ? min(disc.rgb, disc.a * peak) : disc.rgb;
-}
-
 // The values table's flag: zero, or no table bound, draws the game's sky.
 bool PhysicalSkyBound() {
   return sky_values.Load(SKY_VALUES_DISCS).w > 0.5;
@@ -84,7 +78,7 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   const float3 toward_sun = sky_values.Load(SKY_VALUES_SUN).xyz;
   const float3 toward_moon = -toward_sun;
   const float3 tint = SkyTint(sky_values, materials);
-  const float3 sky = SkyRadiance(sky_view, sky_mie_view, sky_values, g_samplerLinear_Clamp, materials[7].x, view);
+  const float3 sky = SkyRadiance(sky_view, sky_mie_view, sky_values, g_samplerLinear_Clamp, materials[7].x, view, true);
 
   // The moon's photo, normalized to its mean, on a disc facing the camera
   // with the sky's up at the top; read only near the disc.
@@ -99,31 +93,40 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
     const float3 photo_mean = inMoonTexture.SampleLevel(inMoonSampler, float2(0.5, 0.5), 16).rgb;
     albedo = dot(photo, float3(0.2126, 0.7152, 0.0722)) / max(dot(photo_mean, float3(0.2126, 0.7152, 0.0722)), 1e-4);
   }
-  // The display's peak, before exposure.
-  const float peak = (RENODX_TONE_MAP_TYPE != 0.0 ? RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS : 1.0) / CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z);
   const float4 sun_disc = SkyDisc(view, toward_sun, SKY_SUN_RADIUS, camera_radius, discs_lux.x, SKY_SUN_LIMB, 1.0);
   // Full: the game's date is a day before a full moon. At full phase the
   // Lommel-Seeliger law gives an even disc. Exposed for the night, the moon is
-  // tens of thousands of times the peak and shows as a white disc; the eye
-  // adapts to it and sees its markings, so its mean stops below the peak.
+  // tens of thousands of times diffuse white; the eye adapts to it and sees its
+  // markings, so its mean is held to a fixed scene-referred level independent
+  // of display peak brightness.
   const float4 moon_disc = SkyDisc(view, toward_moon, SKY_MOON_RADIUS, camera_radius, discs_lux.y * albedo, 0.0, SKY_MOON_COLOR);
-  const float moon_shown = min(1.0, SKY_MOON_LEVEL * peak * 2.0 * SKY_PI * (1.0 - cos(SKY_MOON_RADIUS)) / max(discs_lux.y, 1e-20));
-  const float3 discs = SkyDiscShown(sun_disc, peak) + SkyDiscShown(float4(moon_disc.rgb * moon_shown, moon_disc.a), peak);
+  const float moon_target_unexposed = SKY_MOON_SCENE_LEVEL / max(CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z), 1e-20);
+  const float moon_shown = min(1.0, moon_target_unexposed * 2.0 * SKY_PI * (1.0 - cos(SKY_MOON_RADIUS)) / max(discs_lux.y, 1e-20));
 
   // What the game shows of its sun and moon sprite (sprite.a: about 1 less the
   // weather's cloudiness, and 0 between the sun's last light and the moon's
   // first), its far fog and the clouds drawn later
-  // (atmosphere/clouds/cloud_blend.hlsli) pass the discs as beams. A disc
-  // shown below its beam's level stays as it is until they dim the beam under
-  // it.
+  // (atmosphere/clouds/cloud_blend.hlsli) pass the discs as beams. Clouds keep
+  // the eighth-power beam rule so closed skies hide the sun; clear horizon fog
+  // uses a gentler cube so low suns retain physical HDR contrast while dense
+  // fog still extinguishes the disc.
   const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
   const float fog_amount = SkyFogAmount(materials, view);
   const float passed = 1.0 - (1.0 - fog.a) * fog_amount;
   const float3 air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + fog.rgb * (g_psScene.m_fogParam[1].y * fog_amount);
-  const float beams = dot(sun_disc.rgb + moon_disc.rgb, 1.0) / max(dot(discs, 1.0), 1e-20) * SkyBeamShare(sprite.a * passed);
-  float3 color = air + min(discs * g_psScene.m_exposure.z, 65504.0) * tint * min(beams, 1.0);
+  const float beam_transmittance = SkyBeamShare(sprite.a) * pow(saturate(passed), 3.0);
+  const float3 sun_raw = sun_disc.rgb * g_psScene.m_exposure.z * beam_transmittance;
+  // Hue-preserving proportional FP16 clamp prevents low sunset reds from
+  // clipping harder than green and shifting the solar core yellow.
+  const float3 sun_shown = sun_raw * min(1.0, 65504.0 / max(max(sun_raw.r, max(sun_raw.g, sun_raw.b)), 1e-20));
+  const float3 moon_raw = moon_disc.rgb * (moon_shown * g_psScene.m_exposure.z * beam_transmittance);
+  const float3 discs_shown = (sun_shown + min(moon_raw, 65504.0)) * tint;
+  float3 color = air + discs_shown;
   // The beams over the pixel's light.
-  float beams_share = (1.0 - saturate(dot(air, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beams, 1.0);
+  const float raw_beam_sum = dot((sun_raw + moon_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance)) * tint, 1.0);
+  const float shown_beam_sum = dot(discs_shown, 1.0);
+  const float beam_headroom = min(raw_beam_sum / max(shown_beam_sum, 1e-20), 65504.0);
+  float beams_share = (1.0 - saturate(dot(air, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beam_headroom, 1.0);
 
   // The Sky Debug View: the environment map along the view, which should match
   // the sky without its discs, and the whole map in the corner.

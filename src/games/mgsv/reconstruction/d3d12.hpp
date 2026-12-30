@@ -34,8 +34,10 @@
 #include "../engine/post_filter.hpp"
 #include "../engine/river_scroll.hpp"
 #include "../postprocess/bloom/fft.hpp"
+#include "../postprocess/scene_pyramid.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
+#include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
 #include "frame_inputs.hpp"
 #include "logging.hpp"
@@ -188,6 +190,7 @@ inline void Drain() {
 inline void Destroy() {
   Drain();
   postprocess::bloom::fft::Destroy();
+  postprocess::scene_pyramid::Destroy();
   runtime = {};
 }
 
@@ -235,6 +238,20 @@ struct Evaluation {
   rendering::d3d12_timing::Scope* timing;
 };
 
+// Runs shared Block 2 post-processing (scene mip pyramid, FFT convolution, and
+// near-field optical glare fusion) while linear_output is in
+// NON_PIXEL_SHADER_RESOURCE.
+inline void RecordPostProcess(const Evaluation& evaluation, ID3D12Resource* linear_output,
+                              UINT output_width, UINT output_height) {
+  if (!postprocess::bloom::fft::active.load(std::memory_order_acquire)) return;
+  postprocess::scene_pyramid::Record(evaluation.device, evaluation.commands, evaluation.frame,
+                                     linear_output, output_width, output_height,
+                                     evaluation.post_scene_exposure_scale, evaluation.timing);
+  postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
+                                  linear_output, output_width, output_height,
+                                  evaluation.post_scene_exposure_scale, evaluation.timing);
+}
+
 // Writes an SDK's linear result to the output in the game's encoded scene
 // format, with alpha from the native scene.
 inline void Encode(const Evaluation& evaluation, ID3D12Resource* linear_output) {
@@ -254,9 +271,7 @@ inline void Encode(const Evaluation& evaluation, ID3D12Resource* linear_output) 
   if (evaluation.timing != nullptr) {
     evaluation.timing->Mark("encode");
   }
-  postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
-                                  linear_output, static_cast<UINT>(target.Width), static_cast<UINT>(target.Height),
-                                  evaluation.post_scene_exposure_scale, evaluation.timing);
+  RecordPostProcess(evaluation, linear_output, static_cast<UINT>(target.Width), static_cast<UINT>(target.Height));
 }
 
 // Prepares the scene's inputs on D3D11, then records `record` (the method's
@@ -305,6 +320,17 @@ template <typename Record>
     runtime.width = width;
     runtime.height = height;
     logging::Info("created shared reconstruction inputs size=", width, "x", height);
+  }
+  if (postprocess::scene_pyramid::NeedsShaderReload() || postprocess::bloom::fft::NeedsShaderReload()) {
+    Drain();
+    postprocess::scene_pyramid::InvalidatePipeline();
+    postprocess::bloom::fft::InvalidatePipelines();
+  }
+  if (postprocess::scene_pyramid::NeedsResize(inputs.output.width, inputs.output.height)
+      || postprocess::bloom::fft::NeedsResize(inputs.output.width, inputs.output.height)) {
+    Drain();
+    postprocess::bloom::fft::InvalidateSize();
+    postprocess::scene_pyramid::InvalidateSize();
   }
   if (analytical && runtime.motion_debug.texture == nullptr) {
     runtime.motion_debug = CreateInput(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height);

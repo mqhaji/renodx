@@ -77,7 +77,7 @@ The engine's stored light stays whole. Its hooks (`SetCloudiness`, `SetSkyLightS
 
 ### The sun and moon
 
-Each is a disc of the game's sprite size (0.52 degrees in radius for the sun, 0.93 for the moon) that casts the body's lux through the game's air. The sun darkens toward its edge, and the moon shows the game's photo, always full. Where the sprite's fade, the far fog and the clouds let a share of the sky through, the disc keeps that share to the eighth power (`SkyBeamShare`). The sky draw writes the discs' share of a pixel as a negative alpha, by which the cloud ports dim them.
+Each is a disc that casts the body's lux through the game's air: the sun uses `0.286` degrees in radius (`0.0050 rad`, close to its true angular size) so its lux concentrates into a blinding solar core, while the moon keeps the game's sprite size (`0.93` degrees). The sun darkens toward its edge and uses a hue-preserving proportional FP16 clamp so low sunset reds do not clip faster than green; near-rim optical glare around the sun and other bright sources is produced in Block 2 by the shared [scene pyramid and bloom](../../postprocess/bloom/README.md) rather than painted in the sky shader. For the drawn sky, `SkyMieAureolePhase` uses a strictly energy-conserving two-lobe aerosol phase (`0.82 * HG(0.67) + 0.18 * HG(0.89)`), while the environment map and sky change map keep single-lobe `g = 0.67` so 128-ray SH ambient and cloud lighting remain alias-free. The moon shows the game's photo, always full, held to a fixed scene-referred level (`SKY_MOON_SCENE_LEVEL = 1.5`) independent of display peak brightness so `GammaControl` alone tone maps it to the display. Clouds keep the eighth-power beam rule (`SkyBeamShare(sprite.a)`) so closed overcast hides the sun; clear horizon fog uses a gentler cube (`pow(passed, 3.0)`) so low suns preserve HDR contrast while dense fog still extinguishes them. The sky draw writes the discs' share of a pixel as a negative alpha, by which the cloud ports dim them.
 
 ### The environment map
 
@@ -115,7 +115,7 @@ Each was compared in the game, most of them side by side with Vanilla. The [cons
 - **The far fog over the sky**, so that the horizon meets the fogged terrain.
 - **The weather's floor of blue sky light.** Without it twilight was too dark for the exposure. Scaling the sky by its brightness instead lost the blue.
 - **The engine's haze.** Denser, measured hazes were tried (below).
-- **The sprites' sizes and fade.** About twice the real sun's and three and a half times the moon's size, preferred to the true sizes. Each disc casts its lux, so a larger one is dimmer per pixel.
+- **The moon's sprite size and fade.** The moon keeps the game's sprite size (`0.93` degrees, about three and a half times the real moon), while the sun uses `0.286` degrees (close to its real angular radius) so its lux concentrates into a blinding solar core. Each disc casts its lux, so a larger one is dimmer per pixel.
 - **The clouds' shapes, amount and drift.** A cloud layer with depth in the world was built and shelved for its look.
 - **The amount of light in each weather**, which a closed sky now sends as sky light instead of a gray sun with shadows.
 
@@ -144,7 +144,7 @@ Each was compared in the game, most of them side by side with Vanilla. The [cons
 - **Every shadow in the map's fog.** Only the clouds' is in; without it the map was 15 to 37% darker than the fog in view. The others change with the view.
 - **Exact multiple scattering.** The closed form is 5 to 15% dim near the horizon by day and 20 to 50% at twilight. Tables of every order cost too much.
 - **Real air for the discs.** Below about 2 degrees its sunlight has no blue left in BT.709, and the disc clipped to yellow-green.
-- **A brightness cap on the discs.** The tone mapper comes later, so a cap only dims the sun. The moon alone is held to half the display's peak on average, or it would be a white disc without markings.
+- **A brightness cap on the discs.** The tone mapper comes later, so a cap only dims the sun. The moon alone is held to a fixed scene-referred level (`SKY_MOON_SCENE_LEVEL = 1.5`, independent of display peak brightness), or it would be a white disc without markings.
 - **Moon phases.** The engine's moon is always opposite the sun, on a fixed date. A cycle would have to dim the moonlight, which changes how nights play.
 - **A disc after reconstruction, and sun rays.** Depth of field, motion blur and clouds should treat the disc as scene. Rays belong to the bloom.
 - **The environment map in the D3D12 block.** Its inputs are at hand in the cloud draw's list, and its cost was below what could be measured.

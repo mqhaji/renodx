@@ -16,10 +16,11 @@ static const float SKY_TOP_RADIUS = 6420.0;
 static const float SKY_PI = 3.14159265;
 // The game's observer, about 10 m above the ground.
 static const float SKY_CAMERA_RADIUS = 6360.00977;
-// Angular radii, in radians, of the game's sprites: its quad is 0.04 across at
-// unit distance, 128 texels, and the sun's disc spans 29 texels from the
-// center, the moon's 52. The real ones are about 4.6e-3.
-static const float SKY_SUN_RADIUS = 29.0 * 0.02 / 64.0;
+// Angular radii, in radians. The sun uses close to its true angular radius
+// (~0.286 deg, 0.0050 rad) instead of the game's oversized 0.52 deg sprite so
+// its lux concentrates into a blinding solar core; the moon keeps the game's
+// sprite size (0.93 deg).
+static const float SKY_SUN_RADIUS = 0.0050;
 static const float SKY_MOON_RADIUS = 52.0 * 0.02 / 64.0;
 
 static const uint2 SKY_TRANSMITTANCE_SIZE = uint2(256u, 64u);
@@ -184,6 +185,14 @@ float SkyMiePhase(float light_cosine, float anisotropy) {
   return (1.0 - anisotropy * anisotropy) / (4.0 * SKY_PI * denominator * sqrt(denominator));
 }
 
+// Energy-conserving two-lobe aerosol phase (integral over sphere = 1):
+// background clear haze (g=0.67) plus forward-scattering atmospheric
+// aureole lobe (g=0.89) for the drawn sky.
+float SkyMieAureolePhase(float light_cosine) {
+  return 0.82 * SkyMiePhase(light_cosine, SKY_MIE_ANISOTROPY)
+         + 0.18 * SkyMiePhase(light_cosine, 0.89);
+}
+
 // The sky view table (Hillaire 2020, section 5.3): around the zenith, with
 // the light at azimuth 0. Rows crowd at the horizon; the upper half is the
 // sky, the lower half the ground.
@@ -264,11 +273,12 @@ static const float3 SKY_FLOOR_COLOR = float3(0.003284, 0.00411, 0.00624);
 // view tables and their values, before the sky's color (SkyTint). Below the
 // horizon the game repeats the horizon. floor_level: the game's, its sky
 // material's 7.x, which carries the dusk and night light it authored.
-float3 SkyRadiance(Texture2D<float4> sky_view, Texture2D<float4> mie_view, Texture2D<float4> values, SamplerState linear_clamp, float floor_level, float3 view) {
+float3 SkyRadiance(Texture2D<float4> sky_view, Texture2D<float4> mie_view, Texture2D<float4> values, SamplerState linear_clamp, float floor_level, float3 view, bool circumsolar_aureole = false) {
   const float4 sun = values.Load(SKY_VALUES_SUN);
   const float3 above = float3(view.x, max(0.0, view.y), view.z);
   const float2 uv = SkyViewUv(sun.w, above.y, SkyLightAzimuthCosine(view, sun.xyz));
-  const float3 scattered = sky_view.SampleLevel(linear_clamp, uv, 0.0).rgb + mie_view.SampleLevel(linear_clamp, uv, 0.0).rgb * SkyMiePhase(dot(above, sun.xyz), SKY_MIE_ANISOTROPY);
+  const float mie_phase = circumsolar_aureole ? SkyMieAureolePhase(dot(above, sun.xyz)) : SkyMiePhase(dot(above, sun.xyz), SKY_MIE_ANISOTROPY);
+  const float3 scattered = sky_view.SampleLevel(linear_clamp, uv, 0.0).rgb + mie_view.SampleLevel(linear_clamp, uv, 0.0).rgb * mie_phase;
   return max(0.0, scattered) + SKY_FLOOR_COLOR * floor_level;
 }
 
