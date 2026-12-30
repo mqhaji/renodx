@@ -45,10 +45,10 @@ static const float3 GHOST_TINTS[GHOST_COUNT] = {
     float3(1.18f, 0.82f, 0.56f),
     float3(0.84f, 0.66f, 1.24f),
 };
-static const float GHOST_STRENGTHS[GHOST_COUNT] = {0.0042f, 0.0072f, 0.0052f, 0.0068f, 0.0046f};
+static const float GHOST_STRENGTHS[GHOST_COUNT] = {0.00024f, 0.00040f, 0.00030f, 0.00038f, 0.00026f};
 static const float GHOST_CHROMAS[GHOST_COUNT] = {0.14f, 0.15f, 0.16f, 0.18f, 0.20f};
-static const float WIDE_VEIL_REFLECTANCE = 0.0140f;
-static const float NEAR_GLARE_REFLECTANCE = 0.0420f;
+static const float WIDE_VEIL_REFLECTANCE = 0.0020f;
+static const float NEAR_GLARE_REFLECTANCE = 0.0550f;
 
 int MirrorCoord(int coord, int limit) {
   if (coord < 0) return -1 - coord;

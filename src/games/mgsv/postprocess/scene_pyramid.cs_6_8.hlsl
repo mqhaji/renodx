@@ -12,10 +12,12 @@ cbuffer ScenePyramidConstants : register(b0) {
   uint2 mip2_size;
   uint2 mip3_size;
   float exposure_scale;
-  float3 padding;
+  float2 jitter_uv;
+  float padding;
 }
 
 Texture2D<float4> linear_scene : register(t0);
+Texture2D<float4> scene_alpha_input : register(t1);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> out_mip0 : register(u0);
 RWTexture2D<float4> out_mip1 : register(u1);
@@ -30,6 +32,19 @@ float3 SanitizeAndGuardFp16(float3 raw) {
   return clean * min(1.0f, 65504.0f / max_channel);
 }
 
+// Restores true unclipped physical solar radiance strictly on unoccluded
+// FP16-clipped sun pixels using sky.hlsli's -beam_headroom stored in alpha.
+// Foreground geometry, clouds, the moon, and night scenes remain untouched.
+float3 SampleExposedWithHeadroom(float2 uv) {
+  const float3 raw_unexposed = linear_scene.SampleLevel(linear_clamp, uv, 0.0f).rgb;
+  const float scene_alpha = scene_alpha_input.SampleLevel(linear_clamp, saturate(uv + jitter_uv), 0.0f).a;
+  const float unexposed_max = max(raw_unexposed.r, max(raw_unexposed.g, raw_unexposed.b));
+  const float headroom = (isfinite(scene_alpha) && scene_alpha < -1.0f)
+                             ? lerp(1.0f, -scene_alpha, smoothstep(500.0f, 4000.0f, unexposed_max))
+                             : 1.0f;
+  return SanitizeAndGuardFp16(raw_unexposed * (exposure_scale * headroom));
+}
+
 [numthreads(64, 1, 1)] void main(
     uint3 group_id : SV_GroupID,
     uint3 thread_id : SV_GroupThreadID) {
@@ -39,14 +54,10 @@ float3 SanitizeAndGuardFp16(float3 raw) {
   const uint2 p0_base = p1 * 2u;
   const float2 inv_mip0 = rcp(float2(mip0_size));
 
-  const float3 v00 = SanitizeAndGuardFp16(
-      linear_scene.SampleLevel(linear_clamp, (float2(p0_base + uint2(0u, 0u)) + 0.5f) * inv_mip0, 0.0f).rgb * exposure_scale);
-  const float3 v10 = SanitizeAndGuardFp16(
-      linear_scene.SampleLevel(linear_clamp, (float2(p0_base + uint2(1u, 0u)) + 0.5f) * inv_mip0, 0.0f).rgb * exposure_scale);
-  const float3 v01 = SanitizeAndGuardFp16(
-      linear_scene.SampleLevel(linear_clamp, (float2(p0_base + uint2(0u, 1u)) + 0.5f) * inv_mip0, 0.0f).rgb * exposure_scale);
-  const float3 v11 = SanitizeAndGuardFp16(
-      linear_scene.SampleLevel(linear_clamp, (float2(p0_base + uint2(1u, 1u)) + 0.5f) * inv_mip0, 0.0f).rgb * exposure_scale);
+  const float3 v00 = SampleExposedWithHeadroom((float2(p0_base + uint2(0u, 0u)) + 0.5f) * inv_mip0);
+  const float3 v10 = SampleExposedWithHeadroom((float2(p0_base + uint2(1u, 0u)) + 0.5f) * inv_mip0);
+  const float3 v01 = SampleExposedWithHeadroom((float2(p0_base + uint2(0u, 1u)) + 0.5f) * inv_mip0);
+  const float3 v11 = SampleExposedWithHeadroom((float2(p0_base + uint2(1u, 1u)) + 0.5f) * inv_mip0);
 
   if (all(p0_base + uint2(0u, 0u) < mip0_size)) out_mip0[p0_base + uint2(0u, 0u)] = float4(v00, 1.0f);
   if (all(p0_base + uint2(1u, 0u) < mip0_size)) out_mip0[p0_base + uint2(1u, 0u)] = float4(v10, 1.0f);

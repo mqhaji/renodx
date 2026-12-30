@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 // Energy-conserving 4-tap tent upsample pyramid over the shared Block 2 linear
-// HDR scene mips (1/2, 1/4, 1/8, 1/16) fused in the final stage with the
-// 384x216 FFT convolution + optical ghosts + wide veil output.
-//   stage 0: blend mip2 + Tent4Tap(mip3) -> near_scratch mip1 (1/8)
-//   stage 1: blend mip1 + Tent4Tap(near_scratch mip1) -> near_scratch mip0 (1/4)
-//   stage 2: blend mip0 + Tent4Tap(near_scratch mip0) and fuse with cubic
+// HDR scene mips (1/2, 1/4, 1/8, 1/16) plus a 1/32 tail mip, fused in the
+// final stage with the 384x216 FFT convolution + optical ghosts + wide veil.
+//   stage 0: blend mip3 + Tent4Tap(near_scratch mip3) -> near_scratch mip2 (1/16)
+//   stage 1: blend mip2 + Tent4Tap(near_scratch mip2) -> near_scratch mip1 (1/8)
+//   stage 2: blend mip1 + Tent4Tap(near_scratch mip1) -> near_scratch mip0 (1/4)
+//   stage 3: blend mip0 + Tent4Tap(near_scratch mip0) and fuse with cubic
 //            B-spline sampled FFT result -> half-res shared bloom output
 
 cbuffer BloomNearConstants : register(b0) {
@@ -72,7 +73,7 @@ float4 SampleCubicBSpline(Texture2D<float4> source, float2 uv, uint2 work_size_u
   const float3 coarse = Tent4Tap(src_coarse, uv, rcp(float2(coarse_size)));
   const float3 near_glare = lerp(fine, coarse, blend_weight);
 
-  if (stage < 2u) {
+  if (stage < 3u) {
     const float max_c = max(max(near_glare.r, max(near_glare.g, near_glare.b)), 1.0e-20f);
     dst_out[id.xy] = float4(near_glare * min(1.0f, 65504.0f / max_c), 1.0f);
     return;

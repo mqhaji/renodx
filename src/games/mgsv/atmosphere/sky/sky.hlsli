@@ -108,13 +108,13 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   // first), its far fog and the clouds drawn later
   // (atmosphere/clouds/cloud_blend.hlsli) pass the discs as beams. Clouds keep
   // the eighth-power beam rule so closed skies hide the sun; clear horizon fog
-  // uses a gentler cube so low suns retain physical HDR contrast while dense
-  // fog still extinguishes the disc.
+  // uses Beer-Lambert transmission with a smooth cutoff below 0.25 so low suns
+  // retain true physical HDR contrast while dense fog still extinguishes them.
   const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
   const float fog_amount = SkyFogAmount(materials, view);
   const float passed = 1.0 - (1.0 - fog.a) * fog_amount;
   const float3 air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + fog.rgb * (g_psScene.m_fogParam[1].y * fog_amount);
-  const float beam_transmittance = SkyBeamShare(sprite.a) * pow(saturate(passed), 3.0);
+  const float beam_transmittance = SkyBeamShare(sprite.a) * saturate(passed) * smoothstep(0.0, 0.25, passed);
   const float3 sun_raw = sun_disc.rgb * g_psScene.m_exposure.z * beam_transmittance;
   // Hue-preserving proportional FP16 clamp prevents low sunset reds from
   // clipping harder than green and shifting the solar core yellow.

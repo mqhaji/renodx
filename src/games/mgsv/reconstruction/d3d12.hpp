@@ -232,6 +232,7 @@ struct Evaluation {
   ID3D12Resource* exposure;
   ID3D12Resource* output;
   D3D12_GPU_VIRTUAL_ADDRESS constants;
+  std::array<float, 2> current_jitter_uv = {};
   float post_scene_exposure_scale = 1.f;
   bool reset = false;
   // GPU timing of this recording, active only on a diagnostic request.
@@ -245,8 +246,9 @@ inline void RecordPostProcess(const Evaluation& evaluation, ID3D12Resource* line
                               UINT output_width, UINT output_height) {
   if (!postprocess::bloom::fft::active.load(std::memory_order_acquire)) return;
   postprocess::scene_pyramid::Record(evaluation.device, evaluation.commands, evaluation.frame,
-                                     linear_output, output_width, output_height,
-                                     evaluation.post_scene_exposure_scale, evaluation.timing);
+                                     linear_output, evaluation.color, output_width, output_height,
+                                     evaluation.current_jitter_uv, evaluation.post_scene_exposure_scale,
+                                     evaluation.timing);
   postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
                                   linear_output, output_width, output_height,
                                   evaluation.post_scene_exposure_scale, evaluation.timing);
@@ -492,6 +494,7 @@ template <typename Record>
             .exposure = runtime.exposure.Get(),
             .output = dispatch.output,
             .constants = constants_address,
+            .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
             .post_scene_exposure_scale = post_scene_exposure_scale,
             .reset = reset,
             .timing = dispatch.timing,

@@ -213,7 +213,7 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
                    float post_scene_exposure_scale, rendering::d3d12_timing::Scope* timing) {
   if (!active.load(std::memory_order_acquire) || device12 == nullptr || device11 == nullptr
       || commands == nullptr || frame == nullptr || linear_output == nullptr
-      || output_width < 16u || output_height < 16u) return;
+      || output_width < 32u || output_height < 32u) return;
 
   const UINT mip0_w = std::max(1u, output_width / 2u);
   const UINT mip0_h = std::max(1u, output_height / 2u);
@@ -247,7 +247,7 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
   if (runtime.near_scratch == nullptr || runtime.near_width != mip0_w || runtime.near_height != mip0_h) {
     const UINT mip1_w = std::max(1u, mip0_w >> 1u);
     const UINT mip1_h = std::max(1u, mip0_h >> 1u);
-    runtime.near_scratch = compute::CreateTexture(device12, mip1_w, mip1_h, DXGI_FORMAT_R16G16B16A16_FLOAT, 2u);
+    runtime.near_scratch = compute::CreateTexture(device12, mip1_w, mip1_h, DXGI_FORMAT_R16G16B16A16_FLOAT, 4u);
     runtime.near_width = mip0_w;
     runtime.near_height = mip0_h;
   }
@@ -299,7 +299,7 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
 
   struct alignas(16) FftHConstants {
     uint32_t mode = 0u;
-    float scatter_weight = 0.12f;
+    float scatter_weight = 0.10f;
     float ghost_strength = 1.f;
     float ghost_chroma = 1.f;
     float ghost_bokeh_scale = 1.f;
@@ -337,12 +337,12 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
       int32_t iris_blades = 0;
       float iris_radius = 175.f;
       float iris_rotation_rad = 0.20943951f;
-      float diffraction_mix = 0.25f;
-      float halo_inner_radius = 1.6f;
-      float halo_outer_radius = 11.5f;
-      float halo_half_power = 1.025f;
-      float halo_outer_share = 0.58f;
-      float taper_start = 36.0f;
+      float diffraction_mix = 0.10f;
+      float halo_inner_radius = 1.0f;
+      float halo_outer_radius = 3.2f;
+      float halo_half_power = 1.90f;
+      float halo_outer_share = 0.45f;
+      float taper_start = 20.0f;
       float inv_veil_sum = 0.0128511f;
       float iris_apodization = 0.65f;
       std::array<float, 3> padding = {};
@@ -563,7 +563,7 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
       std::array<uint32_t, 2> coarse_size = {};
       uint32_t stage = 0u;
       float blend_weight = 0.5f;
-      float scatter_weight = 0.12f;
+      float scatter_weight = 0.10f;
       std::array<uint32_t, 2> fft_size = {};
       float padding = 0.f;
     };
@@ -576,33 +576,65 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
     const UINT mip2_h = scene_pyramid::MipHeight(2u);
     const UINT mip3_w = scene_pyramid::MipWidth(3u);
     const UINT mip3_h = scene_pyramid::MipHeight(3u);
+    const UINT mip4_w = std::max(1u, mip0_w >> 4u);
+    const UINT mip4_h = std::max(1u, mip0_h >> 4u);
 
+    // Build 1/32 tail mip (near_scratch mip3) from scene_pyramid mip3 using existing 4-tap tent.
+    {
+      const DownsampleConstants tail_cb = {.input_size = {mip4_w, mip4_h}, .exposure_scale = 1.f, .mode = 1u};
+      const std::array<D3D12_GPU_VIRTUAL_ADDRESS, 1> cb_addrs = {frame->Upload(&tail_cb, sizeof(tail_cb))};
+      const std::array<compute::ImageView, 1> tail_in = {{{.resource = pyramid_res, .mip = 3u, .mips = 1u}}};
+      const std::array<compute::ImageView, 1> tail_out = {{{.resource = near_scratch, .mip = 3u, .mips = 1u}}};
+      compute::DispatchPass(device12, commands, frame, runtime.downsample, cb_addrs, tail_in, tail_out, mip4_w, mip4_h);
+    }
+    // Stage 0: mip3 + Tent4Tap(near_scratch mip3) -> near_scratch mip2 (1/16).
+    {
+      const NearConstants cb = {
+          .dst_size = {mip3_w, mip3_h},
+          .fine_size = {mip3_w, mip3_h},
+          .coarse_size = {mip4_w, mip4_h},
+          .stage = 0u,
+          .blend_weight = 0.45f,
+          .scatter_weight = tuning.scatter_weight,
+          .fft_size = {ACTIVE_WIDTH, ACTIVE_HEIGHT},
+      };
+      const std::array<D3D12_GPU_VIRTUAL_ADDRESS, 1> cb_addrs = {frame->Upload(&cb, sizeof(cb))};
+      const std::array<compute::ImageView, 3> srvs = {{
+          {.resource = pyramid_res, .mip = 3u, .mips = 1u},
+          {.resource = near_scratch, .mip = 3u, .mips = 1u},
+          {.resource = fft_result, .mip = 0u, .mips = 1u},
+      }};
+      const std::array<compute::ImageView, 1> uavs = {{{.resource = near_scratch, .mip = 2u, .mips = 1u}}};
+      compute::DispatchPass(device12, commands, frame, runtime.near_upsample, cb_addrs, srvs, uavs, mip3_w, mip3_h);
+    }
+    // Stage 1: mip2 + Tent4Tap(near_scratch mip2) -> near_scratch mip1 (1/8).
     {
       const NearConstants cb = {
           .dst_size = {mip2_w, mip2_h},
           .fine_size = {mip2_w, mip2_h},
           .coarse_size = {mip3_w, mip3_h},
-          .stage = 0u,
-          .blend_weight = 0.50f,
+          .stage = 1u,
+          .blend_weight = 0.58f,
           .scatter_weight = tuning.scatter_weight,
           .fft_size = {ACTIVE_WIDTH, ACTIVE_HEIGHT},
       };
       const std::array<D3D12_GPU_VIRTUAL_ADDRESS, 1> cb_addrs = {frame->Upload(&cb, sizeof(cb))};
       const std::array<compute::ImageView, 3> srvs = {{
           {.resource = pyramid_res, .mip = 2u, .mips = 1u},
-          {.resource = pyramid_res, .mip = 3u, .mips = 1u},
+          {.resource = near_scratch, .mip = 2u, .mips = 1u},
           {.resource = fft_result, .mip = 0u, .mips = 1u},
       }};
       const std::array<compute::ImageView, 1> uavs = {{{.resource = near_scratch, .mip = 1u, .mips = 1u}}};
       compute::DispatchPass(device12, commands, frame, runtime.near_upsample, cb_addrs, srvs, uavs, mip2_w, mip2_h);
     }
+    // Stage 2: mip1 + Tent4Tap(near_scratch mip1) -> near_scratch mip0 (1/4).
     {
       const NearConstants cb = {
           .dst_size = {mip1_w, mip1_h},
           .fine_size = {mip1_w, mip1_h},
           .coarse_size = {mip2_w, mip2_h},
-          .stage = 1u,
-          .blend_weight = 2.f / 3.f,
+          .stage = 2u,
+          .blend_weight = 0.68f,
           .scatter_weight = tuning.scatter_weight,
           .fft_size = {ACTIVE_WIDTH, ACTIVE_HEIGHT},
       };
@@ -615,13 +647,14 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
       const std::array<compute::ImageView, 1> uavs = {{{.resource = near_scratch, .mip = 0u, .mips = 1u}}};
       compute::DispatchPass(device12, commands, frame, runtime.near_upsample, cb_addrs, srvs, uavs, mip1_w, mip1_h);
     }
+    // Stage 3: mip0 + Tent4Tap(near_scratch mip0) fused with FFT result -> out_d3d12 (1/2).
     {
       const NearConstants cb = {
           .dst_size = {mip0_w, mip0_h},
           .fine_size = {mip0_w, mip0_h},
           .coarse_size = {mip1_w, mip1_h},
-          .stage = 2u,
-          .blend_weight = 0.75f,
+          .stage = 3u,
+          .blend_weight = 0.78f,
           .scatter_weight = tuning.scatter_weight,
           .fft_size = {ACTIVE_WIDTH, ACTIVE_HEIGHT},
       };

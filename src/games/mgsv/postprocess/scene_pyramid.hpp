@@ -73,22 +73,23 @@ inline void Destroy() {
   runtime = {};
 }
 
-// Builds mips 0..3 on D3D12 while linear_output is in
-// NON_PIXEL_SHADER_RESOURCE. Leaves linear_output in NON_PIXEL_SHADER_RESOURCE
+// Builds mips 0..3 on D3D12 while linear_output and scene_alpha_input are in
+// NON_PIXEL_SHADER_RESOURCE. Leaves both inputs in NON_PIXEL_SHADER_RESOURCE
 // and all mips of pyramid in COMMON.
 inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
                    compute::Frame* frame, ID3D12Resource* linear_output,
-                   UINT output_width, UINT output_height,
+                   ID3D12Resource* scene_alpha_input, UINT output_width, UINT output_height,
+                   std::array<float, 2> current_jitter_uv,
                    float post_scene_exposure_scale, rendering::d3d12_timing::Scope* timing) {
   if (device12 == nullptr || commands == nullptr || frame == nullptr || linear_output == nullptr
-      || output_width < 16u || output_height < 16u) return;
+      || scene_alpha_input == nullptr || output_width < 32u || output_height < 32u) return;
 
   if (runtime.device.Get() != device12) {
     runtime = {};
     runtime.device = device12;
   }
   if (!runtime.ready) {
-    runtime.build.Create(device12, rendering::live_shaders::Bytes("scene_pyramid", __scene_pyramid), 1u, MIP_COUNT, 1u);
+    runtime.build.Create(device12, rendering::live_shaders::Bytes("scene_pyramid", __scene_pyramid), 2u, MIP_COUNT, 1u);
     runtime.shader_revision = rendering::live_shaders::Revision();
     runtime.ready = true;
   }
@@ -106,7 +107,8 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
     std::array<uint32_t, 2> mip2_size = {};
     std::array<uint32_t, 2> mip3_size = {};
     float exposure_scale = 1.f;
-    std::array<float, 3> padding = {};
+    std::array<float, 2> jitter_uv = {};
+    float padding = 0.f;
   };
   static_assert(sizeof(ScenePyramidConstants) == 48u);
 
@@ -118,19 +120,21 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
       .mip2_size = {MipWidth(2u), MipHeight(2u)},
       .mip3_size = {MipWidth(3u), MipHeight(3u)},
       .exposure_scale = post_scene_exposure_scale,
+      .jitter_uv = current_jitter_uv,
   };
 
   auto* pyramid = runtime.pyramid.Get();
   compute::Transition(commands, pyramid, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  const UINT first = frame->Allocate(1u + MIP_COUNT);
+  const UINT first = frame->Allocate(2u + MIP_COUNT);
   device12->CreateShaderResourceView(linear_output, nullptr, frame->Cpu(first));
+  device12->CreateShaderResourceView(scene_alpha_input, nullptr, frame->Cpu(first + 1u));
   for (UINT mip = 0u; mip < MIP_COUNT; ++mip) {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {
         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
         .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D,
         .Texture2D = {.MipSlice = mip},
     };
-    device12->CreateUnorderedAccessView(pyramid, nullptr, &uav, frame->Cpu(first + 1u + mip));
+    device12->CreateUnorderedAccessView(pyramid, nullptr, &uav, frame->Cpu(first + 2u + mip));
   }
   runtime.build.Bind(commands, *frame, first);
   commands->SetComputeRootConstantBufferView(1u, frame->Upload(&constants, sizeof(constants)));
