@@ -48,8 +48,7 @@
 
 #include "../clouds/cloud_march.hlsli"
 #include "../clouds/cloud_shadow.hlsli"
-#include "../fog/fog_medium.hlsli"
-#include "../fog/fog_read.hlsli"
+#include "../medium.hlsli"
 #include "./atmosphere.hlsli"
 
 // From the cloud draw, or the fog-only sky draw. The start of cPSScene, down
@@ -121,12 +120,24 @@ cbuffer TerrainDrawObject : register(b9) {
   float4 terrain_object_rows[12];
 }
 
+cbuffer FogPass : register(b10) {
+  uint fog_frame;
+  uint fog_flags;
+  float fog_shadow_strength;
+  uint fog_debug_view;
+  float fog_local_lights;
+  uint fog_cells_x;
+  uint fog_cells_y;
+  float fog_height_falloff;
+  float fog_time;
+  float fog_unevenness;
+  float fog_exposure;
+}
+
 cbuffer EnvironmentPass : register(b11) {
-  // The fog passes' fog_exposure (fog_medium.hlsli), which is unbound with
-  // Fog on Vanilla; 0 until it is known.
-  float environment_fog_exposure;
   // Texel 14's alpha (SEA_LIGHT_HEIGHT in environment.hpp), or below
   // every surface on maps without platforms over the sea.
+  float environment_fog_exposure;
   float environment_sea_light_height;
   // The share of the sun's or moon's light in the cloud draw's object constants.
   float cloud_sun_share;
@@ -200,54 +211,55 @@ float2 GetLevelLight(float4 row_up, float4 row_constant) {
   return row_up.z + row_constant.w + float2(1.0, -1.0) * (row_up.w + row_constant.z);
 }
 
-// The fog's light (rgb, at the engine's fog exposure) and transmittance (a) along a
-// direction as far as the fog volume reaches at the view's center, as the fog
-// volume gathers them (atmosphere/fog/fog_volume.cs_5_0.hlsl): under the
-// clouds' shadow on the sun's direct share, but without the shadow maps' and
-// the terrain's shadows, local lights, unevenness or a rain shelter over the
-// camera. fog_light_exposure: the fog's exposure, or the scene's until the
-// engine's is known.
-float4 FarFog(float3 direction, float fog_light_exposure) {
-  const FogSource source = FogMediumSource(fog_materials, dot(fog_object_rows[10].xyz, direction), fog_materials[2].w);
-  const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
-  const float lights_match = FogLightsMatch(fog_object_rows[10].xyz, toward_sun);
-  const float from_maps = fog_shadow_strength * lights_match * FogDirectShare(fog_materials, sun_light_color.xyz * fog_light_exposure, lights_match);
+// The fog's light (rgb, in the scene's exposed linear light) and transmittance
+// (a) along a direction as far as the fog volume reaches at the view's center,
+// from the unified physical medium (AtmospherePhysicalFogSource): under the
+// clouds' shadow on the sun's direct share, without the shadow maps' and the
+// terrain's shadows, local lights, unevenness or a rain shelter over the
+// camera.
+float4 FarFog(float3 direction) {
+  const bool fog_pass_bound = fog_cells_x != 0u;
+  const bool has_sun = ((fog_flags & 1u) != 0u) || (!fog_pass_bound && length(sun_toward_light.xyz) > 1e-4);
+  const float3 toward_sun = has_sun ? normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz) : fog_object_rows[10].xyz;
+  const float3 beam_irradiance = has_sun ? (3.14159265 * sun_light_color.xyz * m_exposure.z) : 0.0;
+  const float3 tint = SkyTint(sky_values, sky_materials);
+  const float3 sky_mean = min((sky_values.Load(SKY_VALUES_MEAN).rgb + SKY_FLOOR_COLOR * sky_materials[7].x) * m_exposure.z, 65504.0) * tint;
+  const float4 measured = ground_color.Load(int3(0, 0, 0));
+  const float3 ground_radiance = (measured.a > 0.0 ? measured.rgb : SKY_GROUND_ALBEDO)
+                                 * (sky_mean + (has_sun ? sun_light_color.rgb * m_exposure.z * saturate(toward_sun.y) : 0.0));
+  const FogSource source = AtmospherePhysicalFogSource(
+      fog_materials, sky_materials, sky_values,
+      direction, toward_sun, beam_irradiance, ground_radiance, fog_materials[2].w, m_exposure.z);
+  const float lights_match = AtmosphereLightsMatch((fog_flags & 1u) != 0u, fog_object_rows[10].xyz, toward_sun);
+  const float from_maps = fog_shadow_strength * lights_match;
   // Sixteen stretches, each eight of the volume's slices, lit as its middle.
   float3 light = 0.0;
-  float3 reached = 1.0;
+  float reached = 1.0;
   float thickness = 0.0;
   float near = 0.0;
   [loop]
   for (uint stretch = 1u; stretch <= 16u; ++stretch) {
     const float far = exp2(float(stretch) * (127.0 / 2048.0) / m_fogParam[1].x);
     thickness += FogMediumThickness(fog_materials, near, far, m_eyepos.y - terrain_object_rows[11].y, direction.y, fog_height_falloff);
-    const float3 passed = exp(-source.scattering * thickness);
+    const float passed = exp(-thickness * fog_materials[0].x);
     const float lit = lerp(1.0, CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun), from_maps);
-    light += (source.sunlit * lit + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
+    light += (source.sunlit * lit + source.skylit) * (reached - passed);
     reached = passed;
     near = far;
   }
-  const float transmittance = saturate(exp(-thickness * fog_materials[0].x));
-  return float4(light + fog_materials[7].xyz * (1.0 - transmittance), transmittance);
+  const float transmittance = saturate(reached);
+  return float4(max(light + fog_materials[7].xyz * (1.0 - transmittance), 0.0), transmittance);
 }
 
-// fog_light_exposure: as FarFog's.
-SkyLight GetSkyLight(float3 direction, float fog_light_exposure) {
+SkyLight GetSkyLight(float3 direction) {
   // Lifted and tinted as the sky draw, so reflections and the ambient light
   // take the sky's color.
   const float3 lifted = SkyLiftedView(direction, sky_materials, m_eyepos.y);
   const float3 sky = min(SkyRadiance(sky_view, sky_mie_view, sky_values, linear_clamp, sky_materials[7].x, lifted) * m_exposure.z, 65504.0);
-  float4 fog;
+  float4 fog = float4(0.0, 0.0, 0.0, 1.0);
   [branch]
   if (any(fog_materials[2].xyz + fog_materials[3].xyz > 0.0)) {
-    fog = FarFog(direction, fog_light_exposure);
-  } else {
-    // Without the fog's constants, the fog volume's far slice where the
-    // direction is on the screen, else on its nearest edge.
-    const float4 projected = mul(float4(direction, 0.0), m_projectionView);
-    const float2 clip = clamp(projected.xy / max(abs(projected.w), 1e-6), -1.0, 1.0);
-    fog = FogVolumeSample(fog_volume, linear_clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
-    fog.rgb *= m_fogParam[1].y;
+    fog = FarFog(direction);
   }
   const float sky_fog_share = SkyFogAmount(sky_materials, lifted);
   SkyLight light;
@@ -277,15 +289,14 @@ SkyLight GetSkyLight(float3 direction, float fog_light_exposure) {
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex) {
   const float3 texel_direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / ENVIRONMENT_TEXELS);
-  const float fog_light_exposure = environment_fog_exposure > 0.0 ? environment_fog_exposure : m_exposure.z;
-  const SkyLight texel = GetSkyLight(texel_direction, fog_light_exposure);
+  const SkyLight texel = GetSkyLight(texel_direction);
   // The ground eases in over the first degrees under the horizon, where it
   // is far and under the haze.
   environment[id.xy] = float4(lerp(texel.passed + texel.fog, environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 1.0);
 
   if (any(group.xy != 0u)) return;
-  level_samples[index] = GetSkyLight(LevelDirection(index), fog_light_exposure);
-  level_samples[index + 64u] = GetSkyLight(LevelDirection(index + 64u), fog_light_exposure);
+  level_samples[index] = GetSkyLight(LevelDirection(index));
+  level_samples[index + 64u] = GetSkyLight(LevelDirection(index + 64u));
   GroupMemoryBarrierWithGroupSync();
   if (index != 0u) return;
   // The irradiance over pi on an upward surface of each part.
@@ -299,17 +310,14 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
   const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
   const float sun_height = saturate(toward_sun.y);
   const float3 open_sun_level = sun_light_color.rgb * m_exposure.z * sun_height;
-  // The fog's light before the engine's offset, over its light as drawn, and
-  // at most the light it takes. One share, so the fog keeps its color.
-  const float3 luminance = float3(0.2126, 0.7152, 0.0722);
-  const float fog_share = min(m_exposure.z / max(fog_light_exposure, 1e-20),
-                              dot(max(sky_level.clear - sky_level.passed, 0.0) + open_sun_level, luminance) / max(dot(sky_level.fog, luminance), 1e-20));
-  const float3 map_level = sky_level.passed + sky_level.fog * fog_share;
+  // FarFog runs in the scene's exposed physical units with no separate fog
+  // exposure offset, so the fog contributes at full weight.
+  const float3 map_level = sky_level.passed + sky_level.fog;
   // The light, projected on L2 spherical harmonics.
   float3 light[9] = (float3[9])0;
   for (uint sample_index = 0u; sample_index < LEVEL_DIRECTIONS; ++sample_index) {
     const float3 direction = LevelDirection(sample_index);
-    const float3 radiance = (level_samples[sample_index].passed + level_samples[sample_index].fog * fog_share) * (2.0 * SKY_PI / float(LEVEL_DIRECTIONS));
+    const float3 radiance = (level_samples[sample_index].passed + level_samples[sample_index].fog) * (2.0 * SKY_PI / float(LEVEL_DIRECTIONS));
     float basis[9];
     ShBasis(float3(-direction.x, -direction.z, direction.y), basis);
     [unroll]

@@ -46,7 +46,7 @@ Each feature's folder is described by the guide in it. This table covers the res
 | `lighting/native/` | Ports of the game's ambient and direct light draws: one source for the local lights and one for the sun and moon |
 | `lighting/compose/` | The game's deferred composition with its fog and early tone curves. `specular_composition.hlsli` composes the light with Global Illumination on Enhanced |
 | `lighting/indirect_lighting_mode.hpp` | The one check that decides whether a view gets Enhanced indirect lighting |
-| `atmosphere/settings.hpp`, `atmosphere/rain_cover.hlsli` | The Fog and Sky controls, and the lookup into the game's top-down map of what shelters from rain |
+| `atmosphere/medium.hlsli`, `atmosphere/settings.hpp`, `atmosphere/rain_cover.hlsli` | The shared physical atmosphere medium math (with no cbuffer register bindings), the Fog and Sky controls, and the lookup into the game's top-down map of what shelters from rain |
 | `postprocess/depth_of_field/`, `postprocess/motion_blur/` | Ports of those passes for output-size post-processing ([reconstruction guide](../reconstruction/README.md)) |
 | `copy/`, `antialiasing/`, `ui/` | Ports of the game's image copies, FXAA and subtitles |
 | `presentation/output/` | The encoding for the display, the UI layer, and the blend of the UI at Present ([tone mapping](../tonemap/README.md), [frame generation](../presentation/README.md#how-it-works)) |
@@ -58,7 +58,7 @@ Shaders that the game builds from one source share one file here, with a small f
 - One folder knows the executable: `engine/`. It holds the table of addresses and the hook points that features build on. Feature logic that rides on a hook stays with its feature; camera jitter and render size stay in `reconstruction/`.
 - Shared GPU infrastructure is in `rendering/`.
 - Each feature has a folder named for what it does, and a port of a game shader sits with the feature that changes it.
-- Folders include each other in one direction, so a stage can replace one without touching those before it: `engine/`, `rendering/`, `reconstruction/`, `lighting/shadows/`, `atmosphere/` (sky, then clouds, then fog), `materials/`, `lighting/reflections/`, `lighting/indirect/`, `lighting/forward/`, `water/`, `draw_distance/`, `postprocess/`, `presentation/output/`, `presentation/`, then the addon files. What an earlier folder needs from a later one moves down to it or to `rendering/`, or the addon files pass it in. The shaders of the sky, the clouds and the fog still include each other both ways, until stage 5 makes them one medium.
+- Folders include each other in one direction, so a stage can replace one without touching those before it: `engine/`, `rendering/`, `reconstruction/`, `lighting/shadows/`, `atmosphere/` (`medium.hlsli`, then sky, clouds and fog), `materials/`, `lighting/reflections/`, `lighting/indirect/`, `lighting/forward/`, `water/`, `draw_distance/`, `postprocess/`, `presentation/output/`, `presentation/`, then the addon files. What an earlier folder needs from a later one moves down to it or to `rendering/`, or the addon files pass it in.
 - A feature is split by what its parts do, with what they share in `state.hpp` and its controls in `settings.hpp`.
 - Folder names are lowercase, and a namespace follows its folder (`engine/views.hpp` is `mgsv::engine::views`).
 - A folder appears with its first file. A move keeps shader file names, since they hold the shader's hash.

@@ -17,6 +17,9 @@
 // ones instead (effects/fire.hlsli). engine/particle_materials.hpp tells which particles they are,
 // and draws the flames whose light the game states in cd/m2 with these shaders too.
 
+#ifdef VOLUMETRIC_FOG
+#include "../../atmosphere/fog/fog_particle.hlsli"
+#endif
 #include "../../shared.h"
 #include "../fire.hlsli"
 #include "./particle.hlsli"
@@ -117,6 +120,16 @@ ParticleOutput main(ParticleInput input) {
     }
   }
   if (CUSTOM_ENHANCED_FIRE && !enhanced) particle.rgb = LimitBlueToBlackBody(particle.rgb);
+#ifdef VOLUMETRIC_FOG
+  if (fire.w == SHAFT_MATERIAL_MARK) {
+    uint vis_w = 0u, vis_h = 0u;
+    fog_particle_visibility.GetDimensions(vis_w, vis_h);
+    if (vis_w > 0u) {
+      particle.rgb *= FogParticleSunVisibility(input.position.xy - 0.5, input.params.z, g_psSystem.m_renderInfo.xy, g_psScene.m_fogParam[1].x, g_samplerLinear_Clamp)
+                      * saturate(CUSTOM_MGSV_SUN_BEAM_SHARE);
+    }
+  }
+#endif
 
 #ifdef VIEW_ANGLE_ALPHA
   // NComputeNormalAlphaBlend. angle_alpha: from the back, the front and the edge, and the exponent.

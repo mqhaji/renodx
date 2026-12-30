@@ -254,7 +254,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .code = __0x5333C257,
               .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
               .on_draw = [](auto* cmd_list) {
-                mgsv::atmosphere::clouds::BindSceneCopy(cmd_list);
+                mgsv::atmosphere::clouds::OnPaintedCloudDraw(cmd_list);
                 return true; },
               .on_drawn = &mgsv::atmosphere::clouds::OnCloudDrawn,
           },
@@ -537,6 +537,8 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                           });
   }
   // Self-lit particles, flames among them (effects/particles/emissive_particle.hlsli).
+  // Prim_Poly_Softblend_DL_VF (0x94C2F79B) also draws painted canopy light shafts,
+  // which read the fog volume's sun visibility (t22).
   for (const auto& [hash, code] : std::to_array<std::pair<uint32_t, std::span<const uint8_t>>>({
            {0x15E45F7Du, __0x15E45F7D},
            {0x07EFBA51u, __0x07EFBA51},
@@ -549,12 +551,25 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
            {0x3C0926F2u, __0x3C0926F2},
            {0x5102BECCu, __0x3C0926F2},  // The game holds this shader twice; see TWINS below.
        })) {
-    shaders.emplace(hash, renodx::mods::shader::CustomShader{
-                              .crc32 = hash,
-                              .code = code,
-                              .on_draw = &mgsv::effects::fire::OnParticleDraw,
-                              .on_drawn = &mgsv::effects::fire::OnParticleDrawn,
-                          });
+    if (hash == 0x94C2F79Bu) {
+      shaders.emplace(hash, renodx::mods::shader::CustomShader{
+                                .crc32 = hash,
+                                .code = code,
+                                .on_draw = [](auto* cmd_list) {
+                                  mgsv::effects::fire::OnParticleDraw(cmd_list);
+                                  return mgsv::atmosphere::fog::OnParticleDraw(cmd_list); },
+                                .on_drawn = [](auto* cmd_list) {
+                                  mgsv::atmosphere::fog::OnParticleDrawn(cmd_list);
+                                  mgsv::effects::fire::OnParticleDrawn(cmd_list); },
+                            });
+    } else {
+      shaders.emplace(hash, renodx::mods::shader::CustomShader{
+                                .crc32 = hash,
+                                .code = code,
+                                .on_draw = &mgsv::effects::fire::OnParticleDraw,
+                                .on_drawn = &mgsv::effects::fire::OnParticleDrawn,
+                            });
+    }
   }
   // Windows, windshields, lamps and lenses.
   for (const auto& shader : mgsv::lighting::forward::GLASS_SHADERS) {

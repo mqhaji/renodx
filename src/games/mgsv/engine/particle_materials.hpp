@@ -177,6 +177,10 @@ inline constexpr std::array<uint64_t, 2> SHARD_TEXTURES = {
     0x2B01C666376E9u,  // dust/fx_dstgls06n_ts_alp_clp
 };
 
+// Path hash (masked with PATH_MASK) of the painted canopy light shaft texture
+// (0x156a2f9f5bd8f512) bound by Prim_Poly_Softblend_DL_VF (0x94C2F79B).
+inline constexpr uint64_t CANOPY_SHAFT_TEXTURE = 0x22F9F5BD8F512u;
+
 // A shader of FxConstantMaterialNode and its _DL versions, without and with the
 // fog volume. They take the same vertices and have the same pixel shader.
 struct ShaderVersions {
@@ -226,6 +230,7 @@ struct Setup {
   bool constant = false;  // An FxConstantMaterialNode.
   const FlameTexture* flame = nullptr;
   const EmberTexture* ember = nullptr;
+  bool shaft = false;
   void* material = nullptr;  // Set if it draws with a _DL shader.
   // Of an FxDynamicLuminanceMaterialNode, on the screen.
   float brightness_in_dark = 0.f;
@@ -250,10 +255,18 @@ inline constexpr int LIQUID_REFLECTION_SLOT = 3;
 static bool __fastcall HookCreateTextureObject(void* manager, void* texture, const uint64_t* path) {
   const CallScope scope;
   if (current_setup.running) {
-    const auto flame = std::ranges::find(FLAME_TEXTURES, *path & PATH_MASK, &FlameTexture::path);
+    const uint64_t masked_path = *path & PATH_MASK;
+    const auto flame = std::ranges::find(FLAME_TEXTURES, masked_path, &FlameTexture::path);
     current_setup.flame = (flame != FLAME_TEXTURES.end() ? &*flame : nullptr);
-    const auto ember = std::ranges::find(EMBER_TEXTURES, *path & PATH_MASK, &EmberTexture::path);
+    const auto ember = std::ranges::find(EMBER_TEXTURES, masked_path, &EmberTexture::path);
     current_setup.ember = (ember != EMBER_TEXTURES.end() ? &*ember : nullptr);
+    if (!current_setup.constant && masked_path == CANOPY_SHAFT_TEXTURE) {
+      current_setup.shaft = true;
+      static std::atomic_flag reported_shaft = {};
+      if (!reported_shaft.test_and_set()) {
+        reshade::log::message(reshade::log::level::info, "MgsvParticles: canopy light shaft material detected.");
+      }
+    }
   } else if (current_liquid_setup.running && std::ranges::find(SHARD_TEXTURES, *path & PATH_MASK) != SHARD_TEXTURES.end()) {
     current_liquid_setup.glass = true;
   }
@@ -336,6 +349,8 @@ static void SetUpMaterial(SetupMaterial setup_material, bool constant, uint8_t* 
     if (added && fire[3] != 0.f) {
       *blend_type = 0u;
     }
+  } else if (setup.shaft) {
+    fire = {0.f, 0.f, 0.f, SHAFT_MATERIAL_MARK};
   }
   hooks.bind_parameter(setup.material, FIRE_SLOT, fire.data());
   if (constant) {

@@ -81,17 +81,14 @@ Each is a disc of the game's sprite size (0.52 degrees in radius for the sun, 0.
 
 ### The environment map
 
-`sky_environment.cs_5_0.hlsl` fills an octahedral map of the whole sphere (256 texels a side, with mips) in the scene's exposed light, each time the main view's cloud draw list runs, or the fog-only sky draw's in fog and sandstorms.
+`sky_environment.cs_5_0.hlsl` fills an octahedral map of the whole sphere (256 texels a side, with mips) in the scene's exposed light, each time the main view's cloud draw list runs, in the fog-only sky draw's list in fog and sandstorms, or in the painted cloud layers' list (`tpp3dfw_constant_sky`) when no generative cloud fill has run recently (such as the ACC).
 
 - **Above the horizon** it holds the drawn sky with its lift, tint, far fog and generative clouds, without the discs, because surfaces take the sun and moon from their own light draws.
-- **Far fog** is computed per direction from the fog's medium (`FarFog`) in sixteen stretches, under the clouds' shadow. With Fog on Vanilla it is the fog volume's far slice, clamped at the screen's edge.
+- **Far fog** is computed per direction from the unified physical medium (`AtmospherePhysicalFogSource` in `atmosphere/medium.hlsli`) in sixteen stretches, under the clouds' shadow, in the scene's exposed linear units with no separate fog exposure offset or `fog_volume` screen-edge fallback.
 - **Below the horizon** is level ground of the mean color of the upward-facing surfaces in view, averaged over about 32 frames, lit by the map's sky and the game's sun or moon.
 - **At Mother Base the light from below is the sea's**: 6% of the sky's light, and of the sun's 3% at noon to a quarter at 8 degrees up, shaded by the platforms above (half of the sky's light and 0.4 to all of the sun's gets under them). It applies below height 0, where the main decks lie, at once for surfaces facing down and over 4 units on walls.
 
-**The light.** The same pass sums the map into nine spherical-harmonic coefficients, in the form of the game's sky light. The far fog takes two steps before it counts:
-
-1. **At the fog's exposure.** The engine exposes the fog apart from the scene. Drawn that way it dims when the view adapts to a dark place, and a light summed from it would too.
-2. **At most what it takes.** One factor holds the fog's light to what it takes from the sky behind it and from the sun or moon.
+**The light.** The same pass sums the map into nine spherical-harmonic coefficients, in the form of the game's sky light, using the physical far fog at full weight.
 
 ### The sky change map
 
@@ -165,7 +162,7 @@ Most problems came from a part of the picture that still followed another sky, o
 **Where the light follows the sky**
 
 - Only with Global Illumination on Enhanced. On Vanilla the ambient light is the bake, and the gray sun with its shadows stays under a closed sky.
-- The map belongs to the main view and is filled with the generative clouds' or the fog-only sky's draw. The ACC draws only painted layers, so its reflections and ambient light stay the game's.
+- The map belongs to the main view and is filled with the generative clouds' draw, the fog-only sky's draw, or (when no generative cloud fill has run recently, such as the ACC) the painted cloud layers' draw.
 - The painted cloud layers and the small cloud sprites are not in the map. An overcast sky is mostly those; its level comes from the deck and the fog.
 - The sky change map knows the game's baked sky shader (`Sky_Draw_TppBaked`), the only one seen drawing the main view with clouds.
 

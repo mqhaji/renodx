@@ -276,6 +276,7 @@ float3 SkyRadiance(Texture2D<float4> sky_view, Texture2D<float4> mie_view, Textu
 // (eye height x isNotFollowCam - offsetPosY) / dist, which lowers the horizon
 // in the ACC and the sortie and is about zero on the maps.
 float3 SkyLiftedView(float3 view, float4 materials[8], float eye_height) {
+  if (abs(materials[2].y) <= 1e-6) return normalize(view);
   return normalize(view + float3(0.0, (eye_height * materials[2].w - materials[6].z) / materials[2].y, 0.0));
 }
 

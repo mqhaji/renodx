@@ -92,6 +92,7 @@ Building and testing:
 - Run builds and `clang-tidy` one after the other: file mappings from the analysis can block writes to generated headers. Before deploying, check that the embedded shader bytes match the current `.cso` files, because a successful compile can leave stale headers.
 - For a test with the probe, deploy the add-on and the current probe together, compare each installed SHA256 with its build, and check the versions in the new log.
 - Keep captures, profiling and shader reloads off until they are needed, and verify that the selected shader really ran. Capture copies can stay in cached command lists, so restart before clean measurements.
+- When adding or changing a visual feature, generate a three-column comparison sheet with src/games/mgsv_lighting_probe/make_comparison_sheet.py comparing `Off` (Vanilla everything), `Enhanced before` (Enhanced everything on `HEAD`), and `Enhanced now` (Enhanced everything current), labeling every tile with its scene, weather, and time of day, and present it with the results. Reuse existing `HEAD` captures when available; if capturing `HEAD` would require a separate game reload, use the latest prior Enhanced captures (or a two-column `Off` / `Enhanced` sheet) instead.
 - Check several inputs and outputs in one visit to the game instead of one run per small edit.
 - Tests are local only: never commit `test/mgsv_rendering`, its registration or test artifacts, and verify that the addon builds without them.
 

@@ -150,16 +150,24 @@ inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material
   viewport.Height = static_cast<float>(description.Height);
   context->RSSetViewports(1u, &viewport);
 
-  // Keep the main view's draw inputs for the passes that fill its volume.
+  // Keep the main view's draw inputs for the passes that fill its volume, and
+  // for the sky environment map's physical far fog when Sky is Enhanced.
   const auto owner = engine::views::GetScope().owner;
-  if (!fog_material || !volumetric.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return true;
+  const bool want_fog = volumetric.load(std::memory_order_acquire);
+  const bool want_sky = sky::enhanced.load(std::memory_order_acquire);
+  if (!fog_material || (!want_fog && !want_sky) || !engine::views::IsPresentedMainView(owner)) return true;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rain_cover;
   context->PSGetShaderResources(0u, 1u, &rain_cover);
   const std::unique_lock lock(state.mutex);
-  if (!volumetric.load(std::memory_order_acquire) || rain_cover == nullptr || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
-  state.rain_cover = std::move(rain_cover);
-  state.engine_volume = texture;
-  state.fog_scenes.Add(owner.scene);
+  if (!rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, FOG_DRAW_RANGES, state.fog_constants)) return true;
+  if (want_fog && volumetric.load(std::memory_order_acquire) && rain_cover != nullptr) {
+    state.rain_cover = std::move(rain_cover);
+    state.engine_volume = texture;
+    state.fog_scenes.Add(owner.scene);
+  } else if (want_sky) {
+    const std::unique_lock environment_lock(sky::environment.mutex);
+    sky::environment.fog_constants = {state.fog_constants[2], state.fog_constants[3], nullptr, nullptr};
+  }
   return true;
 }
 
@@ -241,7 +249,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
           .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
       };
       D3D11_TEXTURE2D_DESC particle_visibility = volume;
-      particle_visibility.Format = DXGI_FORMAT_R16_FLOAT;
+      particle_visibility.Format = DXGI_FORMAT_R16G16_FLOAT;
       particle_visibility.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       const auto create_image = [&device, &description](DXGI_FORMAT format, rendering::d3d11_resources::Image* image) {
         return CreateImage(device.Get(), description.Width, description.Height, format, image);
@@ -256,15 +264,15 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       const bool created = SUCCEEDED(device->CreateTexture2D(&volume, nullptr, &state.volume))
                            && SUCCEEDED(device->CreateUnorderedAccessView(state.volume.Get(), nullptr, state.volume_output.ReleaseAndGetAddressOf()))
                            // 32-bit, so the thicknesses summed along a column
-                           // keep the game's transmittance to float rounding.
-                           && create_image(DXGI_FORMAT_R32G32_FLOAT, &state.estimate)
-                           // Half floats: the clouds' shadow lifts the sun's
-                           // visibility above 1 in their gaps
-                           // (atmosphere/clouds). A blend that keeps 95% of the
-                           // old value still moves it unless the change is
-                           // under about 1%.
-                           && create_image(DXGI_FORMAT_R16_FLOAT, &state.visibility[0])
-                           && create_image(DXGI_FORMAT_R16_FLOAT, &state.visibility[1])
+                           // keep the game's transmittance to float rounding;
+                           // z carries per-cell sky visibility.
+                           && create_image(DXGI_FORMAT_R32G32B32A32_FLOAT, &state.estimate)
+                           // Half floats: x is sun visibility (above 1 in cloud
+                           // gaps), y is sky visibility (0 to 1). A blend that
+                           // keeps 95% of the old value still moves it unless
+                           // the change is under about 1%.
+                           && create_image(DXGI_FORMAT_R16G16_FLOAT, &state.visibility[0])
+                           && create_image(DXGI_FORMAT_R16G16_FLOAT, &state.visibility[1])
                            && SUCCEEDED(device->CreateTexture2D(&particle_visibility, nullptr, state.particle_visibility.ReleaseAndGetAddressOf()))
                            && SUCCEEDED(device->CreateShaderResourceView(state.particle_visibility.Get(), nullptr, state.particle_visibility_input.ReleaseAndGetAddressOf()))
                            // The local lights' light, exposed as the scene is,
@@ -460,6 +468,21 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       state.history = false;
       state.local_history = false;
     }
+    sky::BoundViews sky_tables;
+    if (sky::enhanced.load(std::memory_order_acquire)) {
+      const std::shared_lock sky_lock(sky::published.mutex);
+      sky_tables = sky::published.views;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Buffer> sky_materials;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_level;
+    {
+      const std::unique_lock environment_lock(sky::environment.mutex);
+      sky_materials = sky::environment.sky_constants[0];
+      sky_level = sky::environment.level_input;
+      sky::environment.fog_constants = {state.fog_constants[2], state.fog_constants[3], terrain_map ? terrain_inputs.constants[1] : nullptr, state.pass_constants};
+    }
+    const bool physical_medium = sky::enhanced.load(std::memory_order_acquire) && sky_tables[3] != nullptr && sky_materials != nullptr;
+    const auto scene_exposure = engine::exposure::Latest();
     const PassConstants constants = {
         .frame = state.frame,
         .flags = (shadow_maps ? FLAG_SHADOW_MAPS : 0u)
@@ -469,7 +492,9 @@ inline void Apply(reshade::api::command_list* cmd_list) {
                  | (terrain ? FLAG_TERRAIN : 0u)
                  | (terrain_map ? FLAG_TERRAIN_MAP : 0u)
                  | (lights != nullptr ? FLAG_LOCAL_LIGHTS : 0u)
-                 | (state.history && state.local_history ? FLAG_LOCAL_HISTORY : 0u),
+                 | (state.history && state.local_history ? FLAG_LOCAL_HISTORY : 0u)
+                 | (physical_medium ? FLAG_PHYSICAL_MEDIUM : 0u)
+                 | (sky_level != nullptr ? FLAG_SKY_LEVEL : 0u),
         .shadow_strength = state.controls.shadow_strength,
         .debug_view = state.controls.debug_view,
         .local_lights = state.controls.local_lights,
@@ -480,18 +505,14 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         .time = static_cast<float>(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 131072.)),
         .unevenness = state.controls.unevenness,
         .fog_exposure = engine::sky_state::FogExposure(),
+        .post_exposure_scale = scene_exposure.active && scene_exposure.post_scale > 0.f ? scene_exposure.post_scale : 1.f,
     };
     context->UpdateSubresource(state.pass_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
-    // The sky environment map takes its far fog from the same constants.
-    {
-      const std::unique_lock environment_lock(sky::environment.mutex);
-      sky::environment.fog_constants = {state.fog_constants[2], state.fog_constants[3], terrain_map ? terrain_inputs.constants[1] : nullptr, state.pass_constants};
-    }
 
     // 3. The passes. Registers follow fog_volume.hlsli and the shaders.
     const auto saved = rendering::d3d11_compute_state::Capture(immediate);
     const size_t result = state.frame & 1u;
-    const std::array<ID3D11Buffer*, 11> buffers = {
+    const std::array<ID3D11Buffer*, 12> buffers = {
         state.fog_constants[0].Get(),
         terrain_inputs.constants[0].Get(),
         state.fog_constants[1].Get(),
@@ -503,6 +524,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         terrain_inputs.constants[1].Get(),
         state.previous_scene.Get(),
         state.pass_constants.Get(),
+        sky_materials.Get(),
     };
     const std::array<ID3D11SamplerState*, 3> samplers = {state.linear_clamp.Get(), state.less_linear_clamp.Get(), state.linear_wrap.Get()};
     const std::array<ID3D11UnorderedAccessView*, 3> no_outputs = {};
@@ -523,8 +545,8 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       run(state.terrain_shadow_shader.shader.Get(), {state.terrain_heights.input.Get()}, {state.terrain_shadow.output.Get()}, TERRAIN_TEXELS, TERRAIN_TEXELS);
     }
     run(state.visibility_shader.shader.Get(),
-        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, nullptr, state.world_shadow_mask.Get(), state.terrain_shadow.input.Get(), nullptr,
-         nullptr, nullptr, nullptr, state.noise.Get()},
+        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, state.rain_cover.Get(), state.world_shadow_mask.Get(), state.terrain_shadow.input.Get(),
+         state.terrain_heights.input.Get(), nullptr, nullptr, nullptr, state.noise.Get()},
         {state.estimate.output.Get()}, description.Width, description.Height);
     if (lights != nullptr) {
       // One thread per bin: the bins along x and those along depth side by
@@ -548,7 +570,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     // One thread per screen column: 32 x 4 tiles of them make the volume.
     run(state.volume_shader.shader.Get(),
         {nullptr, nullptr, state.visibility[result].input.Get(), state.estimate.input.Get(), state.rain_cover.Get(), nullptr,
-         lights != nullptr ? state.local_light[result].input.Get() : nullptr},
+         lights != nullptr ? state.local_light[result].input.Get() : nullptr, nullptr, nullptr, sky_tables[3].Get(), sky_level.Get()},
         {state.volume_output.Get()}, description.Width / 32u, description.Height / 4u);
     // The particle ports' copy of this frame's visibility.
     Microsoft::WRL::ComPtr<ID3D11Resource> visibility;

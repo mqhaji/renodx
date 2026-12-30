@@ -32,14 +32,16 @@ Texture2D<float> shadow_map : register(t0);
 Texture2D<float4> cloud_shadow : register(t1);
 // The clouds' shadow (cloud_shadow.hlsli), when Sky is Enhanced.
 Texture2D<float> cloud_shadow_map : register(t2);
+Texture2D<float4> rain_cover : register(t4);
 Texture2D<float4> world_shadow_mask : register(t5);
 Texture2D<float2> terrain_shadow : register(t6);
+Texture2D<float> terrain_heights : register(t7);
 Texture3D<float> noise : register(t11);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState less_linear_clamp : register(s1);
 SamplerState linear_wrap : register(s2);
-// The visibility, and the cell's slab thickness for the later passes.
-RWTexture2D<float2> estimate : register(u0);
+// x: sun visibility, y: cell slab thickness, z: sky visibility.
+RWTexture2D<float4> estimate : register(u0);
 
 static const uint TAPS = 4u;
 // A terrain shadow fades in over at least this many world units of height
@@ -143,12 +145,12 @@ float SunVisibility(float3 view_position) {
   const float near_depth = slice == 0.0 ? 0.0 : FogSliceDepth(slice - 1.0);
   const float thickness = FogSlabThickness(FogViewPosition(FogClip((cell + 0.5) / cells), 1.0), near_depth, far_depth);
 
-  // 1. Whose shadows these are (FogLightsMatch). The terrain's shadows are
-  // always cast along the fog's light direction.
+  // 1. Whose shadows these are (FogLightsMatch). The terrain's shadows and
+  // sky visibility follow the fog's light and geometry.
   const float from_maps = fog_shadow_strength * FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz));
   const float from_terrain = (fog_flags & FOG_FLAG_TERRAIN) != 0u ? fog_shadow_strength : 0.0;
-  if (from_maps <= 0.0 && from_terrain <= 0.0) {
-    estimate[id.xy] = float2(1.0, thickness);
+  if (fog_shadow_strength <= 0.0) {
+    estimate[id.xy] = float4(1.0, thickness, 1.0, 0.0);
     return;
   }
 
@@ -160,28 +162,50 @@ float SunVisibility(float3 view_position) {
   // 2. The points, which move every frame.
   const float3 offset = CellPoints(id.xy);
   float lit = 0.0;
+  float sky_lit = 0.0;
   for (uint tap = 0u; tap < TAPS; ++tap) {
     // A second sequence spreads the taps across the cell while the first
     // coordinate strides its depth.
     const float2 across = frac(offset.xy + float(tap) * float2(0.7548776662, 0.5698402910));
     const float3 view_position = FogViewPosition(FogClip((cell + across) / cells), lerp(near_depth, far_depth, (float(tap) + offset.z) / float(TAPS)));
+    const float3 world_position = mul(float4(view_position, 1.0), fog_scene.m_view).xyz;
     float reached = 1.0;
     if (from_maps > 0.0) {
       const float clouds = CloudShadow(cloud_shadow_map, linear_wrap, view_position, sun_scene.m_view, sun_light_params[0].xyz);
       reached = lerp(1.0, SunVisibility(view_position) * clouds, from_maps);
     }
+    const float phi = 6.2831853 * frac(offset.z + (float(tap) + 0.5) * 0.25);
+    const float2 dir_xz = float2(cos(phi), sin(phi));
+    const float cone_radius = lerp(1.5, 4.0, frac(offset.x + float(tap) * 0.37));
+    const float open_up = ReadRainOpenness(rain_cover, linear_clamp, world_position, fog_materials[4], 0.01);
+    const float open_cone = ReadRainOpenness(rain_cover, linear_clamp, world_position + float3(cone_radius * dir_xz.x, cone_radius * 0.2, cone_radius * dir_xz.y), fog_materials[4], 0.01);
+    const float v_sky_shelter = 0.5 * (open_up + open_cone);
+    float v_sky_terrain = 1.0;
     if (from_terrain > 0.0) {
       // A point is lit at and above the shadow's top at its place on the
       // map. Past the map's edge nothing is known to shade it.
-      const float3 world_position = mul(float4(view_position, 1.0), fog_scene.m_view).xyz;
       const float2 map_fraction = (world_position.xz - terrain_object.m_localParam[2].xz) / terrain_object.m_localParam[1].xz;
       if (all(map_fraction >= 0.0) && all(map_fraction <= 1.0)) {
         const float2 top = terrain_shadow.SampleLevel(linear_clamp, map_fraction + 0.5 / terrain_texels, 0.0);
         const float edge = TERRAIN_EDGE + top.y * FOG_TERRAIN_SWEEP_STEPS * min(terrain_spacing.x, terrain_spacing.y) * LIGHT_WIDTH;
         reached *= lerp(1.0, smoothstep(-edge, 0.0, world_position.y - (top.x * terrain_object.m_localParam[1].y + terrain_object.m_localParam[2].y)), from_terrain);
       }
+      // Terrain horizon sky visibility along the tap's jittered azimuth.
+      float max_sin = 0.0;
+      static const float HORIZON_DISTANCES[3] = {40.0, 120.0, 320.0};
+      [unroll] for (uint sample_index = 0u; sample_index < 3u; ++sample_index) {
+        const float sample_distance = HORIZON_DISTANCES[sample_index];
+        const float2 sample_fraction = (world_position.xz + dir_xz * sample_distance - terrain_object.m_localParam[2].xz) / terrain_object.m_localParam[1].xz;
+        if (all(sample_fraction >= 0.0) && all(sample_fraction <= 1.0)) {
+          const float sample_height = terrain_heights.SampleLevel(linear_clamp, sample_fraction + 0.5 / terrain_texels, 0.0) * terrain_object.m_localParam[1].y + terrain_object.m_localParam[2].y;
+          const float rise = max(sample_height - world_position.y, 0.0);
+          max_sin = max(max_sin, rise * rsqrt(rise * rise + sample_distance * sample_distance));
+        }
+      }
+      v_sky_terrain = 1.0 - max_sin * max_sin;
     }
     lit += reached;
+    sky_lit += lerp(1.0, v_sky_shelter * v_sky_terrain, fog_shadow_strength);
   }
-  estimate[id.xy] = float2(lit / float(TAPS), thickness);
+  estimate[id.xy] = float4(lit / float(TAPS), thickness, sky_lit / float(TAPS), 0.0);
 }

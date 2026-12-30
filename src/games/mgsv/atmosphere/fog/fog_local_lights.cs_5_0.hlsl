@@ -22,7 +22,7 @@
 #include "./fog_lights.hlsli"
 
 // The visibility pass's estimate, for the slab's thickness.
-Texture2D<float2> sun_estimate : register(t3);
+Texture2D<float4> sun_estimate : register(t3);
 Texture2D<float4> rain_cover : register(t4);
 Texture2D<uint2> light_bins : register(t8);
 Texture2D<float> spot_shadows : register(t10);

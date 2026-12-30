@@ -23,7 +23,7 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | 2. Atmosphere | Fog volume, clouds and their shadows, sun and moon discs, physical sky, sky environment map | Passed 2026-12-13 | — |
 | 3. Water | Rivers, ponds, puddles and the sea | Passed 2026-12-14 | 2 |
 | 4. Raster lighting and materials | Multiple bounces, shadows, the material record, energy terms, wet surfaces, reflections | What stage 8 needs is done; `Lighting Quality` and variable ray density move to Block 1 unification; speculative items are optional | — |
-| 5. The physical medium | Fog and clouds lit from the sky's tables, with multiple scattering, plus the remaining stage 2 items | Not started; runs inside Block 1 unification | 2, foundation |
+| 5. The physical medium | Unified physical atmosphere medium, per-cell sky visibility, ACC environment map fill, multi-view clouds, painted canopy light shafts | Built and verified live; dry-weather roof occlusion and cloud relighting remain open | 2, foundation |
 | 6. Frame generation | FSR and DLSS Frame Generation, Reflex | Built; [checks](#coverage) and FSR latency limiter open | — |
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | Read-only census done | New engine entries |
 | 8. Ray-traced lighting | Shadows, light sampling, a radiance cache, diffuse rays, reflections, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
@@ -105,11 +105,12 @@ Consolidate the pre-composition lighting, shadow and atmosphere passes onto one 
 
 ### Stage 5: the physical medium
 
-The fog's medium and the clouds' light become [physical](docs/DESIGN.md#atmosphere), lit from the sky's tables with multiple scattering. The scattered share of the fog's sun light, which is unshadowed today, gets a soft shadow from the sky's visibility per cell, and the sky's light under roofs is settled here. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
+The unified physical atmosphere medium (`atmosphere/medium.hlsli`), per-cell sky visibility (`V_sky`), ACC environment map fill, multi-view Enhanced cloud blending, and painted canopy light shaft dimming (`0x94C2F79B`, texture `0x156a2f9f5bd8f512`) are built and verified in the Release live sweep across Afghanistan, Mother Base, Africa canopy, and the ACC.
 
-- **Offline first.** Extend the fog reference ([../mgsv_lighting_probe/tools/atmosphere/fog_reference.py](../mgsv_lighting_probe/tools/atmosphere/fog_reference.py), described in [notes/volumetric-fog.md](notes/volumetric-fog.md)) to the new medium, so its colors and horizon are compared with the game's for every weather before anything runs in the game.
-- **Unified Atmosphere medium.** Sky, clouds and fog become one medium under the consolidated lighting path, removing their circular shader includes and the sky environment map's far-fog fallback for Fog on Vanilla. Enhanced fog with the game's sky stays only while the D3D12 path or engine hooks are unavailable.
-- **Remaining stage 2 items.** Fold in the painted cloud layers and a fill of the sky environment map where the game draws no generative clouds (the ACC), Enhanced clouds in reflections and other views, and the game's [painted light shafts](docs/DESIGN.md#atmosphere) under the African canopy dimmed by the fog's sun visibility.
+- **Offline first** (done). Extended [../mgsv_lighting_probe/tools/atmosphere/fog_reference.py](../mgsv_lighting_probe/tools/atmosphere/fog_reference.py) and ran the multi-weather, multi-time offline study before implementing the shaders.
+- **Unified Atmosphere medium** (done). `atmosphere/medium.hlsli` removes the circular shader includes between `sky/` and `fog/`, drives both `fog_volume` and `sky_environment` from the physical sky mean, ground bounce, and direct sun/moon beam (`0.55 * sky_mean + 0.45 * ground_radiance`, no directional `sky_dir` horizon pull) with conservative scattering and 75% `mie_hue` dust tint by optical visibility range, removes `sky_environment`'s `fog_volume` screen-edge fallback, and keeps Enhanced fog's game-medium fallback only when Sky is Vanilla or tables are unavailable.
+- **Remaining stage 2 items** (done). `tpp3dfw_constant_sky` fills `sky_environment` in the ACC when no generative cloud fill has run recently, `scene_copy` uses a 2-slot cache so `RGBA16F` secondary/reflection views get linear-light clouds, and Africa's painted canopy light shafts are marked and dimmed by fog sun visibility and the sun beam share.
+- **Open follow-ups.** The game's `rain_cover` map is only populated during rain, so dry-weather indoor rooms (`interior-leak`) and bridge undersides currently use an interim near-field `sky_vis` clamp (`min(vis.y, lerp(saturate(fog_exposure / true_exposure), 1, smoothstep(25, 100, depth)))`) instead of geometric occlusion; full dry-weather roof darkening awaits a non-rain occlusion source or ray-traced `V_sky`. Cloud relighting with the unified light record and fog phase function also remains open.
 
 ### Pass fusion and `Lighting Quality`
 

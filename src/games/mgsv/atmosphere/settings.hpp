@@ -118,8 +118,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 0.f,
               .label = "Fog Debug View",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "Shadows shows where the fog is lit by the sun or moon (white) and where it is in shadow (black). Local Lights shows only the light lamps and spotlights add to the fog.",
-              .labels = {"Off", "Shadows", "Local Lights"},
+              .tooltip = "Sun Shadows shows where the fog is lit by the sun or moon (white) and where it is in shadow (black). Local Lights shows only the light lamps and spotlights add to the fog. Sky Visibility shows how much of the sky reaches each fog cell.",
+              .labels = {"Off", "Sun Shadows", "Local Lights", "Sky Visibility"},
               .is_visible = is_fog_enhanced,
           },
           new renodx::utils::settings::Setting{

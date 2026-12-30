@@ -7,9 +7,9 @@ With **Fog** on Enhanced the volume has finer cells and the main view's is fille
 ## Constraints
 
 - **The fog's parameters stay the game's, except where its model is not physically accurate.**
-  - *Kept:* its amount per weather and time and its curve over distance, its colors, the sun's strength in it, the lobe, the sky-lit share and the sky color.
-  - *Corrected:* everything in the paragraph above, and the clamp on the stored light.
-  - *Left although not physical,* because correcting it changes every weather and belongs with [one medium for sky and fog](../../ROADMAP.md): optical depth that grows as a power of distance below 1; sunlight scattered by two of the three terms and sky light by the third; a constant share in the forward lobe that is not normalized.
+  - *Kept:* its amount per weather and time, its curve over distance, its colors for the Vanilla-sky fallback, and its lobe sharpness.
+  - *Corrected:* shadows, lamps, height falloff, unevenness, the clamp on stored light, and—while Sky is Enhanced with published tables—the unified physical medium lit by the physical sky tables and direct sun/moon beam (`atmosphere/medium.hlsli`).
+  - *Left although not physical,* because it preserves each weather's authored visibility range: optical depth that grows as a power of distance below 1.
 - **Without the added parts it equals the game's fog.** With Fog Height Falloff, Fog Unevenness and Local Lights in Fog at 0 it is the game's wherever the sun reaches every cell, apart from the light the game's clamp cuts. Keep that equality.
 - **A shadow takes the sun's direct share only**, not all of the fog's sun light ([why](#the-suns-direct-share)).
 - **Only visibility and lamp light are carried over time.** The rest is computed fresh, so a change of weather does not trail.
@@ -24,7 +24,7 @@ With **Fog** on Enhanced the volume has finer cells and the main view's is fille
 | Fog Unevenness | `AtmosphereFogUnevenness` | 100% | 0% is the game's even fog |
 | Local Lights in Fog | `AtmosphereFogLocalLights` | 100% | Needs Shadows on Enhanced, which gathers the lights |
 | Fog Terrain Shadows | `AtmosphereFogTerrainShadows` | On | The terrain's shadow in the fog |
-| Fog Debug View | `AtmosphereFogDebugView` | Off | Each cell's visibility, or only the lamps' light |
+| Fog Debug View | `AtmosphereFogDebugView` | Off | Sun visibility, local lamps' light, or sky visibility |
 
 All but the first are under Atmosphere (Advanced). Switching takes effect when the game next records its lists.
 
@@ -46,11 +46,12 @@ The passes run on D3D11 just before the first skin scatter (`0x6DAF0C4A`), when 
 
 1. **Terrain heights** (`fog_terrain_heights`): the ground at 256 x 256 points across the map, 32 units apart on the 8 km maps.
 2. **Terrain shadow** (`fog_terrain_shadow`): for each point, the height below which the ground toward the light hides it, and the distance to that ground.
-3. **Visibility** (`fog_visibility`): four points in each cell, moved every frame along low-discrepancy sequences.
+3. **Visibility** (`fog_visibility`): four points in each cell, moved every frame along low-discrepancy sequences, writing sun visibility (`x`), slab thickness (`y`), and sky visibility (`z`).
    - *Shadow maps* as the sun shaders read them, times the clouds' shadow. Around dawn and dusk the maps can belong to another body than the one the game lights the fog from, so they count in full only while the two directions are within 30 degrees, and not at all beyond 45.
    - *Terrain,* along the fog's own light. A point above the shadow's top is lit; below, the shadow fades in over 8 units plus the sun's width at that distance.
-4. **History** (`fog_history`): one twentieth of each cell is new. The old value is held within the range of this frame's estimates in the 27 cells around it, so a moving shadow does not trail.
-5. **Integration** (`fog_volume`): from the camera outward, each slab adds its light, exactly for the game's curve of optical depth.
+   - *Sky visibility,* combining the rain cover shelter map (overhead plus a tight cone offset) and terrain horizon occlusion (`cos^2` of the maximum terrain elevation angle along each tap's jittered azimuth).
+4. **History** (`fog_history`): one twentieth of each cell is new for sun visibility, sky visibility, and local lights. The old values are held within the range of this frame's estimates in the 27 cells around it, so a moving shadow does not trail.
+5. **Integration** (`fog_volume`): from the camera outward, each slab adds its light, exactly for the game's curve of optical depth. While Sky is Enhanced and its tables and material are published, it evaluates the unified physical medium (`AtmospherePhysicalFogSource` in `atmosphere/medium.hlsli`): normalized Mie + Rayleigh + isotropic phase on the direct beam (`vis.x`), conservative scattering blending toward 75% of the fog's Mie dust hue in dense fog and sandstorms by optical visibility range derived from `fog_materials[0].x` and `fog_materials[1].w`, and slab ambient `0.55 * sky_mean + 0.45 * ground_radiance` (`vis.y`, capped near the camera by `fog_exposure / true_exposure`). With Sky on Vanilla or before tables exist, it falls back to the game's medium and direct share (`vis.x`).
 
 ### The sun's direct share
 
@@ -78,9 +79,9 @@ The game's fog knows only the sun and the sky. Enhanced adds the view's spot and
 - **Shadows** (`fog_spot_shadow`). The game renders all shadowed spotlights into one map, one after another. At each light's draw the map is copied, reduced to 512 x 512, into one of 16 tiles.
 - **Reach** ends where the lamp's light on a surface would fall under 0.004 in exposed units.
 
-### Particles
+### Particles and painted shafts
 
-The game shadows the sun on 344 of its 619 lit particle materials, only as far as its maps reach, without the clouds, and with a hard edge across a flat sprite. The rest take the whole sun, so smoke in a building's shadow glows. The ports of all 23 lit particle and trail shaders ([lit_particle.hlsli](../../effects/particles/lit_particle.hlsli)) take the sun visibility of the fog at the particle instead (`fog_particle.hlsli`).
+The game shadows the sun on 344 of its 619 lit particle materials, only as far as its maps reach, without the clouds, and with a hard edge across a flat sprite. The rest take the whole sun, so smoke in a building's shadow glows. The ports of all 23 lit particle and trail shaders ([lit_particle.hlsli](../../effects/particles/lit_particle.hlsli)) take the sun visibility of the fog at the particle instead (`fog_particle.hlsli`). Painted canopy light shafts (`Prim_Poly_Softblend_DL_VF`, `0x94C2F79B`, texture path hash `0x156a2f9f5bd8f512`) are marked in `engine/particle_materials.hpp` and dimmed by the fog's sun visibility and the sun beam share.
 
 - They keep the visibility itself, not the direct share, because their sun is the surface's.
 - A sandstorm's sheets of dust and blown sand keep the whole sun, which stands for the light inside the storm. `TppFxSmoke_Noise` and `TppHighSpeedDust` are untouched, since no effect was found that uses them. Unlit particles have no light to shadow.
@@ -94,6 +95,9 @@ The game shadows the sun on 344 of its 619 lit particle materials, only as far a
 - **A share per color** counted the sky's light twice, and hills in front of a setting sun glowed teal.
 - **Four moving points per lamp and cell.** With one ray through the middle, a beam's edge was drawn in whole cells and re-formed as squares when the camera moved; four fixed points left quarters. Sampling the falloff at points made a lamp's own cell up to three times too bright.
 - **Fading the weakest light of a full bin.** Without it, 8 x 8 blocks appeared and vanished near floodlights.
+- **The physical medium uses ground-level slab ambient, optical-range dust tint, and a shared header (`atmosphere/medium.hlsli`).** Offline path-traced comparison showed that placing the fog's full horizontal optical depth above ground-level sky and sun caused overcast collapse, and treating `VolumetricFogDrawer::UpdateMaterial`'s chromatic coefficients as albedo invented fake absorption. An earlier in-game pull toward directional `sky_dir` near the horizon blew out low-sun haze (`07:00` clear) and dragged rainy fog down to the dark CIE overcast horizon. Removing the `sky_dir` pull in favor of `0.55 * sky_mean + 0.45 * ground_radiance`, computing optical visibility range from `fog_materials[0].x` and `fog_materials[1].w`, and blending 75% of the Mie dust hue in dense fog and sandstorms (mirroring `SkyTint`) preserves warm Afghan fog and sandstorm tones, avoids low-sun blowout, and breaks circular shader includes between `sky/` and `fog/`.
+- **Fog debug overlays undo post-scene exposure.** `Fog Debug View` (`Sun Shadows` and `Sky Visibility`) divides by `post_exposure_scale` from `PassConstants` so visibility `0..1` stays proportional to `0..0.3` in true exposed linear units without saturating when post-scene exposure is active.
+- **Near-field indoor adaptation clamp on sky visibility.** Because the game's rain cover map is empty in dry weather, the physical medium caps `vis.y` with `min(vis.y, lerp(saturate(fog_exposure / true_exposure), 1, smoothstep(25, 100, depth)))` while leaving `source` at full scene exposure. A global `fog_exposure / true_exposure` scale fixed indoor haze too, but darkened outdoor fog, rain, dawn, and night because the engine pins `fog_exposure` to `2^-14` all day and roughly `2^-9` all night. Using `min` and fading back toward `1` over 25 to 100 units preserves outdoor horizons and avoids multiplying on top of rain cover masking.
 - **No sharper shaft pass for opaque surfaces.** A per-pixel version, replicated from captures, changed 99% of pixels by at most 2%.
 - **Finer cells instead of a new volume**, because every reader of the game's keeps working.
 
@@ -105,8 +109,8 @@ The game shadows the sun on 344 of its 619 lit particle materials, only as far a
 - Lights without a shadow map, point lights, and spotlights past the sixteenth light the fog on both sides of a wall unless their box ends at it. Projected masks are not applied. An occluder narrower than about 8 shadow-map texels can be missed.
 - Some lights sit away from their fixture, such as a Mother Base floodlight's 0.35 units above its glass, and the glow with them. The game's painted light cones are still there.
 - Where the player stands high, the fog is thinner than the game's: about 0.7 of it at 600 units in Afghanistan.
-- The scattered light has no soft shadow beside large objects, and the sky's light is not blocked under roofs. Both need the sky's visibility per cell.
-- The [environment map](../sky/README.md#the-environment-map) computes its far fog from the same medium, with the clouds' shadow only.
+- The game's rain cover map is only populated during rain. In dry weather (`clear` and `fog`), indoor rooms and spaces under bridges report sky visibility of 1.0, so close-range indoor haze relies on the near-field `fog_exposure / true_exposure` clamp above instead of real geometry. In rain, the near-field clamp still trims slightly below rain cover's mask inside a room. Full dry-weather roof darkening needs a non-rain occlusion source or ray-traced sky visibility.
+- The [environment map](../sky/README.md#the-environment-map) computes its far fog from the same physical medium (`atmosphere/medium.hlsli`), with the clouds' shadow only.
 - Fog drifts while the game is paused.
 
 ## Checking a change

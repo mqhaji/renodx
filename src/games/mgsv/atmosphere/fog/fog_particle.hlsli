@@ -9,7 +9,7 @@
 // as 32 x 4 tiles, with a cell's value covering its column between its slice
 // and the one before.
 
-Texture2D<float> fog_particle_visibility : register(t22);
+Texture2D<float2> fog_particle_visibility : register(t22);
 
 // pixel: SV_Position.xy. view_depth: the particle's depth from the camera.
 // render_size: g_psSystem.m_renderInfo.xy. slice_scale: g_psScene.m_fogParam[1].x.
@@ -22,8 +22,8 @@ float FogParticleSunVisibility(float2 pixel, float view_depth, float2 render_siz
   const float lower = floor(coordinate);
   const float upper = min(lower + 1.0, 127.0);
   return lerp(
-      fog_particle_visibility.SampleLevel(linear_clamp, (float2(lower % 32.0, floor(lower / 32.0)) + in_tile) / float2(32.0, 4.0), 0.0),
-      fog_particle_visibility.SampleLevel(linear_clamp, (float2(upper % 32.0, floor(upper / 32.0)) + in_tile) / float2(32.0, 4.0), 0.0),
+      fog_particle_visibility.SampleLevel(linear_clamp, (float2(lower % 32.0, floor(lower / 32.0)) + in_tile) / float2(32.0, 4.0), 0.0).x,
+      fog_particle_visibility.SampleLevel(linear_clamp, (float2(upper % 32.0, floor(upper / 32.0)) + in_tile) / float2(32.0, 4.0), 0.0).x,
       coordinate - lower);
 }
 

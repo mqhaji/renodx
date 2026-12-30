@@ -2,7 +2,7 @@
 
 The game draws clouds in two forward draws after its sky. The **painted layers** (`tpp3dfw_constant_sky`) are four texture layers on a dome that follows the camera, most of what an overcast sky shows. The **generative clouds** (`tpp3dfw_generativeClouds`) are a nearer dome whose shader takes eight samples of two noise textures along the view ray and lights them with the sun or moon and a flat ambient term. Both are blended in encoded color, and neither casts a shadow.
 
-With **Sky** on Enhanced, both are blended in linear light, their light follows our [sky](../sky/README.md), and the generative clouds shade the world. Vanilla, and every view but the presented main one, keeps the game's shaders.
+With **Sky** on Enhanced, both are blended in linear light in any `RGBA16F` view (using a 2-slot `scene_copy` cache), their light follows our [sky](../sky/README.md), and the generative clouds shade the world in the main view. Vanilla, and non-`RGBA16F` secondary views, keep the game's shaders.
 
 ## Constraints
 
@@ -41,9 +41,9 @@ The game's clouds have no place in the world: the shader marches from a dome aro
 - Forward models take no cloud shadow. Glass and liquids do with Global Illumination on Enhanced, and lit particles through the [fog's sun visibility](../fog/README.md#particles).
 - Shadows appear when the sun draw is next recorded after switching on, and go at once when switching off.
 - In the fog they apply together with the shadow maps, so they fade out around dawn and dusk.
-- The map runs with the generative clouds' draw, which the ACC does not have. Whether the game ever leaves that draw out elsewhere, for example looking straight down, was not checked.
+- The shadow map runs with the generative clouds' draw, which the ACC does not have; the painted cloud layers' draw fills the sky environment map without clouds there when no generative cloud fill has run recently.
 - With Shadows on Vanilla the shadows follow the light the engine holds high at a low sun, as all shadows do.
-- Reflections and other views show the game's clouds.
+- Non-`RGBA16F` secondary views keep the game's clouds.
 
 ## Checking a change
 

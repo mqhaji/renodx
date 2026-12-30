@@ -13,6 +13,7 @@ static const int MGSV_REFLECTION_ENHANCED = 255;
 // The game has no such value, so without the hook no particle passes for a flame.
 #define FLAME_MATERIAL_MARK 1650.f
 #define EMBER_MATERIAL_MARK 1343.f  // Likewise of an ember.
+#define SHAFT_MATERIAL_MARK 1492.f  // Likewise of a painted canopy light shaft.
 // Likewise in w of the fourth constant of a liquid that is a shard of glass, where the game has 0.
 #define GLASS_MATERIAL_MARK 1.f
 

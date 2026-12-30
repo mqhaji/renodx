@@ -76,7 +76,7 @@ struct PassConstants {
   float time = 0.f;
   float unevenness = 1.f;
   float fog_exposure = 0.f;
-  uint32_t padding = 0u;
+  float post_exposure_scale = 1.f;
 };
 inline constexpr uint32_t FLAG_SHADOW_MAPS = 1u;
 inline constexpr uint32_t FLAG_CLOUD_SHADOW = 2u;
@@ -86,6 +86,8 @@ inline constexpr uint32_t FLAG_TERRAIN = 16u;
 inline constexpr uint32_t FLAG_LOCAL_LIGHTS = 32u;
 inline constexpr uint32_t FLAG_TERRAIN_MAP = 64u;
 inline constexpr uint32_t FLAG_LOCAL_HISTORY = 128u;
+inline constexpr uint32_t FLAG_PHYSICAL_MEDIUM = 256u;
+inline constexpr uint32_t FLAG_SKY_LEVEL = 512u;
 // The spot shadow maps kept for the fog, as in fog_lights.hlsli: their count,
 // the atlas's tiles a side, a tile's side in texels, and a tile's record (the
 // light's position and its four shadow projection vectors).

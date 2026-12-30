@@ -5,6 +5,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <atomic>
 #include <mutex>
 
@@ -17,24 +18,31 @@ namespace mgsv::rendering::scene_copy {
 // Present stores here whether a feature uses the copy: Sky or Fire is Enhanced.
 inline std::atomic<bool> wanted = false;
 
-// One image serves every list: each copies into it ahead of its draws that read
-// it, and lists run one after another.
+// A 2-slot cache serves the main view and a secondary/reflection view without
+// reallocating when their sizes differ.
 struct State {
+  struct Slot {
+    UINT width = 0u;
+    UINT height = 0u;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
+  };
   std::mutex mutex;
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
+  std::array<Slot, 2> slots;
+  size_t next_slot = 0u;
 };
 inline State state;
 
 inline void Destroy() {
   const std::scoped_lock lock(state.mutex);
-  state.image.Reset();
-  state.input.Reset();
+  state.slots = {};
+  state.next_slot = 0u;
 }
 
 // Copies what the context's first render target holds, and returns the copy, or
 // null if there is none.
-inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceContext* context) {
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceContext* context, bool warn_on_format = true) {
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_view;
   context->OMGetRenderTargets(1u, &target_view, nullptr);
   if (target_view == nullptr) return nullptr;
@@ -48,9 +56,11 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceC
   target_view->GetDesc(&view_description);
   // The ports' output can be negative, which only a float target keeps.
   if (view_description.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || view_description.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view_description.Texture2D.MipSlice != 0u) {
-    static std::atomic_flag reported = {};
-    if (!reported.test_and_set()) {
-      reshade::log::message(reshade::log::level::warning, "MgsvSceneCopy: the scene target is not a single-sample 16-bit float image; clouds, flames and glass blend encoded values.");
+    if (warn_on_format) {
+      static std::atomic_flag reported = {};
+      if (!reported.test_and_set()) {
+        reshade::log::message(reshade::log::level::warning, "MgsvSceneCopy: the scene target is not a single-sample 16-bit float image; clouds, flames and glass blend encoded values.");
+      }
     }
     return nullptr;
   }
@@ -60,11 +70,16 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceC
   {
     const std::scoped_lock lock(state.mutex);
     if (!wanted.load(std::memory_order_acquire)) return nullptr;
-    D3D11_TEXTURE2D_DESC current = {};
-    if (state.image != nullptr) {
-      state.image->GetDesc(&current);
+    State::Slot* chosen = nullptr;
+    for (auto& slot : state.slots) {
+      if (slot.image != nullptr && slot.width == description.Width && slot.height == description.Height && slot.format == view_description.Format) {
+        chosen = &slot;
+        break;
+      }
     }
-    if (current.Width != description.Width || current.Height != description.Height) {
+    if (chosen == nullptr) {
+      chosen = &state.slots[state.next_slot];
+      state.next_slot = (state.next_slot + 1u) % state.slots.size();
       Microsoft::WRL::ComPtr<ID3D11Device> device;
       context->GetDevice(&device);
       const D3D11_TEXTURE2D_DESC copy = {
@@ -77,19 +92,26 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CopyTarget(ID3D11DeviceC
           .Usage = D3D11_USAGE_DEFAULT,
           .BindFlags = D3D11_BIND_SHADER_RESOURCE,
       };
-      state.image.Reset();
-      if (FAILED(device->CreateTexture2D(&copy, nullptr, &state.image))
-          || FAILED(device->CreateShaderResourceView(state.image.Get(), nullptr, state.input.ReleaseAndGetAddressOf()))) {
-        state.image.Reset();
+      chosen->image.Reset();
+      chosen->input.Reset();
+      chosen->width = 0u;
+      chosen->height = 0u;
+      chosen->format = DXGI_FORMAT_UNKNOWN;
+      if (FAILED(device->CreateTexture2D(&copy, nullptr, &chosen->image))
+          || FAILED(device->CreateShaderResourceView(chosen->image.Get(), nullptr, chosen->input.ReleaseAndGetAddressOf()))) {
+        chosen->image.Reset();
         static std::atomic_flag reported = {};
         if (!reported.test_and_set()) {
           reshade::log::message(reshade::log::level::error, "MgsvSceneCopy: could not create the copy of the scene; clouds, flames and glass blend encoded values.");
         }
         return nullptr;
       }
+      chosen->width = description.Width;
+      chosen->height = description.Height;
+      chosen->format = view_description.Format;
     }
-    image = state.image;
-    input = state.input;
+    image = chosen->image;
+    input = chosen->input;
   }
   context->CopySubresourceRegion(image.Get(), 0u, 0u, 0u, 0u, target_texture.Get(), 0u, nullptr);
   return input;

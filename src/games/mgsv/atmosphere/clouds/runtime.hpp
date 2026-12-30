@@ -79,6 +79,10 @@ struct State {
   // volume in the last.
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, DRAW_RANGES.size()> draw_constants;
   std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DRAW_INPUT_SLOTS.size()> draw_inputs;
+  // Kept from the painted cloud layers' draw (tpp3dfw_constant_sky) so scenes
+  // without generative clouds (the ACC) still fill the sky environment map.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> painted_scene;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> painted_fog;
   // The share of the sun's or moon's light those constants hold.
   float draw_sun_share = 1.f;
   // Copies of the sun draw's constants, made in that draw's command list,
@@ -111,6 +115,8 @@ inline void Destroy(bool keep_shadow_map = false) {
   const std::unique_lock lock(state.mutex);
   state.draw_constants = {};
   state.draw_inputs = {};
+  state.painted_scene.Reset();
+  state.painted_fog.Reset();
   state.sun_constants = {};
   state.linear_wrap.Reset();
   if (!keep_shadow_map) {
@@ -123,13 +129,14 @@ inline void Destroy(bool keep_shadow_map = false) {
 }
 
 // Draw callbacks of the game's two cloud shaders, the painted layers and the
-// generative clouds. In the main view with Sky on Enhanced, the draw gets a
-// copy of the scene target, the sky change map and the port that reads them.
-// Otherwise the game's shader stays.
+// generative clouds. With Sky on Enhanced, any RGBA16F view gets a copy of the
+// scene target, the sky change map and the port that reads them; non-RGBA16F
+// secondary views silently keep the game's shader.
 inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
-  if (!enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return;
+  if (!enhanced.load(std::memory_order_acquire)) return;
+  const bool is_main = engine::views::IsPresentedMainView(engine::views::GetScope().owner);
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  const auto scene_copy = rendering::scene_copy::CopyTarget(context);
+  const auto scene_copy = rendering::scene_copy::CopyTarget(context, is_main);
   if (scene_copy == nullptr) return;
   // The sky draw's list fills the map ahead of the clouds; null until that
   // draw has made it.
@@ -141,10 +148,60 @@ inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
   displaced_inputs.Replace(context, {scene_copy.Get(), sky_change.Get()});
 }
 
+// Draw callback of tpp3dfw_constant_sky: binds the scene copy for linear-light
+// blending and, in the main view when no generative cloud fill has run
+// recently (e.g. the ACC), fills the sky environment map without clouds.
+inline void OnPaintedCloudDraw(reshade::api::command_list* cmd_list) {
+  if (!enhanced.load(std::memory_order_acquire)) return;
+  const bool is_main = engine::views::IsPresentedMainView(engine::views::GetScope().owner);
+  if (is_main) {
+    rendering::submission::install_requested.store(true, std::memory_order_release);
+    auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+    bool ready = false;
+    {
+      const std::unique_lock lock(state.mutex);
+      if (enhanced.load(std::memory_order_acquire)) {
+        if (state.linear_wrap == nullptr) {
+          Microsoft::WRL::ComPtr<ID3D11Device> device;
+          context->GetDevice(&device);
+          rendering::d3d11_resources::CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_WRAP, &state.linear_wrap);
+        }
+        std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, 1> scene_dst = {state.painted_scene};
+        if (rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, std::span(DRAW_RANGES).first(1u), scene_dst)) {
+          state.painted_scene = scene_dst[0];
+          context->PSGetShaderResources(DRAW_INPUT_SLOTS[2], 1u, state.painted_fog.ReleaseAndGetAddressOf());
+          ready = true;
+        }
+      }
+    }
+    const auto fill = [](reshade::api::command_list* immediate, const rendering::submission::Execution& /*execution*/) {
+      const std::unique_lock lock(state.mutex);
+      if (!enhanced.load(std::memory_order_acquire) || state.painted_scene == nullptr || state.sun_constants[0] == nullptr || state.linear_wrap == nullptr) return;
+      if (state.last_fill.has_value() && std::chrono::steady_clock::now() - *state.last_fill <= std::chrono::milliseconds(250)) return;
+      const auto saved = rendering::d3d11_compute_state::Capture(immediate);
+      sky::FillEnvironment(reinterpret_cast<ID3D11DeviceContext*>(immediate->get_native()),  // NOLINT(performance-no-int-to-ptr)
+                           std::array<ID3D11Buffer*, 5>{state.painted_scene.Get(), nullptr, nullptr, state.sun_constants[0].Get(), state.sun_constants[1].Get()},
+                           std::array<ID3D11ShaderResourceView*, 4>{nullptr, nullptr, state.painted_fog.Get(), nullptr}, state.linear_wrap.Get(), 1.f);
+      rendering::d3d11_compute_state::Restore(immediate, saved);
+    };
+    if (ready && rendering::submission::Device() != nullptr && !rendering::submission::Schedule(cmd_list, {.run = fill})) {
+      static std::atomic_flag reported = {};
+      if (!reported.test_and_set()) {
+        reshade::log::message(reshade::log::level::warning, "MgsvClouds: could not insert the painted-sky environment map fill into a command list.");
+      }
+    }
+  }
+  BindSceneCopy(cmd_list);
+}
+
 // The generative clouds' draw also gets the shadow pass in its list, ahead of
 // the draw.
 inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
-  if (!enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return;
+  if (!enhanced.load(std::memory_order_acquire)) return;
+  if (!engine::views::IsPresentedMainView(engine::views::GetScope().owner)) {
+    BindSceneCopy(cmd_list);
+    return;
+  }
   // The shadow pass is cut into the draw's list, which needs the submission
   // bridge whatever else is on.
   rendering::submission::install_requested.store(true, std::memory_order_release);
@@ -270,6 +327,11 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
         || !rendering::d3d11_constants::CopyConstants(context, &ID3D11DeviceContext1::PSGetConstantBuffers1, std::span(DRAW_RANGES).first(1u),
                                                       std::span(state.draw_constants).first(1u))) {
       return;
+    }
+    if (state.linear_wrap == nullptr) {
+      Microsoft::WRL::ComPtr<ID3D11Device> device;
+      context->GetDevice(&device);
+      rendering::d3d11_resources::CreateSampler(device.Get(), D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_WRAP, &state.linear_wrap);
     }
     context->PSGetShaderResources(DRAW_INPUT_SLOTS[2], 1u, state.draw_inputs[2].ReleaseAndGetAddressOf());
   }
