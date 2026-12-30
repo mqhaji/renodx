@@ -32,6 +32,7 @@
 #include "../engine/exposure.hpp"
 #include "../engine/post_filter.hpp"
 #include "../engine/river_scroll.hpp"
+#include "../postprocess/bloom/fft.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
 #include "../rendering/surface_record.hpp"
@@ -184,6 +185,7 @@ inline void Drain() {
 
 inline void Destroy() {
   Drain();
+  postprocess::bloom::fft::Destroy();
   runtime = {};
 }
 
@@ -215,6 +217,7 @@ inline InputTexture CreateInput(DXGI_FORMAT format, UINT width, UINT height) {
 // and the shared inputs and output, already in shader-readable states.
 struct Evaluation {
   ID3D12Device* device;
+  ID3D11Device* device11;
   ID3D12GraphicsCommandList* commands;
   compute::Frame* frame;
   ID3D12Resource* color;
@@ -224,6 +227,7 @@ struct Evaluation {
   ID3D12Resource* exposure;
   ID3D12Resource* output;
   D3D12_GPU_VIRTUAL_ADDRESS constants;
+  float post_scene_exposure_scale = 1.f;
   bool reset = false;
   // GPU timing of this recording, active only on a diagnostic request.
   rendering::d3d12_timing::Scope* timing;
@@ -245,6 +249,12 @@ inline void Encode(const Evaluation& evaluation, ID3D12Resource* linear_output) 
   evaluation.commands->SetComputeRootConstantBufferView(1u, evaluation.constants);
   const auto target = evaluation.output->GetDesc();
   evaluation.commands->Dispatch((static_cast<UINT>(target.Width) + 7u) / 8u, (target.Height + 7u) / 8u, 1u);
+  if (evaluation.timing != nullptr) {
+    evaluation.timing->Mark("encode");
+  }
+  postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
+                                  linear_output, static_cast<UINT>(target.Width), static_cast<UINT>(target.Height),
+                                  evaluation.post_scene_exposure_scale, evaluation.timing);
 }
 
 // Prepares the scene's inputs on D3D11, then records `record` (the method's
@@ -443,6 +453,7 @@ template <typename Record>
         compute::Transition(dispatch.commands, runtime.exposure.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         const Evaluation evaluation = {
             .device = runtime.bridge->device12.Get(),
+            .device11 = runtime.bridge->device11.Get(),
             .commands = dispatch.commands,
             .frame = &frame,
             .color = dispatch.input,
@@ -452,6 +463,7 @@ template <typename Record>
             .exposure = runtime.exposure.Get(),
             .output = dispatch.output,
             .constants = constants_address,
+            .post_scene_exposure_scale = post_scene_exposure_scale,
             .reset = reset,
             .timing = dispatch.timing,
         };
@@ -462,8 +474,6 @@ template <typename Record>
         }
         compute::Transition(dispatch.commands, dispatch.output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         record(evaluation);
-        // The Analytical resolve writes the encoded scene itself.
-        dispatch.Mark(analytical ? "resolve and encode" : "encode");
         if (aligned_depth_d3d12 != nullptr) {
           runtime.retained_aligned_depth[dispatch.slot_index] = aligned_depth_d3d12;
           auto* prev_history = runtime.depth_history[runtime.depth_history_slot].Get();

@@ -56,6 +56,11 @@ The bloom and fullscreen lens-flare chain executes 10 draws along path RVA `0x30
 
 The working textures correspond to `BLOOM_TEXTURE_LINEAR` (`0x291B12D22FD6`, `_SRGB` `0xE72182C2F7FC`), the second bloom/DoF control buffer (`0x95727B067FAB`, `_SRGB` `0x084C86FE904E`), and the final bloom target (`0x2B60105D25B4`) `[decompile]`, `[capture]`. Additional catalog blur variants (`blur_box2D` `0x6966F759`, `blur_Gaussian1D_X/Y` `0x7B69DE2B`/`0xE135BBD1`, `blur_kawase_add` `0x42EB1CFE`, `blur_kawase_copy` `0x899BCE8E`) are shared utilities outside this fixed 10-draw sequence `[game files]`.
 
+The fullscreen lens-flare pair (`SSLensFlare.shdr`, `0x1AC1A5EF` and `0x265053A6`) executes when bloom is enabled and `camera+0x190 > 0` (`0x14030C8A0`) `[decompile]`:
+
+- `SSLensFlarePass1` (`0x1AC1A5EF`): masks the `246×138` bright-pass image to an annular ring (`inner = d^4`, `outer = 1 - d^8`, edge mask `1 - saturate(|offset| * normalizeScale * 32 - 31)`) around `m_localParam[0].xy`, shifts R/G/B radially (`0.94`, `1.00`, `1.05`), and clamps the output to `[0, 1]` `[shader]`.
+- `SSLensFlarePass2` (`0x265053A6`): samples five scaled or inverted copies of pass 1 through the flare center (`+1/0.16`, `-1/0.26`, `-1/0.67`, `-1/1.11`, `-1/1.43`) with hardcoded RGB tints (`(0.5, 0.3, 0.4)`, `(0.1, 0.4, 0.7)`, `(0.1, 0.2, 0.2)`, `(0.3, 0.1, 0.1)`, `(0.2, 0.2, 0.08)`), scales by `m_localParam[2].xyz`, clamps to `[0, 1]`, and adds them into the bloom buffer before the four Kawase blurs `[shader]`.
+
 ## Depth of field (four paths)
 
 `fox::gr::PluginDepthOfField::MainExec` (`0x1401DD1F0`; effect object at `+0x68`) dispatches through four branches in `DepthOfFieldDx11::Draw` (`0x1402F1780`), using `DgResources::SetRenderArea` (`0x1402F64A0`) and `DepthOfFieldDx11::DrawSpriteSub` (`0x1402F5D70`, RVA `0x2F3220`) `[decompile]`. The executable embeds three scatter constants: near radius cap `6.0` (`0x20AAE50`), scatter blur scale `0.85` (`0x211E04C`), and reciprocal reference width `1/1920` (`0x211E048`) `[decompile]`.
@@ -82,6 +87,15 @@ The shader catalog contains two other complete DoF families besides the scatter 
 - **Near-only (`DOF_OnlyNear_*`, 5 PS/VS pairs)**: `DOF_OnlyNear_CoCInitialization` (`0x0696F0F9`), `DOF_OnlyNear_NearCoC` (`0xFBD7D684`), `DOF_OnlyNear_SmallBlur` (`0x891143DF`), `DOF_OnlyNear_LargeBlur` (`0x9BD22083`), `DOF_OnlyNear_Composition` (`0xE9E2D20F`) `[game files]`.
 
 After DoF, the `DRAW2D_SHRINK` half-size child layer (which also carries lens rain droplets `Primitive_TppDroplets` `0x9DCDE1E2` and sprite lens flares such as `Draw2D_TppLensFlare` `0x93A0C8D8`) composites into the scene via `CopyRenderBuffer` (`0x83272BCB`) with blend `(One, SrcAlpha; Zero, SrcAlpha)` `[decompile]`, `[capture]`.
+
+### Sprite lens flares (`DRAW2D_SHRINK`)
+
+Five reconstructed `tpp/shader/Draw2D_TppLensFlare*.shdr` shaders draw screen-aligned lens-flare sprites and washes into the half-resolution gamma-encoded `SHRINK_HALF` layer before its post-DoF composite via `CopyRenderBuffer` (`0x83272BCB`) with blend `(One, SrcAlpha; Zero, SrcAlpha)` `[shader]`, `[capture]`:
+
+- `Draw2D_TppLensFlare` (`0x93A0C8D8`): draws circle, ring, or streak quads along a light's screen axis with optional polar circle UV mapping (`inCircleShapeFlag` set when `inPosition.z < 0`, `circleUV` from quantized scale and rotation) and 5-tap G-buffer depth occlusion (`NDepthShieldAlpha` at offsets `(0, 0)`, `(-1.5, -4)`, `(4, -1.5)`, `(-4, 1.5)`, `(1.5, 4)` around per-vertex `inZTestParam.xy`, softened via `1 - (1 - a)^2`) `[shader]`. Because each quad carries its own `inLightDepth` and `inZTestParam`, this family serves both the sun and local or scripted lights such as spotlights, searchlights, and cutscenes `[shader]`, `[inferred]`.
+- `Draw2D_TppLensFlareArcAlpha`: extends `Draw2D_TppLensFlare` by masking the sprite by polar angle (`atan2`, `fieldValue`, `fadeRate`, `baseAngle`) to draw partial circular halo or rainbow arcs around bright lights `[shader]`.
+- `Draw2D_TppLensFlareShapeMsk`: extends `Draw2D_TppLensFlare` with a rotated screen-space mask texture (`inMaskTexture`) that clips off-axis ghost discs to imitate lens-barrel vignetting `[shader]`.
+- `Draw2D_TppLensFlareField` and `Draw2D_TppLensFlareAsyField`: draw full or regional square and circular radial veiling-glare washes with four piecewise falloff curves (`LINEAR`, `COS`, `SUDDEN`, `BOWL`); `AsyField` contains a retail bug where two vertical `rateY` branches test `absRadialUV.x` instead of `absRadialUV.y` `[shader]`.
 
 ## Motion-blur tiles and blur
 

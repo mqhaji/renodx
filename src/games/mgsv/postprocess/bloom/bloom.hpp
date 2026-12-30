@@ -20,7 +20,9 @@
 #include "../../../../utils/swapchain.hpp"
 #include "../../engine/render_targets.hpp"
 #include "../../reconstruction/output_size/runtime.hpp"
+#include "../../rendering/d3d11_resources.hpp"
 #include "../../shared.h"
+#include "fft.hpp"
 
 namespace mgsv::postprocess::bloom {
 
@@ -46,7 +48,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
                         .default_value = 100.f,
                         .label = "Bloom",
                         .section = "Effects",
-                        .tooltip = "Controls bloom and fullscreen lens flares. In Enhanced mode, 100 blends in 10% blurred light.",
+                        .tooltip = "Controls bloom and lens flares. In Enhanced mode, 100 blends in optical glare and lens reflections.",
                         .max = 100.f,
                         .parse = [](float value) { return value * 0.01f; },
                     },
@@ -57,6 +59,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
 // shared shader replacements to that chain.
 struct __declspec(uuid("13000a80-3153-43c1-bcf1-1a1accb2bd06")) ChainScope {
   std::array<reshade::api::resource, 2> working = {};
+  bool current_draw_in_chain = false;
+  rendering::d3d11_resources::DisplacedInputs<8u, 1u> tonemap_bloom;
 };
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -68,6 +72,8 @@ inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
 inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
   if (auto* scope = cmd_list->get_private_data<ChainScope>(); scope != nullptr) {
     scope->working = {};
+    scope->current_draw_in_chain = false;
+    scope->tonemap_bloom = {};
   }
 }
 
@@ -117,7 +123,7 @@ inline bool IsChainDraw(reshade::api::command_list* cmd_list, bool reduction) {
   UINT image_state_size = sizeof(image_state);
   if (FAILED(bloom_image->GetPrivateData(engine::render_targets::BLOOM_IMAGE_GUID, &image_state_size, &image_state))
       || image_state_size != sizeof(image_state)) return false;
-  if (image_state == engine::render_targets::BLOOM_IMAGE_NEW) {
+  if (image_state == engine::render_targets::BLOOM_IMAGE_NEW && !fft::active.load(std::memory_order_acquire)) {
     // The chain writes only a working region. Clear the whole image the first
     // time the chain uses it, so the unwritten border stays black.
     constexpr std::array<float, 4> black = {};
@@ -130,13 +136,50 @@ inline bool IsChainDraw(reshade::api::command_list* cmd_list, bool reduction) {
   return true;
 }
 
+inline bool OnChainDraw(reshade::api::command_list* cmd_list, bool reduction) {
+  auto* scope = cmd_list->get_private_data<ChainScope>();
+  const bool in_chain = IsChainDraw(cmd_list, reduction);
+  if (scope != nullptr) {
+    scope->current_draw_in_chain = in_chain;
+  }
+  return !(in_chain && fft::active.load(std::memory_order_acquire));
+}
+
+inline bool ShouldReplaceChainDraw(reshade::api::command_list* cmd_list) {
+  const auto* scope = cmd_list->get_private_data<ChainScope>();
+  return scope != nullptr && scope->current_draw_in_chain;
+}
+
+inline bool OnNativeLensFlareDraw(reshade::api::command_list* /*cmd_list*/) {
+  return !fft::ShouldSuppressNativeLensFlares();
+}
+
 // CopyRenderBuffer is a generic copy shader. When it copies a bloom image, the
 // bloom chain is finished for this command list.
 inline bool OnCopyRenderBufferDraw(reshade::api::command_list* cmd_list) {
   if (IsChainDraw(cmd_list, false)) {
     cmd_list->get_private_data<ChainScope>()->working = {};
+    return !fft::active.load(std::memory_order_acquire);
   }
   return true;
+}
+
+inline bool OnTonemapDraw(reshade::api::command_list* cmd_list) {
+  auto* scope = cmd_list->get_private_data<ChainScope>();
+  if (scope == nullptr) return true;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+  if (fft::active.load(std::memory_order_acquire)) {
+    srv = fft::GetBloomView(reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+  }
+  scope->tonemap_bloom.Replace(context, {srv.Get()});
+  return true;
+}
+
+inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
+  if (auto* scope = cmd_list->get_private_data<ChainScope>(); scope != nullptr) {
+    scope->tonemap_bloom.Restore(reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()));  // NOLINT(performance-no-int-to-ptr)
+  }
 }
 
 }  // namespace mgsv::postprocess::bloom

@@ -68,6 +68,7 @@
 #include "../mgsv/lighting/reflections/probe_api.hpp"
 #include "../mgsv/reconstruction/frame_inputs.hpp"
 #include "../mgsv/reconstruction/probe_api.hpp"
+#include "../mgsv/rendering/probe_api.hpp"
 #include "../mgsv/shared.h"
 #include "command_lists.hpp"
 #include "command_tree.hpp"
@@ -940,6 +941,73 @@ bool ProcessControl(const Json& command) {
         mgsv::rendering::probe::shared.data->replace_shader(name.c_str(), bytes.data(), bytes.size());
       }
       FinishControl(request, true, std::format("Sent {} shaders; changed passes are recreated at the next frame", shaders.size()));
+      return true;
+    }
+    if (action == "bloom-tuning") {
+      auto* provider = mgsv::rendering::probe::shared.data;
+      if (provider == nullptr) throw std::runtime_error("The installed addon has no probe interface");
+      mgsv::rendering::probe::BloomTuning tuning;
+      {
+        const std::unique_lock lock(provider->mutex);
+        tuning = provider->bloom_tuning;
+        bool changed = false;
+        const auto read_float = [&](const char* key, float* target) {
+          if (command.contains(key) && command.at(key).is_number()) {
+            *target = command.at(key).get<float>();
+            changed = true;
+          }
+        };
+        if (command.value("reset", false)) {
+          const uint32_t rev = tuning.revision;
+          tuning = {};
+          tuning.revision = rev;
+          changed = true;
+        }
+        read_float("scatter_weight", &tuning.scatter_weight);
+        if (command.contains("iris_blades") && command.at("iris_blades").is_number()) {
+          tuning.iris_blades = command.at("iris_blades").get<int32_t>();
+          changed = true;
+        }
+        read_float("iris_radius", &tuning.iris_radius);
+        read_float("iris_rotation_deg", &tuning.iris_rotation_deg);
+        read_float("diffraction_mix", &tuning.diffraction_mix);
+        read_float("halo_inner_radius", &tuning.halo_inner_radius);
+        read_float("halo_outer_radius", &tuning.halo_outer_radius);
+        read_float("halo_power", &tuning.halo_power);
+        read_float("halo_outer_share", &tuning.halo_outer_share);
+        read_float("taper_start", &tuning.taper_start);
+        read_float("ghost_strength", &tuning.ghost_strength);
+        read_float("ghost_chroma", &tuning.ghost_chroma);
+        read_float("ghost_bokeh_radius", &tuning.ghost_bokeh_radius);
+        read_float("iris_apodization", &tuning.iris_apodization);
+        if (command.contains("suppress_native_flares") && command.at("suppress_native_flares").is_boolean()) {
+          tuning.suppress_native_flares = command.at("suppress_native_flares").get<bool>();
+          changed = true;
+        }
+        if (changed) {
+          ++tuning.revision;
+          provider->bloom_tuning = tuning;
+        }
+      }
+      const Json reply = {
+          {"scatter_weight", tuning.scatter_weight},
+          {"iris_blades", tuning.iris_blades},
+          {"iris_radius", tuning.iris_radius},
+          {"iris_rotation_deg", tuning.iris_rotation_deg},
+          {"diffraction_mix", tuning.diffraction_mix},
+          {"halo_inner_radius", tuning.halo_inner_radius},
+          {"halo_outer_radius", tuning.halo_outer_radius},
+          {"halo_power", tuning.halo_power},
+          {"halo_outer_share", tuning.halo_outer_share},
+          {"taper_start", tuning.taper_start},
+          {"ghost_strength", tuning.ghost_strength},
+          {"ghost_chroma", tuning.ghost_chroma},
+          {"ghost_bokeh_radius", tuning.ghost_bokeh_radius},
+          {"iris_apodization", tuning.iris_apodization},
+          {"suppress_native_flares", tuning.suppress_native_flares},
+          {"revision", tuning.revision},
+      };
+      FinishControl(request, true, reply.dump());
       return true;
     }
     if (action == "reload-dx12-reflections" || action == "restore-dx12-reflections" || action == "configure-reflection-denoiser") {
@@ -3006,6 +3074,50 @@ void DrawOverlay(reshade::api::effect_runtime* /*runtime*/) {
     ImGui::TextWrapped("Saved: %s", directory.c_str());
   }
   ImGui::TextWrapped("Use control.ps1 to compile, reload, restore, and capture without operating this overlay.");
+  if (auto* provider = mgsv::rendering::probe::shared.data; provider != nullptr && ImGui::CollapsingHeader("FFT Bloom Tuning", ImGuiTreeNodeFlags_DefaultOpen)) {
+    mgsv::rendering::probe::BloomTuning tuning;
+    {
+      const std::shared_lock lock(provider->mutex);
+      tuning = provider->bloom_tuning;
+    }
+    bool changed = false;
+    changed |= ImGui::SliderFloat("Scatter weight", &tuning.scatter_weight, 0.f, 0.30f, "%.3f");
+    changed |= ImGui::SliderInt("Iris blades (0=circle)", &tuning.iris_blades, 0, 10);
+    changed |= ImGui::SliderFloat("Iris radius (F-stop)", &tuning.iris_radius, 24.f, 220.f, "%.1f");
+    changed |= ImGui::SliderFloat("Iris apodization", &tuning.iris_apodization, 0.f, 2.f, "%.2f");
+    changed |= ImGui::SliderFloat("Iris rotation (deg)", &tuning.iris_rotation_deg, 0.f, 60.f, "%.1f");
+    changed |= ImGui::SliderFloat("Diffraction share", &tuning.diffraction_mix, 0.f, 1.f, "%.2f");
+    changed |= ImGui::SliderFloat("Halo inner radius", &tuning.halo_inner_radius, 0.8f, 10.f, "%.2f");
+    changed |= ImGui::SliderFloat("Halo outer radius", &tuning.halo_outer_radius, 2.f, 24.f, "%.2f");
+    changed |= ImGui::SliderFloat("Halo falloff power", &tuning.halo_power, 2.f, 4.5f, "%.2f");
+    changed |= ImGui::SliderFloat("Halo outer share", &tuning.halo_outer_share, 0.f, 1.f, "%.2f");
+    changed |= ImGui::SliderFloat("Taper start (px)", &tuning.taper_start, 12.f, 56.f, "%.1f");
+    changed |= ImGui::SliderFloat("Ghost strength", &tuning.ghost_strength, 0.f, 3.f, "%.2f");
+    changed |= ImGui::SliderFloat("Ghost chroma", &tuning.ghost_chroma, 0.f, 2.5f, "%.2f");
+    changed |= ImGui::SliderFloat("Ghost bokeh scale", &tuning.ghost_bokeh_radius, 0.25f, 2.f, "%.2f");
+    changed |= ImGui::Checkbox("Suppress native lens flare sprites", &tuning.suppress_native_flares);
+    if (ImGui::Button("Reset Bloom Defaults")) {
+      const uint32_t rev = tuning.revision;
+      tuning = {};
+      tuning.revision = rev;
+      changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Log Bloom Values")) {
+      const auto msg = std::format(
+          "FFT Bloom Tuning: scatter={:.3f} blades={} radius={:.1f} apod={:.2f} rot={:.1f} diff={:.2f} halo=({:.2f},{:.2f},pow={:.2f},outer={:.2f}) taper={:.1f} ghost=({:.2f},chroma={:.2f},bokeh={:.2f}) suppress_native={}",
+          tuning.scatter_weight, tuning.iris_blades, tuning.iris_radius, tuning.iris_apodization, tuning.iris_rotation_deg, tuning.diffraction_mix,
+          tuning.halo_inner_radius, tuning.halo_outer_radius, tuning.halo_power, tuning.halo_outer_share, tuning.taper_start,
+          tuning.ghost_strength, tuning.ghost_chroma, tuning.ghost_bokeh_radius, tuning.suppress_native_flares ? 1 : 0);
+      reshade::log::message(reshade::log::level::info, msg.c_str());
+    }
+    if (changed) {
+      const std::unique_lock lock(provider->mutex);
+      ++provider->bloom_tuning.revision;
+      tuning.revision = provider->bloom_tuning.revision;
+      provider->bloom_tuning = tuning;
+    }
+  }
   const auto profile = mgsv_probe::profiling::GetStatus();
   ImGui::TextWrapped("Timing: %s", profile.at("status").get<std::string>().c_str());
 }

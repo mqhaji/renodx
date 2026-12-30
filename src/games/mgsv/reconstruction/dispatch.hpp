@@ -473,6 +473,9 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
                 scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y, post_exposure_scale,
                                                  /*update_ui_depth=*/false, /*fill_aligned_depth=*/true);
               }
+              if (postprocess::bloom::fft::active.load(std::memory_order_acquire)) {
+                postprocess::bloom::fft::ClearOutput(context);
+              }
               scene->post_output->CopyNative(context);
             } },
           // No D3D12 hand-off is possible inside another deferred list, so

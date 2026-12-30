@@ -8,6 +8,7 @@
 Texture2D<float4> inImage : register(t0);     // The scene, sRGB-encoded.
 Texture2D<float4> inColorLUT : register(t6);  // The curves, 128 texels wide.
 Texture2D<float4> inBloom : register(t7);
+Texture2D<float4> inFftBloom : register(t8);
 
 void main(
     float2 clip_position : TEXCOORD0,
@@ -20,7 +21,7 @@ void main(
   // color's square for linear light, and its root to encode it again.
   [branch]
   if (CUSTOM_BLOOM_TYPE >= 0.5f) {
-    scene = BlendEnhancedBloom(scene, inBloom, g_samplerLinear_Clamp, bloom_uv);
+    scene = BlendEnhancedBloom(scene, inBloom, inFftBloom, g_samplerLinear_Clamp, bloom_uv);
     scene *= scene;
   } else {
     const float3 bloom = min(inBloom.Sample(g_samplerLinear_Clamp, bloom_uv + 2.0 * g_psSystem.m_renderBuffer.zw).rgb, 0.5);

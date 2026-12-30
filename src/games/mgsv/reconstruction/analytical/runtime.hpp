@@ -108,7 +108,14 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     evaluation.commands->SetComputeRootConstantBufferView(1u, evaluation.constants);
     evaluation.commands->SetComputeRootConstantBufferView(2u, evaluation.frame->Upload(&constants, sizeof(constants)));
     evaluation.commands->Dispatch((inputs.render_width + 7u) / 8u, (inputs.render_height + 7u) / 8u, 1u);
-    dx12::compute::Transition(evaluation.commands, current, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    if (evaluation.timing != nullptr) {
+      evaluation.timing->Mark("resolve and encode");
+    }
+    dx12::compute::Transition(evaluation.commands, current, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
+                                    current, inputs.output.width, inputs.output.height,
+                                    evaluation.post_scene_exposure_scale, evaluation.timing);
+    dx12::compute::Transition(evaluation.commands, current, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     if (has_history) {
       dx12::compute::Transition(evaluation.commands, previous, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     }

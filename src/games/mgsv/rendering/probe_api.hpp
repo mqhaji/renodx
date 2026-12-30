@@ -106,6 +106,27 @@ enum class HandoffStage : uint8_t {
 };
 using HandoffCallback = void (*)(const char* stream, HandoffStage stage, void* d3d11_context);
 
+// Live-editable optical parameters for the FFT convolution bloom and HDR
+// ghosts, owned by the local probe add-on without touching saved presets.
+struct BloomTuning {
+  float scatter_weight = 0.08f;        // Blend fraction at Bloom=100 (0.00..0.30)
+  int32_t iris_blades = 0;             // 0 = circular, 5..10 polygonal cinema blades
+  float iris_radius = 175.f;           // Aperture circumradius in pupil px (24..220)
+  float iris_rotation_deg = 12.f;      // Iris blade rotation in degrees (0..60)
+  float diffraction_mix = 0.55f;       // Fraunhofer diffraction share vs steep halo (0..1)
+  float halo_inner_radius = 2.4f;      // Steep halo inner scale px (0.8..10.0)
+  float halo_outer_radius = 7.2f;      // Steep halo outer scale px (2.0..24.0)
+  float halo_power = 3.0f;             // Radial falloff exponent (2.0..4.5)
+  float halo_outer_share = 0.30f;      // Share of outer halo lobe vs inner lobe (0..1)
+  float taper_start = 27.9f;           // Squared-smoothstep taper start px (12..56)
+  float ghost_strength = 1.0f;         // Multiplier on HDR AR-coated ghosts (0..3)
+  float ghost_chroma = 1.0f;           // Multiplier on glass chromatic dispersion (0..2.5)
+  float ghost_bokeh_radius = 1.0f;     // Scale multiplier on defocused bokeh radii (0.25..2.0)
+  uint32_t revision = 0u;              // Incremented whenever any value changes
+  float iris_apodization = 0.65f;      // Radial Gaussian pupil apodization (0..2)
+  bool suppress_native_flares = true;  // Suppress Draw2D_TppLensFlare* while FFT bloom is active
+};
+
 // Callbacks only copy values. Hold this lock while calling them so unloading
 // the provider cannot leave a caller executing code from its DLL.
 // Append-only ABI: add new members at the end without reordering existing ones.
@@ -129,6 +150,7 @@ struct __declspec(uuid("5E2B9C41-7A3D-4F86-B10E-93C4D8A26F57")) Interface {
   void (*request_d3d12_capture)(const char* filter, const char* directory) = nullptr;
   void (*read_d3d12_capture)(d3d12_capture::Status* out) = nullptr;
   void (*set_handoff_callback)(HandoffCallback callback) = nullptr;
+  BloomTuning bloom_tuning;
 };
 static renodx::utils::cross_addon::Shared<Interface> shared;
 
