@@ -32,7 +32,7 @@ How the parts that are not built yet are meant to work, and why each was chosen.
 
 ## Three lighting methods on one frame
 
-One setting, **Lighting Method**, selects how Enhanced lighting is computed. The Vanilla and Enhanced switches for Shadows and Global Illumination keep their meaning under the raster and ray-traced methods.
+One setting, **Lighting Method** (`Vanilla`, `Raster`, `Ray Traced`, `Path Traced`), together with **Lighting Quality** (`Low`, `Medium`, `High`, `Ultra`), is planned to consolidate Shadows, Indirect Lighting (GI and reflections), Atmosphere (sky, clouds and fog) and Water under one mode switch once Block 1's pass fusions prove measurable savings. **Tone Mapper** (`Vanilla`, `RenoDX`) owns post-scene exposure and Enhanced/convolution bloom, and **Fire** (`FxFireMode`) stays separate so Vanilla fire remains available with RenoDX.
 
 | | Raster (default) | Ray Traced | Path Traced |
 |---|---|---|---|
@@ -73,23 +73,25 @@ The game keeps rendering on D3D11, and replacements of its shaders stay there, b
 4. **Whole passes move, not pieces.** In the traced methods one D3D12 pass replaces the engine's lighting draws, instead of a switch for each light.
 5. **Overlap is measured, not assumed.** At reconstruction's hand-off the two APIs' work ran one after the other on D3D12's direct queue; a compute queue has not been tried.
 
-Every method makes **two round trips a frame**, the main block and reconstruction. Frame generation adds a one-way hand-off at the end.
+Every method makes **two round trips a frame**: **Block 1** (the main lighting block) and **Block 2** (reconstruction and post-filter processing). Frame generation adds a one-way hand-off at the end.
 
-**The main block** runs at the diffuse hand-off, before the first skin scatter, where the G-buffer, depth, motion, the sun's shadow maps and the engine's direct light are complete. D3D11 does not share depth-stencil resources, so depth and shadow maps have to be converted, and of the sun's atlas only the cascades the block reads. The engine draws its fog image at the start of the frame and deferred composition is its first reader, so the block can overwrite it.
+**Block 1 (the main block)** runs at the diffuse hand-off, before the first skin scatter, where the G-buffer, depth, motion, the sun's shadow maps and the engine's direct light are complete. Once engine targets are created shareable (`D3D11_RESOURCE_MISC_SHARED_NTHANDLE`), Block 1 trims intermediate `gtvbgi_source` copy outputs, shares one terrain shadow sweep across Direct Shadows, Water and Fog, fuses `gtvbgi_temporal` and `gtvbgi_nrd_inputs` into one D3D12 pass, and retires the standalone D3D12 sky table submission fallback. D3D11 does not share depth-stencil resources, so depth and shadow maps have to be converted, and of the sun's atlas only the cascades the block reads. The engine draws its fog image at the start of the frame and deferred composition is its first reader, so the block can overwrite it.
+
+**Block 2 (reconstruction and post-filter)** runs at `DgDx11::StartPostFilter` on the existing second D3D12 submission. It fuses reconstruction (on unexposed linear HDR), temporal unjittered output-size depth (using the shared depth and motion already on D3D12, replacing `post_depth_align` and depth of field's `steady_far_edges` history), convolution bloom by Fourier transform on linear HDR (replacing the five-pass D3D11 bloom chain), and post-scene exposure application inside `encode_reconstruction` with no extra API round trip.
 
 | Pass | Raster | Path Traced |
 |---|---|---|
 | Scene update for ray tracing | — | D3D12, independent |
 | G-buffer | D3D11 | D3D11 |
-| Ambient and direct light | D3D11, the engine's draws with our shadows | D3D12, main block |
-| Fog volume | D3D11 | D3D12, main block |
-| Diffuse trace | D3D11 | D3D12, main block |
-| Diffuse denoising, reflection rays and their denoising | D3D12, main block | — |
-| Traced glass and water layers | — | D3D12, main block |
+| Ambient and direct light | D3D11, the engine's draws with our shadows | D3D12, Block 1 |
+| Fog volume | D3D11 (or D3D12 where measured faster within 2D sharing) | D3D12, Block 1 |
+| Diffuse trace | D3D11 | D3D12, Block 1 |
+| Sky tables, fused diffuse temporal and denoising, reflection rays and denoising | D3D12, Block 1 | — |
+| Traced glass and water layers | — | D3D12, Block 1 |
 | Skin scatter, composition with fog, sky, particles | D3D11 | D3D11, with the traced layers composited after the sky |
 | Reflection composite, the copies kept for the next frame, water | D3D11 | — |
-| Reconstruction | D3D12 | D3D12, Ray Reconstruction |
-| Post-processing, HUD | D3D11 | D3D11 |
+| Reconstruction, temporal unjittered output-size depth, FFT bloom, exposure apply | D3D12, Block 2 | D3D12, Block 2 (Ray Reconstruction) |
+| Remaining post-processing, HUD | D3D11 | D3D11 |
 | Frame generation and presentation | D3D12, no return | D3D12, no return |
 
 The ray-traced method is the raster column with ray-traced shadows and the direct light computed in the main block. The engine's light draws and its local-light shadow maps are then skipped. The sun's shadow maps stay as long as forward shaders read them.
@@ -180,10 +182,9 @@ Most players only pick a preset. Each feature has one mode switch, and any furth
 
 | Control | Key | Values | Default |
 |---|---|---|---|
-| Lighting Method | `LightingMethod` | Raster, Ray Traced, Path Traced | Raster |
-| Lighting Quality | `LightingQuality` | Low, Medium, High, Ultra | High |
+| Lighting Method | `LightingMethod` | Vanilla, Raster, Ray Traced, Path Traced | Raster |
+| Lighting Quality | `LightingQuality` | Low, Medium, High, Ultra (gather resolution/steps, reflection ray density, fog froxel quality, contact shadow limit, water panorama/caustics) | High |
 | Local Light Shadows (Advanced) | `DirectLightingLocalShadows` | Vanilla, All Lights (needs ray tracing) | Vanilla |
-| Fog Quality | `AtmosphereFogQuality` | Medium, High, Ultra | High |
 | Temporal Reconstruction Mode | `FxTemporalReconstructionMode` (existing) | gains DLSS Ray Reconstruction: selectable under Ray Traced, forced under Path Traced | unchanged |
 
 Path Tracing, enabled under the Path Traced method. The preset sets the rest, and changing any of them selects Custom:
@@ -199,9 +200,10 @@ Path Tracing, enabled under the Path Traced method. The preset sets the rest, an
 | Paths per Pixel | `PathTracingPathsPerPixel` | 0.75, 1, 2 | 1 |
 | Reference Accumulation | `PathTracingReference` | Off, or 64 to 4096 frames while the camera is still | Off |
 
-- Under Path Traced, Lighting Quality and the Shadows and Global Illumination switches are disabled, with a note that path tracing replaces them.
-- Lighting Quality takes over the work of Diffuse Resolution and the diffuse direction and sample controls, which are retired.
-- Sky and Fog become one Atmosphere setting with the physical medium.
+- Under Path Traced, Lighting Quality is disabled, with a note that path tracing replaces it.
+- Once Block 1's pass fusions prove measurable gains, Shadows, Global Illumination, Sky, Fog and Water consolidate into `LightingMethod` (and Fog drops its restart requirement if the unconditional enlarged fog volume matches Vanilla).
+- `LightingQuality` retires the raw sampling knobs (`DiffuseResolution`, `DiffuseSearchDirections`, `DiffuseSamplesPerSide`) and the separate `AtmosphereFogQuality` control, while `(Advanced)` strength sliders stay.
+- Enhanced and convolution bloom tie to `ToneMapType == RenoDX` (retiring `FxBloomType` and keeping `FxBloomStrength`); `FxFireMode` stays separate so Vanilla fire remains available with RenoDX.
 - `LightingMethod`, `LightingQuality` and the `PathTracing` keys cover direct and indirect light together, so the key-prefix rule in the mod's `AGENTS.md` gains a stated exception when they are added.
 - Each feature's Advanced section shows its measured GPU time, and the traced methods add debug views for the acceleration structure against the G-buffer, the rays, the radiance cache and emitter pairing.
 - There is no material control until a lobe shape passes a side-by-side.

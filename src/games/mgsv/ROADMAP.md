@@ -8,11 +8,12 @@ The goal is a path-traced method with DLSS Ray Reconstruction as the highest-qua
 
 **Next, in this order (2026-12-29):**
 
-1. **[Post-scene exposure](#exposure-and-bloom)**, so every scene lighting pass works in consistent unexposed linear units before stage 5 and bloom.
-2. **[Stage 5](#stage-5-the-physical-medium)**, which unifies sky, clouds and fog into one Atmosphere medium and setting, removing their circular shader includes. Its offline fog study runs first.
-3. **[Pipeline unification and performance](#pipeline-unification-and-performance)**, combining unified engine cut detection, shareable engine render targets, output-size post-processing cleanup (including temporally unjittered output-size depth and convolution bloom), cross-API overlap, and [stage 4](#stage-4-raster-lighting-and-materials)'s `Lighting Quality` ladder and gather/reflection optimizations.
-4. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, and the situations and story missions not yet run.
-5. **[Stage 7's offline trials](#stage-7-the-scene-on-d3d12)**, then the rest of stage 7, stage 8 and stage 9.
+1. **[Pipeline foundation and menu consolidation](#pipeline-foundation-and-menu-consolidation)**: unified engine cut and frame state, shareable engine render targets, checking whether an unconditional enlarged fog volume lets switching avoid a restart, and consolidating mode switches where pass fusion proves measurable savings.
+2. **[Post-scene exposure](#post-scene-exposure)**, so every scene lighting pass works in consistent unexposed linear units before Block 1 and Block 2 drop per-pass exposure rescaling.
+3. **[Block 1 unification: stage 5 and lighting fusion](#block-1-unification-stage-5-and-lighting-fusion)**: [stage 5](#stage-5-the-physical-medium)'s offline fog study and unified Atmosphere medium (with the remaining stage 2 items), Block 1 pass fusions, and `Lighting Quality` (with variable reflection ray density for lower tiers).
+4. **[Block 2 unification: post-reconstruction and bloom](#block-2-unification-post-reconstruction-and-bloom)**: fusing reconstruction, temporal unjittered output-size depth, convolution bloom by Fourier transform, and post-scene exposure inside the existing post-filter D3D12 submission, plus output-size post-processing cleanup.
+5. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, remaining missions and variants, the FSR Frame Generation latency limiter, and revisiting Enhanced fire rendering.
+6. **[Stage 7's offline trials](#stage-7-the-scene-on-d3d12)**, then the rest of stage 7, stage 8 and stage 9.
 
 Stages keep their numbers when the order changes, because other pages refer to them.
 
@@ -21,15 +22,17 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | 1. Hardening | The base the rest is built on | Done | — |
 | 2. Atmosphere | Fog volume, clouds and their shadows, sun and moon discs, physical sky, sky environment map | Passed 2026-12-13 | — |
 | 3. Water | Rivers, ponds, puddles and the sea | Passed 2026-12-14 | 2 |
-| 4. Raster lighting and materials | Multiple bounces, shadows, the material record, energy terms, wet surfaces, reflections | What stage 8 needs is done; the rest waits | — |
-| 5. The physical medium | Fog and clouds lit from the sky's tables, with multiple scattering | Not started | 2 |
-| 6. Frame generation | FSR and DLSS Frame Generation, Reflex | Built; [checks](#coverage) open | — |
+| 4. Raster lighting and materials | Multiple bounces, shadows, the material record, energy terms, wet surfaces, reflections | What stage 8 needs is done; `Lighting Quality` and variable ray density move to Block 1 unification; speculative items are optional | — |
+| 5. The physical medium | Fog and clouds lit from the sky's tables, with multiple scattering, plus the remaining stage 2 items | Not started; runs inside Block 1 unification | 2, foundation |
+| 6. Frame generation | FSR and DLSS Frame Generation, Reflex | Built; [checks](#coverage) and FSR latency limiter open | — |
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | Read-only census done | New engine entries |
 | 8. Ray-traced lighting | Shadows, light sampling, a radiance cache, diffuse rays, reflections, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
 | Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on all glass and liquids | Done | 2 |
-| Exposure and bloom | Exposure applied after the scene, bloom by convolution | Not started | — |
-| Pipeline unification and performance | Engine cut signals, shareable render targets, post-processing copies and DoF culling, temporally unjittered output-size depth, cross-API overlap | Not started | 2, 5 |
+| Pipeline foundation and menu consolidation | Unified engine cut signals, shareable engine render targets, unconditional fog volume check, mode switch consolidation | Not started | 2 |
+| Post-scene exposure | Exposure applied after the scene with a fixed scene scale | Not started | Foundation |
+| Block 1 unification | Stage 5 physical medium, shared terrain shadow sweep, D3D12 pass fusion, cross-API overlap, `Lighting Quality` | Not started | Foundation, post-scene exposure |
+| Block 2 unification | Post-filter D3D12 fusion: temporal unjittered output-size depth, convolution bloom, exposure apply, post-processing copy and DoF cleanup | Not started | Foundation, post-scene exposure |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
 | Lowest priority | XeSS, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | Not started | — |
 
@@ -79,16 +82,71 @@ Skid marks are G-buffer decals and already receive our lighting. Found in eight 
 
 These fixes bring the surfaces above into line with the mod's sky, fog and ground light in the raster method. Daylight that matches the ground's, sun shadows on all lit particles, and reflections on all glass (including `MetalicBacteriaGlass`, verified in episode 29's opening cutscene) and liquids are built. The effects' glass (`Prim_TppFxGlassMat*`) needs nothing: none of the game's effect files uses its material (`TppGlassMaterialNode`).
 
+## Pipeline foundation and menu consolidation
+
+Structural groundwork before post-scene exposure and the two D3D12 block unifications:
+
+- **Unified engine cut and frame state.** Drive NRD, temporal reconstruction, Frame Generation, fog history and panorama resets from the engine's fade, loading, pause, title and active-camera flags ([notes/frame-and-engine.md](notes/frame-and-engine.md)) instead of camera-matrix heuristics. Today a cut is found from the camera alone, so a cut to a nearby view is missed.
+- **Shareable engine render targets at creation.** Create eligible engine targets with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` in `engine/render_targets.hpp` so D3D12 reads them directly without per-frame D3D11 copy steps, laying the groundwork for zero-copy texture sharing in Block 1 and stage 7. Benchmark the G-buffer cost on a heavy scene to settle the open question in [design](docs/DESIGN.md#open-questions).
+- **Unconditional enlarged fog volume.** Check whether creating the enlarged 3D fog volume unconditionally at startup keeps Vanilla fog visually identical so toggling Enhanced lighting or Atmosphere no longer requires a game restart.
+- **Mode switch consolidation.** Where Block 1's pass fusions prove measurable savings, collapse Shadows, Indirect Lighting (GI and reflections), Atmosphere (sky, clouds and fog) and Water into `LightingMethod` (`Vanilla`, `Raster`, `Ray Traced`, `Path Traced`) with `LightingQuality` (`Low`, `Medium`, `High`, `Ultra`), removing unsupported cross-feature combinations and fallbacks while keeping the `(Advanced)` strength sliders. Tie Enhanced and convolution bloom to `ToneMapType == RenoDX` (keeping `FxBloomStrength`), and keep `FxFireMode` separate so Vanilla fire remains available with RenoDX.
+
+**Gate:** fixed-camera captures match today's output, cut resets fire on engine transitions, heavy-scene G-buffer cost is measured with shareable targets, and any mode switch merge is backed by measured `Measure`, `FrameTimeline` and `D3D12Timing` wins from the pass fusions it enables.
+
+## Post-scene exposure
+
+- **Exposure after the scene.** The engine multiplies light by the exposure inside every scene shader, so each pass that keeps light from one frame to the next has to divide it out again. Tied to `ToneMapType == RenoDX` (with Vanilla keeping the game's exposure and a probe-only runtime switch for comparisons), return a fixed constant `SCENE_SCALE` from hooked `Viewport::GetExposureParam` so the scene stays in unexposed linear units without overflowing FP16 highlights or losing night precision, and multiply by the true exposure over `SCENE_SCALE` once where post-processing starts ([notes/exposure-and-adaptation.md](notes/exposure-and-adaptation.md)). First handle the four exceptions: shaders that divide by exposure (flames, glows), the fog's separate exposure, the light meter, and any target whose format cannot hold unexposed light. Removing per-pass exposure rescaling simplifies GI, reflections, fog, sky and panorama before Block 1 and Block 2 are rewritten.
+
+**Gate:** with the game's adaptation unchanged, the image at a still camera equals today's, lighting settles no slower after a sudden change of brightness, and exposure rescaling is removed from Block 1 and Block 2 passes.
+
+## Block 1 unification: stage 5 and lighting fusion
+
+Consolidate the pre-composition lighting, shadow and atmosphere passes onto one coherent pipeline before stage 7 begins, keeping the frame within its existing main-block D3D11/D3D12 round trip.
+
+### Stage 5: the physical medium
+
+The fog's medium and the clouds' light become [physical](docs/DESIGN.md#atmosphere), lit from the sky's tables with multiple scattering. The scattered share of the fog's sun light, which is unshadowed today, gets a soft shadow from the sky's visibility per cell, and the sky's light under roofs is settled here. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
+
+- **Offline first.** Extend the fog reference ([../mgsv_lighting_probe/tools/atmosphere/fog_reference.py](../mgsv_lighting_probe/tools/atmosphere/fog_reference.py), described in [notes/volumetric-fog.md](notes/volumetric-fog.md)) to the new medium, so its colors and horizon are compared with the game's for every weather before anything runs in the game.
+- **Unified Atmosphere medium.** Sky, clouds and fog become one medium under the consolidated lighting path, removing their circular shader includes and the sky environment map's far-fog fallback for Fog on Vanilla. Enhanced fog with the game's sky stays only while the D3D12 path or engine hooks are unavailable.
+- **Remaining stage 2 items.** Fold in the painted cloud layers and a fill of the sky environment map where the game draws no generative clouds (the ACC), Enhanced clouds in reflections and other views, and the game's [painted light shafts](docs/DESIGN.md#atmosphere) under the African canopy dimmed by the fog's sun visibility.
+
+### Pass fusion and `Lighting Quality`
+
+- **One terrain shadow sweep.** Share the terrain shadow sweep in `lighting/shadows/terrain_shadows.hpp` across Direct Shadows, Water and Fog so `fog_terrain_heights` and `fog_terrain_shadow` are removed.
+- **Remove the standalone D3D12 sky submission.** Once Sky and GI run under the unified lighting path, delete `sky/runtime.hpp`'s separate D3D12 submission fallback so sky tables always build inside Block 1.
+- **Trim `gtvbgi_source` copy outputs.** Read eligible shareable engine G-buffer and motion targets directly from D3D12 where formats allow, cutting intermediate copy writes.
+- **Fuse consecutive D3D12 diffuse passes.** Merge `gtvbgi_temporal` and `gtvbgi_nrd_inputs` into one D3D12 compute pass and drop unused ping-pong history textures when NRD is active.
+- **Fuse 3D fog froxel passes.** Merge consecutive fog volume passes to cut 3D texture bandwidth, and measure whether froxel shading is faster on D3D11 or D3D12 within the 2D-only sharing rule.
+- **Check river depth-pyramid reuse.** Verify whether rivers can reuse Block 1's depth pyramid without missing depth-writing forward props before keeping a second pyramid on D3D11.
+- **Cross-API overlap.** Measure a D3D12 compute queue alongside shareable targets to shrink idle gaps across the D3D11/D3D12 hand-offs.
+- **`Lighting Quality` and variable reflection ray density.** Build one ladder (`Low`, `Medium`, `High`, `Ultra`) mapping to gather resolution and steps, variable reflection ray density for lower tiers (without a neighbor-reuse pass), fog froxel quality, contact shadow limit and water panorama/caustics, retiring the raw gather tuning controls (`DiffuseResolution`, `DiffuseSearchDirections`, `DiffuseSamplesPerSide`) while keeping `(Advanced)` strength sliders ([settings](docs/DESIGN.md#settings)).
+
+**Exit:** fog, clouds and sky agree at the horizon in every weather; surfaces look right side by side with Vanilla; every kept fusion shows measured frame-time or GPU-time savings on `Measure`, `FrameTimeline` and `D3D12Timing` with no visual regression against fixed-camera captures.
+
+## Block 2 unification: post-reconstruction and bloom
+
+Keep reconstruction and its neighboring post-processing inside the single existing `DgDx11::StartPostFilter` D3D12 submission so the frame stays at two D3D11/D3D12 round trips:
+
+- **Reconstruction on unexposed linear HDR.** Run DLSS, FSR or TAA directly on the fixed-scale linear scene output before exposure is applied.
+- **Temporal unjittered output-size depth.** Replace `post_depth_align`'s single-frame jittered nearest copy with temporal nearest-depth reprojection inside Block 2 using the shared depth and motion already on D3D12 (reprojecting the previous output-size depth with unjittered motion, clamping to the current render-size depth neighborhood and splatting the current frame's jittered sample without linearly averaging across depth edges). This gives depth of field, motion blur and 3D overlays crisp silhouettes and deletes depth of field's `steady_far_edges` extra passes and history textures. Pre-reconstruction passes keep jittered render-size depth so rebuilt positions stay aligned with the G-buffer.
+- **Bloom by convolution.** Replace the game's five-pass D3D11 blur chain with a Fourier-transform convolution of the linear HDR reconstruction output with a measured or computed lens kernel inside Block 2, adding no extra API round trip. Remove the clip at 100 times diffuse white in the first reduction, a stopgap for the sun, and let the sun's star come from the kernel's aperture instead of a sprite. Check fullscreen lens flare and pre-DoF out-of-focus highlight behavior in game. Tied to `ToneMapType == RenoDX`, keeping `FxBloomStrength`; Vanilla keeps the game's chain.
+- **Apply post-scene exposure in `encode_reconstruction`.** Multiply by the true exposure over `SCENE_SCALE` once as the linear output returns to D3D11.
+- **Output-size post-processing cleanup.** Remove remaining redundant output-size scene copies across depth of field and motion blur, and cull zero-blur depth-of-field quads.
+
+**Gate:** energy in equals energy out for bloom, no flicker from small bright lights in motion, crisp depth edges in DoF and motion blur, fixed-camera parity, and measured cost lower than or competitive with the passes replaced across `Measure`, `FrameTimeline` and `D3D12Timing`.
+
 ## Coverage
 
 What has not been run, or not since the parts it touches were rebuilt. Each item is a check first; a fix follows only if something is wrong.
 
 - **Graphics cards.** Only an NVIDIA RTX 5080 has been used. An AMD and an Intel card need a start with the defaults, FSR 4 on AMD, and what the mod does where Shader Model 6.8 is missing.
-- **Cheaper settings.** The defaults were measured on that card alone. If a slower one cannot hold them, Lighting Quality ([stage 4](#stage-4-raster-lighting-and-materials)) moves ahead of stage 7.
-- **Frame generation.** A change of the game's resolution while a generator exists, the windowed modes, cutscenes, and SDR output with FSR.
+- **Cheaper settings.** Validate the `Lighting Quality` tiers on slower GPUs once built; if a slower card cannot hold the defaults, adjust the default tier before stage 7.
+- **Frame generation.** A change of the game's resolution while a generator exists, the windowed modes, cutscenes, SDR output with FSR, and lower latency with FSR Frame Generation, which has no limiter of its own.
 - **Reconstruction.** Death and reload, display changes, and transitions into thermography and other special views.
 - **Story missions.** The prologue and the openings of ten missions (episodes 1, 11, 12, 13, 20, 28, 29, 30, 31 and 43) have been seen. Their later scenes have not, among them the battle with Sahelanthropus.
 - **Forward-drawn surfaces.** Glass at Mother Base, in the helicopter and in the ACC, steam, the marsh, wind-blown sand under a closed sky, lit forward models, blood and shards of glass at night, splashes under a roof, candles, and story fires after the prologue.
+- **Enhanced fire rendering revisit.** Revisit Enhanced fire (`FxFireMode` stays separate so Vanilla fire remains available with RenoDX), because flames currently lose internal texture nuance and appear as a flat orange/yellow block at times.
 - **Water.** Three of the six river shaders have been seen drawing: the model with ripples, and the two-layer river with ripples and its overlay. The others log their first draw.
 - **Shadows.** The shadowed spotlight variants other than the one at Mother Base's lamps.
 - **Tunnels.** The terrain's shadow on the ground and in the fog takes the terrain as unbroken, and the engine cuts holes in it for tunnels. Whether a tunnel's mouth is shaded wrongly has not been looked at.
@@ -96,50 +154,15 @@ What has not been run, or not since the parts it touches were rebuilt. Each item
 
 **Exit:** every item has been run or has a stated reason not to be, and the README lists the cards and modes that were tested.
 
-## Exposure and bloom
-
-- **Exposure after the scene.** The engine multiplies light by the exposure inside every scene shader, so each pass that keeps light from one frame to the next has to divide it out again. An Enhanced exposure option has the scene written without it and applies it where post-processing starts, before or after reconstruction, whichever tests better; Vanilla keeps the game's. The engine sets the value once per view, before any pass runs, so one hook there should reach every shader (read in the executable, [notes/exposure-and-adaptation.md](notes/exposure-and-adaptation.md)). First the exceptions are listed: the shaders that divide by it (flames, glows), the fog's separate exposure, the light meter, and targets whose format cannot hold unexposed light. **Gate:** with the game's adaptation unchanged, the image at a still camera equals today's, and lighting settles no slower after a sudden change of brightness.
-- **Bloom by convolution.** The game's blur chain gives way to a convolution of the scene with a measured or computed lens kernel, by Fourier transform on D3D12. The clip at 100 times diffuse white in the first reduction, a stopgap for the sun, goes with it, and the sun's star comes from the kernel's aperture instead of a sprite. The chain stays for Vanilla. **Gate:** energy in equals energy out, no flicker from small bright lights in motion, and the cost measured against the chain it replaces.
-
-## Stages 2 and 6: what is left
-
-- **Clouds in the sky environment map.** The painted cloud layers, and a fill of the map where the game draws no generative clouds (the ACC).
-- **The Enhanced clouds** in reflections and other views.
-- **The game's [painted light shafts](docs/DESIGN.md#atmosphere)** under the African canopy, dimmed by the fog's sun visibility.
-- **Less latency with FSR Frame Generation**, which has no limiter of its own.
-
-## Pipeline unification and performance
-
-Structural and performance work on the raster pipeline before stage 7 begins:
-
-- **Unified engine cut and frame state.** Drive NRD, temporal reconstruction and Frame Generation history resets from the engine's fade, loading, pause, title and active-camera flags ([notes/frame-and-engine.md](notes/frame-and-engine.md)) instead of camera-matrix heuristics. Today a cut is found from the camera alone, so a cut to a nearby view is missed.
-- **Shareable engine render targets at creation.** Create eligible engine targets with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` in `engine/render_targets.hpp` so D3D12 reads them directly without per-frame D3D11 copy steps, laying the groundwork for zero-copy texture sharing in stage 7.
-- **Output-size post-processing and temporally unjittered depth.** Remove redundant output-size scene copies across depth of field, bloom and motion blur, and cull zero-blur depth-of-field quads. Test replacing `post_depth_align`'s single-frame jittered nearest copy with temporal nearest-depth reprojection (reprojecting the previous output-size depth with unjittered motion, clamping to the current render-size depth neighborhood and splatting the current frame's jittered sample without linearly averaging across depth edges) to give depth of field, motion blur and 3D overlays crisp silhouettes and remove depth of field's un-reprojected far-layer coverage history. Pre-reconstruction passes keep jittered render-size depth so rebuilt positions stay aligned with the G-buffer.
-- **Cross-API overlap.** Measure a D3D12 compute queue alongside shareable targets to shrink idle gaps across the two D3D11/D3D12 hand-offs.
-
-**Gate:** verified against fixed-camera captures and probe timelines (`Measure`, `FrameTimeline`, `D3D12Timing`) with no visual regression and measurable frame-time reduction.
-
 ## Stage 4: raster lighting and materials
 
-What stage 8 builds on is done. The remaining items below run alongside the pre-RT unification and performance pass, starting with `Lighting Quality` if slower cards need cheaper defaults. No single pass measured on 2026-12-27 leaves a saving above 5% of the frame.
+What stage 8 builds on is done, and `Lighting Quality` and variable reflection ray density for lower tiers move into [Block 1 unification](#block-1-unification-stage-5-and-lighting-fusion). The remaining items below are optional and off the critical path to stage 7; no single pass measured on 2026-12-27 leaves a saving above 5% of the frame.
 
 - **A cheaper [gather](docs/DESIGN.md#raster-method).** An offline study shows where the error at 24 to 32 steps comes from. A schedule that keeps the near steps, or a gap test on a pyramid of two depths, is built only if it saves at least 5% of the frame. One slice per frame at the default is the owner's choice, since it trades noise for cost.
-- **Variable ray density** for reflections, only for the lower Lighting Quality tiers and without a pass that reuses neighbors' rays. Its ceiling at the default tier is a few percent of the frame.
-- **Lighting Quality.** One ladder mapped to the gather's slices and steps and to the ray density, in place of the tuning controls ([settings](docs/DESIGN.md#settings)).
 - **Lobe shapes**, only with a side-by-side the owner accepts. EON needs a diffuse roughness that the G-buffer does not hold, and GGX in the direct-light shaders would widen highlights well past the game's.
 - **Moving characters and vehicles in reflections**, whose [one frame of delay](docs/DESIGN.md#what-runs-on-d3d11-and-what-runs-on-d3d12) has not been compared with a separate reflection block.
 
 **Gate for each:** against today's default, no more error against a converged reference, no more flicker at a still camera, the uniform-light test passes, and the cost is lower.
-
-## Stage 5: the physical medium
-
-The fog's medium and the clouds' light become [physical](docs/DESIGN.md#atmosphere), lit from the sky's tables with multiple scattering. The scattered share of the fog's sun light, which is unshadowed today, gets a soft shadow from the sky's visibility per cell, and the sky's light under roofs is settled here. Until then the sky draw keeps laying the fog's far value over the sky, so the horizon holds. Each is a look change with its own check in game.
-
-**Offline first.** The fog reference ([../mgsv_lighting_probe/tools/atmosphere/fog_reference.py](../mgsv_lighting_probe/tools/atmosphere/fog_reference.py), described in [notes/volumetric-fog.md](notes/volumetric-fog.md)) is extended to the new medium, so its colors and the horizon are compared with the game's for every weather before anything runs in the game.
-
-**Settings.** Sky and Fog become one Atmosphere setting (Vanilla or Enhanced), because the physical medium needs the sky's tables. The sky environment map's far-fog path for Fog on Vanilla goes. Enhanced fog with the game's sky stays as the fallback for when the sky's Direct3D 12 path or engine hooks are unavailable. The new key starts from its default: values saved under the two old keys are not carried over.
-
-**Exit:** fog, clouds and sky agree at the horizon in every weather; surfaces look right side by side with Vanilla.
 
 ## Stage 7: the scene on D3D12
 
