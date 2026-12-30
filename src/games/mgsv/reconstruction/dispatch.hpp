@@ -78,6 +78,7 @@ inline void ResetTemporalStateWithPublicationLocked(const char* reason) {
   analytical::InvalidateHistory(reason);
   dlss::InvalidateHistory();
   fsr::InvalidateHistory();
+  dx12::runtime.depth_history_valid = false;
   rendering::camera_state::InvalidateLocked();
   rendering::camera_state::ResetMatrixHistoryLocked();
   state::ResetTemporalState();
@@ -437,12 +438,13 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
             // this preparation writes, so it runs first.
             const auto exposure_record = engine::exposure::Find(scene->inputs.camera.scene, scene->inputs.camera.owner_generation);
             const float post_exposure_scale = ((exposure_record.active && exposure_record.post_scale > 0.f) ? exposure_record.post_scale : 1.f);
-            const bool depth_ready = scene->post_output == nullptr
-                                     || scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y, post_exposure_scale);
-            rendering::d3d12_timing::CpuSubmission::EndPart("output depth");
             const bool reconstructs = !scene->fill_only && execution.first
                                       && scene->temporal_generation == state::frame_state.temporal_generation
                                       && state::GetTemporalMode() == scene->mode;
+            const bool depth_ready = scene->post_output == nullptr
+                                     || scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y, post_exposure_scale,
+                                                                         /*update_ui_depth=*/true, /*fill_aligned_depth=*/!reconstructs);
+            rendering::d3d12_timing::CpuSubmission::EndPart("output depth");
             if (reconstructs && depth_ready && execution.state_saved && scene->inputs.device == runtime_device) {
               if (!logged_immediate_dispatch.exchange(true, std::memory_order_relaxed)) {
                 logging::Info("executing temporal dispatch on immediate context mode=", static_cast<uint32_t>(scene->mode),
@@ -467,6 +469,10 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
               fsr::InvalidateHistory();
             }
             if (scene->post_output != nullptr) {
+              if (reconstructs) {
+                scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y, post_exposure_scale,
+                                                 /*update_ui_depth=*/false, /*fill_aligned_depth=*/true);
+              }
               scene->post_output->CopyNative(context);
             } },
           // No D3D12 hand-off is possible inside another deferred list, so

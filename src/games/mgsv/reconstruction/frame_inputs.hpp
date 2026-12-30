@@ -47,6 +47,9 @@ struct ColorTarget {
   reshade::api::resource_usage usage = reshade::api::resource_usage::shader_resource;
   // Set when the target is a shared texture; holds its cached D3D12 import.
   std::shared_ptr<rendering::SharedTexture> shared_texture;
+  // Shared output-size geometry depth written by Block 2's temporal_depth pass.
+  reshade::api::resource aligned_depth = {0};
+  std::shared_ptr<rendering::SharedTexture> aligned_depth_shared;
 };
 
 struct ValidatedFrameInputs {

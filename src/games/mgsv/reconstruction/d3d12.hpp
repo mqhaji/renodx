@@ -27,6 +27,7 @@
 
 #include <embed/encode_reconstruction.h>
 #include <embed/prepare_reconstruction.h>
+#include <embed/temporal_depth.h>
 
 #include "../engine/exposure.hpp"
 #include "../engine/post_filter.hpp"
@@ -51,6 +52,15 @@ struct InputTexture {
   rendering::d3d12_bridge::SharedImage shared;
 };
 
+struct alignas(16) TemporalDepthConstants {
+  std::array<uint32_t, 2> render_size = {};
+  std::array<uint32_t, 2> output_size = {};
+  std::array<float, 2> current_jitter_uv = {};
+  uint32_t history_valid = 0u;
+  uint32_t padding = 0u;
+};
+static_assert(sizeof(TemporalDepthConstants) == 32u);
+
 struct Runtime {
   rendering::d3d12_bridge::Bridge* bridge = nullptr;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> prepare;
@@ -61,6 +71,13 @@ struct Runtime {
   InputTexture motion_debug;
   Microsoft::WRL::ComPtr<ID3D12Resource> exposure;
   compute::Pipeline encode;
+  compute::Pipeline temporal_depth;
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> depth_history;
+  UINT depth_history_width = 0u;
+  UINT depth_history_height = 0u;
+  uint32_t depth_history_slot = 0u;
+  bool depth_history_valid = false;
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> retained_aligned_depth;
   std::array<compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
   UINT width = 0u;
   UINT height = 0u;
@@ -245,6 +262,7 @@ template <typename Record>
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> prepare;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
     compute::Pipeline encode;
+    compute::Pipeline temporal_depth;
     const std::span<const uint8_t> code = (probe_state.active_code.empty() ? std::span<const uint8_t>(__prepare_reconstruction) : std::span<const uint8_t>(probe_state.active_code));
     Check(device->CreateComputeShader(code.data(), code.size(), nullptr, &prepare), "Create reconstruction preparation shader");
     const D3D11_BUFFER_DESC description = {
@@ -255,9 +273,11 @@ template <typename Record>
     };
     Check(device->CreateBuffer(&description, nullptr, &constants), "Create reconstruction constants");
     encode.Create(bridge.device12.Get(), __encode_reconstruction, 2u, 1u);
+    temporal_depth.Create(bridge.device12.Get(), __temporal_depth, 3u, 2u, 1u);
     runtime.prepare = std::move(prepare);
     runtime.constants = std::move(constants);
     runtime.encode = std::move(encode);
+    runtime.temporal_depth = std::move(temporal_depth);
   }
   // The shared inputs are reused until the render size changes.
   if (runtime.width != width || runtime.height != height) {
@@ -361,6 +381,28 @@ template <typename Record>
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
   const std::array<ID3D11ShaderResourceView*, 5> empty = {};
   context->CSSetShaderResources(0u, static_cast<UINT>(empty.size()), empty.data());
+  ID3D12Resource* aligned_depth_d3d12 = nullptr;
+  rendering::d3d12_bridge::SharedImage aligned_depth_import;
+  if (inputs.output.aligned_depth.handle != 0u && inputs.output.aligned_depth_shared != nullptr) {
+    auto* aligned_tex = reinterpret_cast<ID3D11Texture2D*>(inputs.output.aligned_depth.handle);  // NOLINT(performance-no-int-to-ptr)
+    D3D11_TEXTURE2D_DESC aligned_desc = {};
+    aligned_tex->GetDesc(&aligned_desc);
+    aligned_depth_import = rendering::d3d12_bridge::SharedImage(
+        bridge.device11.Get(), bridge.device12.Get(), aligned_tex, aligned_desc,
+        D3D11_BIND_UNORDERED_ACCESS, inputs.output.aligned_depth_shared.get());
+    if (!aligned_depth_import.direct) throw std::runtime_error("Aligned output depth was not directly shared");
+    aligned_depth_d3d12 = aligned_depth_import.resource.Get();
+    if (runtime.depth_history_width != inputs.output.width || runtime.depth_history_height != inputs.output.height) {
+      Drain();
+      auto prev = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_FLOAT);
+      auto next = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_FLOAT);
+      runtime.depth_history = {std::move(prev), std::move(next)};
+      runtime.depth_history_width = inputs.output.width;
+      runtime.depth_history_height = inputs.output.height;
+      runtime.depth_history_slot = 0u;
+      runtime.depth_history_valid = false;
+    }
+  }
   rendering::d3d12_timing::CpuSubmission::EndPart("input preparation");
   rendering::d3d12_bridge::SubmissionTiming submission_timing;
   const bool succeeded = runtime.bridge->Execute(
@@ -422,6 +464,35 @@ template <typename Record>
         record(evaluation);
         // The Analytical resolve writes the encoded scene itself.
         dispatch.Mark(analytical ? "resolve and encode" : "encode");
+        if (aligned_depth_d3d12 != nullptr) {
+          runtime.retained_aligned_depth[dispatch.slot_index] = aligned_depth_d3d12;
+          auto* prev_history = runtime.depth_history[runtime.depth_history_slot].Get();
+          auto* next_history = runtime.depth_history[runtime.depth_history_slot ^ 1u].Get();
+          const TemporalDepthConstants depth_constants = {
+              .render_size = {inputs.render_width, inputs.render_height},
+              .output_size = {inputs.output.width, inputs.output.height},
+              .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
+              .history_valid = (!reset && inputs.camera.camera_reprojection_valid && runtime.depth_history_valid ? 1u : 0u),
+          };
+          const D3D12_GPU_VIRTUAL_ADDRESS depth_constants_address = frame.Upload(&depth_constants, sizeof(depth_constants));
+          compute::Transition(dispatch.commands, aligned_depth_d3d12, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          compute::Transition(dispatch.commands, prev_history, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          compute::Transition(dispatch.commands, next_history, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          const UINT first = frame.Allocate(5u);
+          runtime.bridge->device12->CreateShaderResourceView(evaluation.depth, nullptr, frame.Cpu(first));
+          runtime.bridge->device12->CreateShaderResourceView(evaluation.motion, nullptr, frame.Cpu(first + 1u));
+          runtime.bridge->device12->CreateShaderResourceView(prev_history, nullptr, frame.Cpu(first + 2u));
+          runtime.bridge->device12->CreateUnorderedAccessView(aligned_depth_d3d12, nullptr, nullptr, frame.Cpu(first + 3u));
+          runtime.bridge->device12->CreateUnorderedAccessView(next_history, nullptr, nullptr, frame.Cpu(first + 4u));
+          runtime.temporal_depth.Bind(dispatch.commands, frame, first);
+          dispatch.commands->SetComputeRootConstantBufferView(1u, depth_constants_address);
+          dispatch.commands->Dispatch((inputs.output.width + 7u) / 8u, (inputs.output.height + 7u) / 8u, 1u);
+          dispatch.Mark("temporal depth");
+          compute::Transition(dispatch.commands, aligned_depth_d3d12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+          compute::Transition(dispatch.commands, prev_history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+          compute::Transition(dispatch.commands, next_history, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+          rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_aligned_depth", aligned_depth_d3d12, D3D12_RESOURCE_STATE_COMMON);
+        }
         // Shared resources always return to COMMON before D3D11 resumes.
         compute::Transition(dispatch.commands, dispatch.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug, evaluation.exposure}) {
@@ -450,6 +521,12 @@ template <typename Record>
     if (logging::ShouldLogFrame(state::CurrentFrameToken(), last_rejection_log)) {
       logging::Warn("reconstruction submission rejected scene=", inputs.camera.scene, " reason=", runtime.bridge->rejection);
     }
+  }
+  if (succeeded && aligned_depth_d3d12 != nullptr) {
+    runtime.depth_history_slot ^= 1u;
+    runtime.depth_history_valid = true;
+  } else {
+    runtime.depth_history_valid = false;
   }
   return succeeded;
 }

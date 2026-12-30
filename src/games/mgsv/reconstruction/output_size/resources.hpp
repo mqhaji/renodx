@@ -403,12 +403,15 @@ struct Output {
     auto depth_description = description;
     depth_description.Format = DXGI_FORMAT_R32_FLOAT;
     depth_description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    depth_description.MiscFlags = 0u;
+    depth_description.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
     if (FAILED(native_device->CreateTexture2D(&depth_description, nullptr, &aligned_depth))
         || FAILED(native_device->CreateShaderResourceView(aligned_depth.Get(), nullptr, &aligned_depth_view))
         || FAILED(native_device->CreateUnorderedAccessView(aligned_depth.Get(), nullptr, &aligned_depth_uav))) {
       throw std::runtime_error("MGSV output geometry depth allocation failed");
     }
+    target.aligned_depth = {reinterpret_cast<uint64_t>(aligned_depth.Get())};
+    target.aligned_depth_shared = rendering::ExportTexture(aligned_depth.Get());
+    if (target.aligned_depth_shared == nullptr) throw std::runtime_error("MGSV shared output geometry depth export failed");
     // Depth association comes from an actual target binding, not a size guess.
     const auto scene_depth = ReadSceneDepth(source.Get());
     if (scene_depth == nullptr) return;
@@ -518,8 +521,9 @@ struct Output {
   // Called on the immediate context after the game's commands before the cut
   // have run. Depth and stencil are rebuilt on every replay because they come
   // from this frame's GPU data, which CPU recording cannot fill in ahead of time.
-  bool PrepareDepth(ID3D11DeviceContext* context, float jitter_x, float jitter_y, float post_exposure_scale = 1.f) const {
-    if (!IsScaled()) return true;
+  bool PrepareDepth(ID3D11DeviceContext* context, float jitter_x, float jitter_y, float post_exposure_scale = 1.f,
+                    bool update_ui_depth = true, bool fill_aligned_depth = true) const {
+    if (!IsScaled() || (!update_ui_depth && !fill_aligned_depth)) return true;
     const ContextScope restore(context, empty_state.Get());
     if (restore.saved == nullptr) {
       resolution::Fail("cannot preserve the output depth copy state");
@@ -531,7 +535,7 @@ struct Output {
                                             0u, std::bit_cast<uint32_t>(jitter_x), std::bit_cast<uint32_t>(jitter_y),
                                             std::bit_cast<uint32_t>(post_exposure_scale)};
     context->UpdateSubresource(copy_constants.Get(), 0u, nullptr, values.data(), 0u, 0u);
-    if (geometry_depth_view != nullptr) {
+    if (fill_aligned_depth && geometry_depth_view != nullptr) {
       context->CSSetShader(pipelines->align_depth_shader.Get(), nullptr, 0u);
       context->CSSetShaderResources(0u, 1u, geometry_depth_view.GetAddressOf());
       context->CSSetUnorderedAccessViews(0u, 1u, aligned_depth_uav.GetAddressOf(), nullptr);
@@ -539,7 +543,7 @@ struct Output {
       context->Dispatch((target.width + 7u) / 8u, (target.height + 7u) / 8u, 1u);
     }
     // Keep sampled geometry separate from the UI's depth and stencil tests.
-    if (native_depth == nullptr) return true;
+    if (!update_ui_depth || native_depth == nullptr) return true;
     context->CopyResource(depth_copy.Get(), native_depth.Get());
     if (stencil_view != nullptr) {
       // Stencil draws only write set bits; zero the others first.
