@@ -155,6 +155,23 @@ inline Json EngineState() {
       {"rectangle", state.presentation_rectangle},
       {"main_view", state.presentation_main_view},
   };
+  result["frame_state"] = {
+      {"valid", state.frame_state_valid},
+      {"camera_cut", state.frame_camera_cut},
+      {"loading", state.frame_loading},
+      {"title_screen", state.frame_title_screen},
+      {"demo_camera", state.frame_demo_camera},
+      {"faded_out", state.frame_faded_out},
+      {"fade_state", state.frame_fade_state},
+      {"pause_mask", state.frame_pause_mask},
+      {"mission", state.frame_mission},
+      {"active_camera", state.frame_active_camera},
+      {"cut_generation", state.frame_cut_generation},
+  };
+  result["render_targets"] = {
+      {"shareable_targets_created", state.shareable_targets_created},
+      {"fog_volume_cells", state.fog_volume_cells},
+  };
   return result;
 }
 

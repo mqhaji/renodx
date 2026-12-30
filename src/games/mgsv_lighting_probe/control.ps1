@@ -709,7 +709,7 @@ try {
                 for ($i = 0; $i -lt $modeKeys.Count; $i++) {
                     $k = $modeKeys[$i]
                     $map[$k] = [float]($entry[$i] -eq 'E')
-                    if (!$restoreSettings.ContainsKey($k) -and $null -ne $status.lighting.settings.$k) { $restoreSettings[$k] = [float]$status.lighting.settings.$k }
+                    if (!$restoreSettings.Contains($k) -and $null -ne $status.lighting.settings.$k) { $restoreSettings[$k] = [float]$status.lighting.settings.$k }
                 }
                 $plan += [ordered]@{ name = $entry; settings = $map }
             } elseif ($entry.Contains('=')) {
@@ -717,7 +717,7 @@ try {
                 $name = $entry.Substring(0, $eqIdx).Trim()
                 $map = Parse-SettingPairs ($entry.Substring($eqIdx + 1).Trim() -split ',')
                 foreach ($k in $map.Keys) {
-                    if (!$restoreSettings.ContainsKey($k) -and $null -ne $status.lighting.settings.$k) { $restoreSettings[$k] = [float]$status.lighting.settings.$k }
+                    if (!$restoreSettings.Contains($k) -and $null -ne $status.lighting.settings.$k) { $restoreSettings[$k] = [float]$status.lighting.settings.$k }
                 }
                 $namedDefs[$name] = $map
                 $plan += [ordered]@{ name = $name; settings = $map }
