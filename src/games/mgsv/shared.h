@@ -44,7 +44,7 @@ struct ShaderInjectData {
   float film_grain_strength;
   float motion_blur_strength;
   float fire_mode;         // 0 = Vanilla, 1 = Enhanced.
-  float frame_generation;  // 1 while frame generation shows generated frames.
+  float frame_generation;  // Total frames presented per game frame: 1 while off, 2+ while frame generation runs.
 
   // Temporal Anti-Aliasing.
   float reconstruction_mode;  // 0 = Off, 1 = Analytical TAA, 2 = FSR, 3 = NVIDIA DLSS.

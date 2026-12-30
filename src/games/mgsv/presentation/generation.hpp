@@ -32,8 +32,11 @@ inline std::atomic<const char*> unavailable_reason = nullptr;
 inline constexpr const char* NOT_STARTED = "Frame generation could not start. Check ReShade.log for the reason.";
 inline constexpr const char* STOPPED = "Frame generation stopped after an error. Check ReShade.log for the reason, then restart the game.";
 
-// Whether the last Present showed generated frames, for the motion blur.
+// Whether the last Present showed generated frames, and how many total frames
+// were presented per game frame (1 while off, 2+ while frame generation runs),
+// for the motion blur.
 inline std::atomic<bool> showing = false;
+inline std::atomic<uint32_t> presented_frames = 1u;
 
 // A scene's camera in world space, and whether the generator's history
 // continues into the scene.

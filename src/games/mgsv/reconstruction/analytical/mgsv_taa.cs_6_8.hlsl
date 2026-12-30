@@ -5,8 +5,8 @@
 // at native output size. Reads the linear color, motion, and depth that
 // prepare_reconstruction wrote, plus last frame's linear history. Writes the new
 // linear history and the game-encoded scene into the shared output, so this
-// method needs no separate encode pass. b0 (the shared preparation constants)
-// is bound but not read here.
+// method needs no separate encode pass. b0 supplies post_scene_exposure_scale
+// from the shared preparation constants.
 
 Texture2D<float4> current_color_texture : register(t0);
 Texture2D<float4> previous_history_texture : register(t1);
@@ -326,8 +326,10 @@ float ComputeHistoryBlend(float3 history_color, float3 clip_min, float3 clip_max
                        : 0.f.xxx;
   }
 
-  const float3 linear_output = exact_raw_current ? raw_current.rgb : output_color;
-  current_history_output[dispatch_thread_id.xy] = float4(max(0.f.xxx, linear_output), raw_current.a);
+  const float3 raw_linear_output = exact_raw_current ? raw_current.rgb : output_color;
+  const float3 linear_output = all(isfinite(raw_linear_output)) ? min(max(0.f.xxx, raw_linear_output), 65504.f) : 0.f.xxx;
+  const float safe_alpha = isfinite(raw_current.a) ? raw_current.a : 0.f;
+  current_history_output[dispatch_thread_id.xy] = float4(linear_output, safe_alpha);
   const float exposure_scale = (diagnostic_view >= 2.5f ? 1.f : post_scene_exposure_scale);
-  encoded_scene_output[dispatch_thread_id.xy] = float4(EncodeSceneColor(linear_output * exposure_scale), raw_current.a);
+  encoded_scene_output[dispatch_thread_id.xy] = float4(EncodeSceneColor(linear_output * exposure_scale), safe_alpha);
 }

@@ -52,11 +52,35 @@ inline constexpr UINT SEA_SHADOW_TEXELS = 1024u;
 // hundreds that follow. reads_scene_depth: whether the draw's shader does; the
 // far sea's does not.
 inline bool OnOceanDraw(reshade::api::command_list* cmd_list, bool reads_scene_depth) {
-  if (!enhanced.load(std::memory_order_acquire)) return true;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   auto* list_state = cmd_list->get_private_data<ListState>();
   const auto owner = engine::views::GetScope().owner;
-  if (list_state == nullptr || !engine::views::IsPresentedMainView(owner)) {
+  const bool presented_main_view = list_state != nullptr && engine::views::IsPresentedMainView(owner);
+  // Record ocean reverse-Z depth whenever reconstruction is on, even on
+  // Vanilla Water, so upscalers and frame generation do not see depth 0.0.
+  if (presented_main_view && reconstruction::state::IsEnabled()) {
+    if (list_state->ocean_record_scene != owner.scene) {
+      list_state->ocean_record_scene = owner.scene;
+      list_state->ocean_record_output.Reset();
+      Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
+      context->OMGetRenderTargets(1u, &target, nullptr);
+      if (target != nullptr) {
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        target->GetResource(&resource);
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        if (SUCCEEDED(resource.As(&texture))) {
+          D3D11_TEXTURE2D_DESC description = {};
+          texture->GetDesc(&description);
+          Microsoft::WRL::ComPtr<ID3D11Device> device;
+          context->GetDevice(&device);
+          list_state->ocean_record_output = EnsureSurfaceRecord(device.Get(), context, description.Width, description.Height, false);
+        }
+      }
+    }
+    BindSurfaceRecord(context, list_state->ocean_record_output.Get());
+  }
+  if (!enhanced.load(std::memory_order_acquire)) return true;
+  if (!presented_main_view) {
     BindAddedInputs(context, {});
     return true;
   }

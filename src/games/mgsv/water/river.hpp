@@ -145,27 +145,8 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
     context->GetDevice(&device);
   }
   if (first_draw && reconstruction::state::IsEnabled()) {
-    bool record_created = false;
-    {
-      const std::unique_lock lock(rendering::surface_record::state.mutex);
-      // Setting Water to Vanilla since the check above has released the record.
-      if (!enhanced.load(std::memory_order_acquire)) return;
-      if (rendering::surface_record::state.width != depth_description.Width || rendering::surface_record::state.height != depth_description.Height) {
-        rendering::surface_record::state.width = depth_description.Width;
-        rendering::surface_record::state.height = depth_description.Height;
-        record_created = rendering::d3d11_resources::CreateImage(device.Get(), depth_description.Width, depth_description.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, &rendering::surface_record::state.image);
-        if (!record_created) {
-          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the surface record; flowing water keeps motion vectors that say it is still.");
-        }
-      }
-      list_state->record_output = rendering::surface_record::state.image.output;
-    }
-    // A new texture's contents are undefined, and Present clears only from the
-    // next frame on.
-    if (record_created) {
-      const std::array<float, 4> no_water = {};
-      context->ClearUnorderedAccessViewFloat(list_state->record_output.Get(), no_water.data());
-    }
+    list_state->record_output = EnsureSurfaceRecord(device.Get(), context, depth_description.Width, depth_description.Height, true);
+    if (!enhanced.load(std::memory_order_acquire)) return;
   }
   if (first_draw) {
     Microsoft::WRL::ComPtr<ID3D11Buffer> river_frame;
@@ -204,18 +185,7 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
     }
   }
   if (list_state->record_output != nullptr) {
-    std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
-    context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
-    const bool slot_free = std::ranges::all_of(targets.begin() + SURFACE_RECORD_SLOT, targets.end(), [](const auto* target) { return target == nullptr; });
-    for (auto* target : targets) {
-      if (target != nullptr) {
-        target->Release();
-      }
-    }
-    if (slot_free) {
-      context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, list_state->record_output.GetAddressOf(), nullptr);
-      record_bound = true;
-    }
+    BindSurfaceRecord(context, list_state->record_output.Get());
   }
   if (first_draw) {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;

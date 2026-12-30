@@ -261,7 +261,8 @@ void OnPresent(
     reconstruction_enabled = shader_injection.reconstruction_mode != 0.f;
     tone_map_renodx = shader_injection.tone_map_type != 0.f;
     bloom_fft = tone_map_renodx && shader_injection.bloom_type >= 0.5f
-                && shader_injection.bloom_strength > 0.f && reconstruction_enabled;
+                && shader_injection.bloom_strength > 0.f && reconstruction_enabled
+                && shader_injection.d3d12_shaders_available >= 0.5f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
     // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
@@ -397,7 +398,7 @@ void OnPresent(
     const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
     shader_injection.shadow_noise_frame = static_cast<float>(shadow_noise_frame & 31u);
     shader_injection.sun_beam_share = sun_beam_share;
-    shader_injection.frame_generation = (mgsv::presentation::showing.load(std::memory_order_relaxed) ? 1.f : 0.f);
+    shader_injection.frame_generation = static_cast<float>(std::max(mgsv::presentation::presented_frames.load(std::memory_order_relaxed), 1u));
     if (exposure_active && exposure_record.active && exposure_record.post_scale > 0.f) {
       shader_injection.post_scene_exposure_scale = exposure_record.post_scale;
       shader_injection.true_exposure = exposure_record.true_exposure;

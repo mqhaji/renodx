@@ -30,6 +30,7 @@
 #include <embed/temporal_depth.h>
 
 #include "../engine/exposure.hpp"
+#include "../engine/frame_state.hpp"
 #include "../engine/post_filter.hpp"
 #include "../engine/river_scroll.hpp"
 #include "../postprocess/bloom/fft.hpp"
@@ -334,6 +335,16 @@ template <typename Record>
   runtime.has_exposure_history = true;
   runtime.last_exposure_active = exposure_record.active;
   runtime.last_exposure_scale = post_scene_exposure_scale;
+  // Water's surface record holds both ocean/river depth and river pattern
+  // flow. Always bind it when the size matches so ocean and paused-river depth
+  // remain valid; gate only the flow delta on pause state and scroll updates.
+  uint64_t river_scroll_updates = 0u;
+  {
+    const std::shared_lock lock(engine::river_scroll::history.mutex);
+    river_scroll_updates = engine::river_scroll::history.updates;
+  }
+  runtime.river_scroll_pauses = (std::exchange(runtime.river_scroll_updates, river_scroll_updates) != river_scroll_updates ? 0u : std::min(runtime.river_scroll_pauses + 1u, 2u));
+  const bool surface_flow_valid = (engine::frame_state::Get().pause_mask == 0u && runtime.river_scroll_pauses < 2u);
   const PrepareConstants constants = {
       .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
       .camera_reprojection_valid = (!reset && inputs.camera.camera_reprojection_valid ? 1.f : 0.f),
@@ -342,6 +353,7 @@ template <typename Record>
       .reciprocal_render_size = {1.f / static_cast<float>(inputs.render_width), 1.f / static_cast<float>(inputs.render_height)},
       .current_to_previous_clip = inputs.camera.current_to_previous_clip,
       .post_scene_exposure_scale = post_scene_exposure_scale,
+      .surface_flow_valid = (surface_flow_valid ? 1.f : 0.f),
   };
   // The preparation shader writes straight into the shared textures; there is
   // no extra copy.
@@ -349,19 +361,8 @@ template <typename Record>
   Check(context->Map(runtime.constants.Get(), 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped), "Map reconstruction constants");
   std::memcpy(mapped.pData, &constants, sizeof(constants));
   context->Unmap(runtime.constants.Get(), 0u);
-  // Water's surface record, when the river draws wrote one at this size while
-  // the engine scrolls the rivers: while the game is paused the draws' offsets
-  // still match the last steps, and still water would be given their flow.
-  // The engine scrolls on another thread, so one preparation can see no
-  // update and the next one two; only two in a row without one mean a pause.
-  uint64_t river_scroll_updates = 0u;
-  {
-    const std::shared_lock lock(engine::river_scroll::history.mutex);
-    river_scroll_updates = engine::river_scroll::history.updates;
-  }
-  runtime.river_scroll_pauses = (std::exchange(runtime.river_scroll_updates, river_scroll_updates) != river_scroll_updates ? 0u : std::min(runtime.river_scroll_pauses + 1u, 2u));
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> surface_record;
-  if (runtime.river_scroll_pauses < 2u) {
+  {
     const std::shared_lock lock(rendering::surface_record::state.mutex);
     if (rendering::surface_record::state.width == width && rendering::surface_record::state.height == height) {
       surface_record = rendering::surface_record::state.image.input;

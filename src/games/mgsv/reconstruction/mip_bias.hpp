@@ -224,7 +224,7 @@ inline void OnBindPipeline(reshade::api::command_list* command_list, reshade::ap
   auto* data = command_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
   uint16_t mask = 0u;
-  if (stages == reshade::api::pipeline_stage::pixel_shader && pipeline.handle != 0u) {
+  if (pipeline.handle != 0u) {
     auto* object = reinterpret_cast<ID3D11DeviceChild*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
     UINT bytes = sizeof(mask);
     if (FAILED(object->GetPrivateData(AUTOMATIC_MIP_SAMPLERS_GUID, &bytes, &mask)) || bytes != sizeof(mask)) {

@@ -14,7 +14,8 @@ cbuffer ReconstructionPrepareConstants : register(b0) {
   float4 current_to_previous_clip_row_2;
   float4 current_to_previous_clip_row_3;
   float post_scene_exposure_scale;
-  float3 prepare_padding;
+  float surface_flow_valid;
+  float2 prepare_padding;
 };
 
 #endif  // SRC_GAMES_MGSV_RECONSTRUCTION_PREPARE_CONSTANTS_HLSLI_

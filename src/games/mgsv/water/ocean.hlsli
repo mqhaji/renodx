@@ -92,13 +92,18 @@ Texture2D<float4> foam_texture : register(t5);
 // Bound on Enhanced only (SEA_SHADOW in state.hpp): the structures' shadow, how
 // far toward the sun the last thing in its way is (panorama_shadow.cs_5_0.hlsl).
 Texture2D<float> sea_shadow : register(t21);
+// After the shader's two outputs (surface_record.hpp): records ocean reverse-Z
+// depth whenever temporal reconstruction is enabled.
+RWTexture2D<float4> surface_record : register(u2);
 
 // ReconstructViewZFromPrimitiveDepthTexture: the scene's view depth at a uv.
 float SceneViewZ(float2 uv) {
   return g_psScene.m_projectionParam.z / (depth_texture.Sample(g_samplerPoint_Clamp, uv).x - g_psScene.m_projectionParam.w);
 }
 
-// NCalculate and the nodes that feed it.
+// NCalculate and the nodes that feed it. Early depth testing guarantees
+// occluded ocean pixels never overwrite surface_record behind foreground geometry.
+[earlydepthstencil]
 void main(
     float4 position: SV_Position,
     // The patch's uv, and in z the surface's view depth.
@@ -462,6 +467,9 @@ void main(
 #endif
   output0 = float4(lit * alpha, alpha);
   output1 = output0;
+  if (alpha > 0.5f) {
+    surface_record[uint2(position.xy)] = float4(0.0f, 0.0f, position.z, 1.0f);
+  }
 }
 
 #endif  // SRC_GAMES_MGSV_WATER_OCEAN_HLSLI_

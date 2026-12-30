@@ -31,9 +31,15 @@ RWTexture2D<float4> motion_debug_output : register(u3);
   // Decode once while writing the shared input. Alpha is the game's current
   // highlight mask, not color; DoF needs it unchanged after reconstruction.
   const float4 encoded = encoded_color_texture.Load(int3(pixel, 0));
-  linear_color_output[pixel] = float4(min(renodx::color::srgb::Decode(max(0.f.xxx, encoded.rgb)), 65504.f), encoded.a);
+  const float3 safe_encoded = all(isfinite(encoded.rgb)) ? max(0.f.xxx, encoded.rgb) : 0.f.xxx;
+  linear_color_output[pixel] = float4(min(renodx::color::srgb::Decode(safe_encoded), 65504.f), isfinite(encoded.a) ? encoded.a : 0.f);
   const float depth = depth_texture.Load(int3(pixel, 0));
-  depth_output[pixel] = depth;
+  const float4 water = surface_record_texture.Load(int3(pixel, 0));
+  const bool on_water = water.a > 0.5f;
+  // Water writes no hardware depth: write the surface's reverse-Z depth so
+  // upscalers, frame generation, and temporal depth see water instead of the
+  // bed or sky plane behind it.
+  depth_output[pixel] = (on_water ? water.b : depth);
 
   const float2 native_velocity = MotionPixels(native_velocity_texture.Load(int3(pixel, 0))) * reciprocal_render_size;
   // The engine's velocity passes draw with the jittered projection, so both
@@ -43,9 +49,7 @@ RWTexture2D<float4> motion_debug_output : register(u3);
   // Static pixels use camera motion from depth and the unjittered camera
   // matrices when camera history is valid, and the game's motion otherwise.
   // Water writes no depth: its pixels move as its surface does, at the
-  // surface's depth and with the flow of its pattern.
-  const float4 water = surface_record_texture.Load(int3(pixel, 0));
-  const bool on_water = water.a > 0.5f;
+  // surface's depth and with the flow of its pattern when unpaused.
   float2 camera_velocity = unjittered_native_velocity;
   if (camera_reprojection_valid > 0.f) {
     if (!GetCameraVelocity(uv, (on_water ? water.b : depth), current_jitter_uv,
@@ -60,8 +64,8 @@ RWTexture2D<float4> motion_debug_output : register(u3);
   // survive. It comes from the object image, because the combined image holds
   // the sprint blur effect's motion instead while that effect draws.
   const float2 object_velocity = MotionPixels(object_sample) * reciprocal_render_size - current_jitter_uv;
-  const float2 surface_velocity = camera_velocity + (on_water ? water.rg * reciprocal_render_size : 0.f.xx);
+  const float2 surface_velocity = camera_velocity + ((on_water && surface_flow_valid > 0.5f) ? water.rg * reciprocal_render_size : 0.f.xx);
   const float2 velocity = (object_sample.r > 0.5f ? object_velocity : surface_velocity);
   // All consumers receive a previous-minus-current UV delta with jitter removed.
-  motion_vector_output[pixel] = -velocity;
+  motion_vector_output[pixel] = all(isfinite(velocity)) ? -velocity : 0.f.xx;
 }

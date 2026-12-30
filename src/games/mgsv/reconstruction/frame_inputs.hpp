@@ -34,7 +34,8 @@ struct alignas(16) PrepareConstants {
   std::array<float, 2> reciprocal_render_size = {};
   std::array<float, 16> current_to_previous_clip = {};
   float post_scene_exposure_scale = 1.f;
-  std::array<float, 3> padding = {};
+  float surface_flow_valid = 0.f;
+  std::array<float, 2> padding = {};
 };
 
 static_assert(sizeof(PrepareConstants) == 112u, "Reconstruction input constants must occupy seven 16-byte registers");

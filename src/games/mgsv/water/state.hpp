@@ -124,10 +124,12 @@ struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> panorama_input;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> river_frame_input;
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
-  // The ocean draws' added inputs, and the view builds they and the structures'
-  // shadow among them were found for.
+  // The ocean draws' added inputs, and the view builds they, the structures'
+  // shadow, and the surface record were found for.
   uint64_t ocean_scene = 0u;
   uint64_t ocean_panorama_scene = 0u;
+  uint64_t ocean_record_scene = 0u;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ocean_record_output;
   AddedInputs ocean_inputs;
 };
 
@@ -236,10 +238,57 @@ inline void BindAddedInputs(ID3D11DeviceContext* context, const AddedInputs& inp
   displaced_inputs.Replace(context, bound);
 }
 
+// Creates or reuses the shared FP32 water surface record at render size.
+inline Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> EnsureSurfaceRecord(
+    ID3D11Device* device, ID3D11DeviceContext* context, UINT width, UINT height, bool require_enhanced) {
+  if (device == nullptr || context == nullptr || width == 0u || height == 0u) return nullptr;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> record_output;
+  bool record_created = false;
+  {
+    const std::unique_lock lock(rendering::surface_record::state.mutex);
+    if (require_enhanced && !enhanced.load(std::memory_order_acquire)) return nullptr;
+    if (rendering::surface_record::state.width != width || rendering::surface_record::state.height != height) {
+      rendering::surface_record::state.width = width;
+      rendering::surface_record::state.height = height;
+      // FP32 preserves reverse-Z depth precision for distant ocean surfaces.
+      record_created = rendering::d3d11_resources::CreateImage(device, width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, &rendering::surface_record::state.image);
+      if (!record_created) {
+        reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the surface record; water leaves depth and flow unset for reconstruction.");
+      }
+    }
+    record_output = rendering::surface_record::state.image.output;
+  }
+  // A new texture's contents are undefined, and Present clears only from the
+  // next frame on.
+  if (record_created && record_output != nullptr) {
+    const std::array<float, 4> no_water = {};
+    context->ClearUnorderedAccessViewFloat(record_output.Get(), no_water.data());
+  }
+  return record_output;
+}
+
+inline void BindSurfaceRecord(ID3D11DeviceContext* context, ID3D11UnorderedAccessView* record_output) {
+  if (context == nullptr || record_output == nullptr) return;
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+  const bool slot_free = std::ranges::all_of(targets.begin() + SURFACE_RECORD_SLOT, targets.end(), [](const auto* target) { return target == nullptr; });
+  for (auto* target : targets) {
+    if (target != nullptr) {
+      target->Release();
+    }
+  }
+  if (slot_free) {
+    context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, &record_output, nullptr);
+    record_bound = true;
+  }
+}
+
 inline void OnWaterDrawn(reshade::api::command_list* cmd_list) {
-  if (!displaced_inputs.active) return;
+  if (!displaced_inputs.active && !record_bound) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
-  displaced_inputs.Restore(context);
+  if (displaced_inputs.active) {
+    displaced_inputs.Restore(context);
+  }
   if (record_bound) {
     ID3D11UnorderedAccessView* const no_output = nullptr;
     context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, &no_output, nullptr);

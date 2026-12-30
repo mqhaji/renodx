@@ -37,6 +37,7 @@ RWTexture2D<float2> output_depth_history : register(u1);
   float d_min = 3.4e38f;
   float d_max = -1.0f;
   int2 cur_px = center_px;
+  int2 fg_px = center_px;
   float cur_depth = 0.0f;
   float cur_dist = 3.4e38f;
 
@@ -47,7 +48,10 @@ RWTexture2D<float2> output_depth_history : register(u1);
       const float d = current_depth.Load(int3(px, 0));
       depths[idx] = d;
       d_min = min(d_min, d);
-      d_max = max(d_max, d);
+      if (d > d_max) {
+        d_max = d;
+        fg_px = px;
+      }
       const float2 sample_out_pos = ((float2(px) + 0.5f) * inv_render - current_jitter_uv) * float2(output_size);
       const float dist = length(sample_out_pos - out_center);
       if (dist < cur_dist) {
@@ -62,7 +66,9 @@ RWTexture2D<float2> output_depth_history : register(u1);
   float chosen_error = cur_dist;
 
   if ((d_max - d_min) > d_max * 0.02f + 1.0e-6f && history_valid != 0u) {
-    const float2 mv = motion_vectors.Load(int3(cur_px, 0));
+    // Reproject along the foreground surface (largest reverse-Z depth) so
+    // silhouettes follow the occluder instead of background motion.
+    const float2 mv = motion_vectors.Load(int3(fg_px, 0));
     const float2 prev_uv = output_uv + mv;
     if (all(prev_uv >= 0.0f) && all(prev_uv < 1.0f)) {
       const float2 prev_pos = prev_uv * float2(output_size);

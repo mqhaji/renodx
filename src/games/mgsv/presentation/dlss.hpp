@@ -258,6 +258,7 @@ struct Generator {
   void Fail(const std::exception& error) {
     unavailable_reason.store(STOPPED, std::memory_order_release);
     showing.store(false, std::memory_order_relaxed);
+    presented_frames.store(1u, std::memory_order_relaxed);
     telemetry.on.store(false, std::memory_order_relaxed);
     telemetry.frames_presented.store(0u, std::memory_order_relaxed);
     reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: DLSS frame generation failed and is off until the game restarts: ") + error.what()).c_str());
@@ -389,7 +390,9 @@ struct Generator {
       telemetry.vsync_supported.store(state.bIsVsyncSupportAvailable == sl::Boolean::eTrue, std::memory_order_relaxed);
       telemetry.min_size.store(min_size, std::memory_order_relaxed);
       // Auto and Dynamic can show the game's frame alone.
-      showing.store(options.on && state.numFramesActuallyPresented > 1u, std::memory_order_relaxed);
+      const uint32_t total_frames = (options.on && state.numFramesActuallyPresented > 1u) ? state.numFramesActuallyPresented : 1u;
+      showing.store(total_frames > 1u, std::memory_order_relaxed);
+      presented_frames.store(total_frames, std::memory_order_relaxed);
       // NVIDIA's guide asks to turn generation off at any status but OK. A
       // swap chain too small pauses it until a resize. Another status can
       // last a frame or two after Reflex or generation changes; one that
@@ -431,6 +434,7 @@ struct Generator {
     too_small = false;
     failing_presents = 0u;
     showing.store(false, std::memory_order_relaxed);
+    presented_frames.store(1u, std::memory_order_relaxed);
     history.prepared = false;
     last_constants_frame = 0u;
     if (!started || !options_set) return;
@@ -449,6 +453,8 @@ struct Generator {
   // device is.
   void Shutdown() {
     if (!std::exchange(started, false)) return;
+    showing.store(false, std::memory_order_relaxed);
+    presented_frames.store(1u, std::memory_order_relaxed);
     telemetry.started.store(false, std::memory_order_relaxed);
     telemetry.on.store(false, std::memory_order_relaxed);
     telemetry.frames_presented.store(0u, std::memory_order_relaxed);

@@ -9,12 +9,13 @@
 #include "d3d11_resources.hpp"
 
 // What water leaves for temporal reconstruction, which otherwise sees only the
-// bed under it: an image at the scene's render size that the river draws write
-// on Enhanced (water/river.hpp, river.hlsli) and input preparation reads
-// (reconstruction/d3d12.hpp). Red and green hold how far the surface's pattern
-// moved on screen over the frame, in render pixels (current minus previous, y
-// down); blue the surface's raw depth; alpha is 1 where water drew. Present
-// clears it.
+// bed or sky plane behind it: an FP32 image at the scene's render size that
+// river draws (water/river.hpp, river.hlsli, on Enhanced) and Fourier ocean
+// draws (water/ocean.hpp, ocean.hlsli, whenever reconstruction is on) write,
+// and input preparation reads (reconstruction/d3d12.hpp). Red and green hold
+// how far the surface's pattern moved on screen over the frame, in render
+// pixels (current minus previous, y down); blue the surface's raw depth in full
+// float precision; alpha is 1 where water drew. Present clears it.
 namespace mgsv::rendering::surface_record {
 
 struct State {

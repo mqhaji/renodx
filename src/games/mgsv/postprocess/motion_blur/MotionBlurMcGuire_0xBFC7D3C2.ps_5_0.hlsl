@@ -29,10 +29,9 @@ void main(
   const float2 uv = ViewToTextureCoordinate(texcoord);
   const float blur_scale = g_psObject.m_localParam[0].z;
   // The strength setting scales only this pass's blur radius; the motion vectors
-  // that temporal passes read are unchanged. Frame generation shows each frame
-  // for a fraction of the time, so the blur is halved while it does, as
-  // NVIDIA's DLSS Frame Generation guide asks.
-  const float blur_factor = CUSTOM_MOTION_BLUR_STRENGTH * (CUSTOM_FRAME_GENERATION >= 0.5 ? 0.5 : 1.0);
+  // that temporal passes read are unchanged. Frame generation presents N frames
+  // per game frame, so scale the shutter by 1/N while it runs.
+  const float blur_factor = CUSTOM_MOTION_BLUR_STRENGTH * rcp(max(CUSTOM_FRAME_GENERATION, 1.0));
   const float shutter = g_psObject.m_localParam[0].w * blur_factor;
   const float2 velocity_to_pixels = shutter * 64.0 * g_psObject.m_localParam[0].xy;
   const float4 baked = inVelocityDepth.SampleLevel(g_samplerPoint_Clamp, uv, 0.0);

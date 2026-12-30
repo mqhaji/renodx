@@ -134,6 +134,7 @@ struct Generator {
   // for them.
   void Stop(IDXGISwapChain4* swap_chain) {
     showing.store(false, std::memory_order_relaxed);
+    presented_frames.store(1u, std::memory_order_relaxed);
     if (context == nullptr) return;
     const ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 wait = {.header = {.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12}};
     CheckFsr(library.dispatch(&swap_chain_context, &wait.header), "Wait for the FSR swap chain's frames");
@@ -227,6 +228,7 @@ struct Generator {
       };
       CheckFsr(library.configure(&context, &configuration.header), "Configure FSR frame generation");
       showing.store(wanted, std::memory_order_relaxed);
+      presented_frames.store(wanted ? 2u : 1u, std::memory_order_relaxed);
       // A frame without a scene (a replayed list, a loading screen) turns
       // generation off; the log shows how a session starts, not every change.
       if (std::exchange(generating, wanted) != wanted && ++changes <= 16u) {
@@ -275,6 +277,7 @@ struct Generator {
       // until the swap chain is released: the list may hold its commands.
       unavailable_reason.store(STOPPED, std::memory_order_release);
       showing.store(false, std::memory_order_relaxed);
+      presented_frames.store(1u, std::memory_order_relaxed);
       reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: FSR frame generation failed and is off until the game restarts: ") + error.what()).c_str());
       if (context != nullptr) {
         static_cast<void>(Disable(swap_chain));
