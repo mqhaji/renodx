@@ -414,17 +414,18 @@ void main(
       uint2 pyramid_size;
       uint pyramid_levels;
       depth_pyramid.GetDimensions(0u, pyramid_size.x, pyramid_size.y, pyramid_levels);
-      const float3 macro_normal = normalize(float3(sea_slope.x * 0.15, 1.0, sea_slope.y * 0.15));
+      const float3 macro_normal = normalize(float3(sea_slope.x * 0.06, 1.0, sea_slope.y * 0.06));
       float3 macro_mirror = reflect(eye_direction, macro_normal);
       macro_mirror.y = max(macro_mirror.y, 0.01);
       const float3 origin_view = mul(float4(world_position.xyz - g_psScene.m_eyepos.xyz, 0.0), g_psScene.m_view).xyz;
       const float3 dir_view = mul(float4(macro_mirror, 0.0), g_psScene.m_view).xyz;
       const float4 start_clip = mul(float4(origin_view, 1.0), g_psScene.m_projection);
       const float4 dir_clip = mul(float4(dir_view, 0.0), g_psScene.m_projection);
+      const float ray_dir_fade = smoothstep(-0.05, 0.35, dir_clip.w);
       const float near_depth = g_psScene.m_projectionParam.z / (1.0 - g_psScene.m_projectionParam.w);
       float ray_length = 2500.0;
       if (dir_clip.w < 0.0) ray_length = min(ray_length, (start_clip.w - near_depth * 1.01) / -dir_clip.w);
-      if (ray_length > 0.0 && start_clip.w > 0.0) {
+      if (ray_dir_fade > 1e-4 && ray_length > 0.0 && start_clip.w > 0.0) {
         const float4 end_clip = start_clip + dir_clip * ray_length;
         DepthTraceRay ray;
         ray.size = g_psSystem.m_renderInfo.xy;
@@ -434,10 +435,10 @@ void main(
         ray.inverse_end = 1.0 / end_clip.w;
         ray.grid = int2(grid);
         ray.maximum_level = all(pyramid_size == max(grid >> 1u, 1u)) ? int(pyramid_levels) : 0;
-        ray.maximum_steps = 64u;
+        ray.maximum_steps = 80u;
         ray.depth_scale = g_psScene.m_projectionParam.z;
         ray.depth_offset = g_psScene.m_projectionParam.w;
-        ray.thickness = 0.25;
+        ray.thickness = 0.45;
         ray.footprint = 1.0 + 2.0 / (ray.size.y * abs(g_psScene.m_projection[1][1]));
         ray.receiver = int2(position.xy);
         DepthTraceResult trace_result;
@@ -446,8 +447,10 @@ void main(
           const float2 hit_clip = ScreenToClipCoordinate(trace_result.position - 0.5) - g_psScene.m_cameraCenterOffset.xy;
           const float3 hit_view_pos = ReconstructViewPos2(hit_clip, trace_result.raw_depth, g_psScene.m_projectionParam);
           const float3 hit_world_pos = g_psScene.m_eyepos.xyz + RotateToWorld(hit_view_pos);
-          const bool valid_hit = (hit_view_z >= view_z - 0.5) && !(hit_view_z < 12.0 && hit_world_pos.y > world_position.y + 3.0);
-          if (valid_hit) {
+          const float depth_order_fade = smoothstep(view_z - 1.0, view_z + 1.5, hit_view_z);
+          const float near_railing_fade = max(smoothstep(8.0, 15.0, hit_view_z), 1.0 - smoothstep(2.0, 4.5, hit_world_pos.y - world_position.y));
+          const float hit_validity = depth_order_fade * near_railing_fade;
+          if (hit_validity > 1e-4) {
             const float hit_distance = length(hit_world_pos - world_position.xyz);
             const float2 slope_delta = sea_slope - macro_normal.xz;
             const float perturb_scale = saturate(hit_distance / max(view_z, 10.0));
@@ -473,9 +476,16 @@ void main(
               const float fog_ext = (view_z > 1.0 && fog.a > 1e-4 && fog.a < 0.999) ? pow(saturate(fog.a), hit_distance / view_z) : 1.0;
               const float3 sky_avg = reflected / max(reflectance, 1e-4);
               hit_radiance = lerp(sky_avg, hit_radiance, fog_ext);
-              const float edge_y = smoothstep(0.0, 0.18 * ray.size.y, trace_result.position.y);
-              const float edge_x = smoothstep(0.0, 0.10 * ray.size.x, min(trace_result.position.x, ray.size.x - trace_result.position.x));
-              const float hit_confidence = edge_y * edge_x * sampled_alpha;
+              const float top_y = min(trace_result.position.y, sample_px.y);
+              const float bottom_y = min(ray.size.y - trace_result.position.y, ray.size.y - sample_px.y);
+              const float side_x = min(min(trace_result.position.x, ray.size.x - trace_result.position.x),
+                                       min(sample_px.x, ray.size.x - sample_px.x));
+              const float edge_top = smoothstep(0.0, 0.24 * ray.size.y, top_y);
+              const float edge_bottom = smoothstep(0.0, 0.10 * ray.size.y, bottom_y);
+              const float edge_x = smoothstep(0.0, 0.12 * ray.size.x, side_x);
+              const float edge_fade = edge_top * edge_bottom * edge_x;
+              const float silhouette_alpha = sampled_alpha * smoothstep(0.05, 0.55, sampled_alpha);
+              const float hit_confidence = edge_fade * ray_dir_fade * hit_validity * silhouette_alpha;
               debug_hit_confidence = hit_confidence;
               reflected = lerp(reflected, hit_radiance * reflectance, hit_confidence);
             }

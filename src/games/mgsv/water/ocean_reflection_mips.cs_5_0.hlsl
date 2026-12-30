@@ -19,8 +19,10 @@ RWTexture2D<float4> output_mip : register(u0);
 
 static const float MAX_REFLECTION_RADIANCE = 65000.0;
 static const float MIN_FOG_TRANSMITTANCE = 0.05;
-static const float NEAR_RAILING_MAX_Z = 12.0;
-static const float NEAR_RAILING_HEIGHT_ABOVE_SEA = 3.0;
+static const float NEAR_RAILING_FADE_START_Z = 8.0;
+static const float NEAR_RAILING_FADE_END_Z = 15.0;
+static const float NEAR_RAILING_HEIGHT_START = 2.0;
+static const float NEAR_RAILING_HEIGHT_END = 4.5;
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -57,9 +59,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float2 clip = ScreenToClipCoordinate(float2(x, y)) - g_psScene.m_cameraCenterOffset.xy;
         const float3 view_pos = ReconstructViewPos2(clip, raw_depth, g_psScene.m_projectionParam);
         const float world_y = g_psScene.m_eyepos.y + dot(g_psScene.m_view[1].xyz, view_pos);
-        // Reject near-camera railings and deck edges above the sea so they do
-        // not cast giant dark bars across distant ocean reflections.
-        if (view_z < NEAR_RAILING_MAX_Z && world_y > sea_y + NEAR_RAILING_HEIGHT_ABOVE_SEA) continue;
+        // Smoothly feather out near-camera railings and deck edges above the
+        // sea so they neither pop in/out nor cast dark bars across reflections.
+        const float near_railing_mask = smoothstep(NEAR_RAILING_FADE_START_Z, NEAR_RAILING_FADE_END_Z, view_z);
+        const float low_waterline_mask = 1.0 - smoothstep(NEAR_RAILING_HEIGHT_START, NEAR_RAILING_HEIGHT_END, world_y - sea_y);
+        const float sample_weight = max(near_railing_mask, low_waterline_mask);
+        if (sample_weight <= 1e-4) continue;
 
         const float3 encoded = max(scene_copy.Load(int3(x, y, 0)).rgb, 0.0);
         float3 radiance = renodx::color::srgb::Decode(encoded);
@@ -68,8 +73,8 @@ void main(uint3 id : SV_DispatchThreadID) {
           radiance = max(radiance - hit_fog.rgb, 0.0) / max(hit_fog.a, MIN_FOG_TRANSMITTANCE);
         }
         if (all(isfinite(radiance))) {
-          weighted_rgb += min(radiance, MAX_REFLECTION_RADIANCE);
-          weight_sum += 1.0;
+          weighted_rgb += min(radiance, MAX_REFLECTION_RADIANCE) * sample_weight;
+          weight_sum += sample_weight;
         }
       }
     }
