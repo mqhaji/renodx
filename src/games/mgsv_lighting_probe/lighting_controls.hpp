@@ -172,6 +172,11 @@ inline Json EngineState() {
       {"shareable_targets_created", state.shareable_targets_created},
       {"fog_volume_cells", state.fog_volume_cells},
   };
+  result["exposure"] = {
+      {"active", state.post_scene_exposure_active},
+      {"true_exposure", state.true_exposure},
+      {"scene_scale", state.scene_scale},
+  };
   return result;
 }
 
