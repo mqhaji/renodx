@@ -262,7 +262,16 @@ inline sl::Constants MakeConstants(const rendering::camera_state::CameraFrame& c
       clip_to_previous.m[row][column] = static_cast<double>(camera.current_to_previous_clip[(row * 4u) + column]);
     }
   }
-  const auto view_to_clip = rendering::camera_state::LoadColumnMajorMatrix(camera.projection.data());
+  auto view_to_clip = rendering::camera_state::LoadColumnMajorMatrix(camera.projection.data());
+  // MGSV mirrors X in its projection (projection[0] < 0), and GetPose negates
+  // cameraRight to form a screen-right orthonormal basis. Flip column 0 so
+  // cameraViewToClip and clipToCameraView match that basis while leaving
+  // clipToPrevClip unchanged.
+  if (camera.projection[0] < 0.f) {
+    for (uint32_t row = 0u; row < 4u; ++row) {
+      view_to_clip.m[row][0] = -view_to_clip.m[row][0];
+    }
+  }
   rendering::camera_state::Matrix4d clip_to_view;
   rendering::camera_state::Matrix4d previous_to_clip;
   if (!rendering::camera_state::Invert(view_to_clip, clip_to_view)) throw std::runtime_error("the camera's projection has no inverse");

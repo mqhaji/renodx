@@ -59,6 +59,8 @@ inline std::atomic<bool> logged_immediate_dispatch = false;
 // Set when scheduled work could not run as planned. The next Present turns
 // temporal reconstruction off.
 inline std::atomic<bool> submission_failure_pending = false;
+inline std::atomic<uint64_t> reprojection_invalidations = 0u;
+inline std::atomic<const char*> last_invalidation_reason = nullptr;
 
 // The first device seen becomes the reconstruction device; later calls succeed
 // only for that device.
@@ -154,13 +156,21 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
 
     // The engine's motion vectors lead back to the scene just before this one.
     // If a scene was skipped, start fresh history: the motion cannot span it.
-    camera.camera_reprojection_valid = previous.valid
-                                       && previous.owner_generation == camera.owner_generation
-                                       && previous.cut_generation == camera.cut_generation
-                                       && previous.reservation + 1u == camera.reservation
-                                       && previous.viewport_identity == camera.viewport_identity
-                                       && previous.camera_identity == camera.camera_identity
-                                       && previous.width == camera.width && previous.height == camera.height;
+    const char* invalid_reason = nullptr;
+    if (!previous.valid) {
+      invalid_reason = "no previous camera";
+    } else if (previous.owner_generation != camera.owner_generation) {
+      invalid_reason = "owner_generation changed";
+    } else if (previous.cut_generation != camera.cut_generation) {
+      invalid_reason = "cut_generation changed";
+    } else if (previous.reservation + 1u != camera.reservation) {
+      invalid_reason = "non-consecutive reservation";
+    } else if (previous.viewport_identity != camera.viewport_identity || previous.camera_identity != camera.camera_identity) {
+      invalid_reason = "viewport or camera changed";
+    } else if (previous.width != camera.width || previous.height != camera.height) {
+      invalid_reason = "render size changed";
+    }
+    camera.camera_reprojection_valid = (invalid_reason == nullptr);
     if (camera.camera_reprojection_valid) {
       // A cut starts fresh history for every method and for frame generation:
       // the frame before did not show the middle of this one, or the camera
@@ -175,7 +185,17 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
       }
       // The cosine of half the vertical field of view, from its tangent.
       const float tangent = camera.device_to_view_depth[3];
-      camera.camera_reprojection_valid = turn >= 1.f / std::sqrt(1.f + (tangent * tangent)) && moved <= 25.f;
+      if (turn < 1.f / std::sqrt(1.f + (tangent * tangent))) {
+        invalid_reason = "camera turn heuristic";
+      } else if (moved > 25.f) {
+        invalid_reason = "camera move heuristic";
+      }
+      camera.camera_reprojection_valid = (invalid_reason == nullptr);
+    }
+    if (invalid_reason != nullptr) {
+      reprojection_invalidations.fetch_add(1u, std::memory_order_relaxed);
+      last_invalidation_reason.store(invalid_reason, std::memory_order_relaxed);
+      dlss::last_reset_reason.store(invalid_reason, std::memory_order_relaxed);
     }
     camera.previous_jitter_uv_x = (camera.camera_reprojection_valid ? previous.jitter_uv_x : 0.f);
     camera.previous_jitter_uv_y = (camera.camera_reprojection_valid ? previous.jitter_uv_y : 0.f);

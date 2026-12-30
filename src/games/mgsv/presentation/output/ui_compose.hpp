@@ -81,6 +81,7 @@ class __declspec(uuid("449dfd55-75f1-404d-a465-70a9859ff3ba")) Outputs final : p
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
   Microsoft::WRL::ComPtr<ID3D11Buffer> settings;
   // DLSS Frame Generation's UI image, when the swap chain presents through it.
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> ui_image;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> ui_image_target;
 
  private:
@@ -145,17 +146,22 @@ inline Microsoft::WRL::ComPtr<Outputs> CreateOutputs(ID3D11Device* device, const
   const D3D11_BUFFER_DESC settings = {.ByteWidth = SETTINGS_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   check(device->CreateBuffer(&settings, nullptr, &outputs->settings), "create the copy of the GammaControl settings");
   if (ui_image != nullptr) {
+    outputs->ui_image = ui_image;
     check(device->CreateRenderTargetView(ui_image, nullptr, &outputs->ui_image_target), "create the UI image target");
   }
   return outputs;
 }
 
 inline constexpr GUID SCENE_WITHOUT_UI_GUID = {0x7e4d1f2a, 0x9c3b, 0x4a5e, {0x8b, 0x1d, 0x6f, 0x2c, 0x4a, 0x9e, 0x3b, 0x11}};
+inline constexpr GUID UI_IMAGE_GUID = {0x9d12e4b7, 0x5c38, 0x4b1a, {0x92, 0x4f, 0x6a, 0x8d, 0x3e, 0x1b, 0x7c, 0x22}};
 
 inline void Attach(ID3D11Resource* back_buffer, Outputs* outputs) {
   if (FAILED(back_buffer->SetPrivateDataInterface(__uuidof(Outputs), outputs))) throw std::runtime_error("attach the UI outputs to the back buffer");
   if (outputs != nullptr && outputs->scene != nullptr) {
     back_buffer->SetPrivateDataInterface(SCENE_WITHOUT_UI_GUID, outputs->scene.Get());
+  }
+  if (outputs != nullptr && outputs->ui_image != nullptr) {
+    back_buffer->SetPrivateDataInterface(UI_IMAGE_GUID, outputs->ui_image.Get());
   }
 }
 
@@ -308,6 +314,7 @@ inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/)
       auto* resource = reinterpret_cast<ID3D11Resource*>(swapchain->get_back_buffer(index).handle);  // NOLINT(performance-no-int-to-ptr)
       resource->SetPrivateDataInterface(__uuidof(Outputs), nullptr);
       resource->SetPrivateDataInterface(SCENE_WITHOUT_UI_GUID, nullptr);
+      resource->SetPrivateDataInterface(UI_IMAGE_GUID, nullptr);
     }
     state->back_buffers.clear();
     Log(reshade::log::level::error, std::string("the UI cannot be blended at Present, so it draws into the image and ReShade's effects apply over it: ") + error.what());
@@ -320,6 +327,7 @@ inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool /*resize
       auto* resource = reinterpret_cast<ID3D11Resource*>(swapchain->get_back_buffer(index).handle);  // NOLINT(performance-no-int-to-ptr)
       if (resource != nullptr) {
         resource->SetPrivateDataInterface(SCENE_WITHOUT_UI_GUID, nullptr);
+        resource->SetPrivateDataInterface(UI_IMAGE_GUID, nullptr);
       }
     }
     swapchain->destroy_private_data<SwapchainState>();
@@ -353,6 +361,17 @@ inline void OnReShadePresent(reshade::api::effect_runtime* runtime) {
 
 // Runs from the add-on's present event, before ReShade's effects and overlay.
 inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
+  if (internal::pending.runtime != nullptr && internal::pending.swapchain != nullptr) {
+    const internal::Pending stale = std::exchange(internal::pending, {});
+    if (auto* stale_state = stale.swapchain->get_private_data<internal::SwapchainState>();
+        stale_state != nullptr && stale_state->ready && stale.index < stale_state->back_buffers.size()) {
+      Microsoft::WRL::ComPtr<ID3DDeviceContextState> game_state;
+      stale_state->context->SwapDeviceContextState(stale_state->isolated.Get(), &game_state);
+      internal::Finish(stale_state, stale_state->back_buffers[stale.index]);
+      stale_state->context->ClearState();
+      stale_state->context->SwapDeviceContextState(game_state.Get(), nullptr);
+    }
+  }
   internal::pending = {};
   auto* state = swapchain->get_private_data<internal::SwapchainState>();
   if (state == nullptr || !state->ready) return;

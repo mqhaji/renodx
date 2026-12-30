@@ -29,9 +29,12 @@ namespace mgsv::engine::game_frame {
 enum class Stage : uint8_t {
   // On the main thread, before EnterFrame reads input.
   START,
-  // As BuildRenderingALL starts: the frame's simulation is done and its
-  // command lists are recorded next.
+  // As BuildRenderingALL starts: the frame's simulation is done.
   BUILD,
+  // As BuildRenderingALL returns: command lists are recorded.
+  BUILD_END,
+  // As DgDx11::Kick starts: immediate-context execution and GPU submission begin.
+  KICK,
 };
 
 // Runs at each stage with the number of the frame it belongs to. It must not
@@ -89,6 +92,7 @@ static void __fastcall HookBuildRenderingAll(void* context, uint32_t parameter) 
   // Also when the engine built nothing: the next Kick still presents for
   // this frame.
   built.store(frame, std::memory_order_release);
+  Report(Stage::BUILD_END, frame);
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }
 
@@ -97,6 +101,7 @@ static void __fastcall HookKick(void* dg) {
   // Set before the lists run: reconstruction's work runs inside them.
   const uint32_t frame = built.load(std::memory_order_acquire);
   submitted.store(frame, std::memory_order_release);
+  Report(Stage::KICK, frame);
   hooks.kick(dg);
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }

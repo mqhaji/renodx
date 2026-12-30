@@ -29,6 +29,8 @@ inline const TraceLoggingHProvider PROVIDER = &provider_storage;
 // Whether a ping came since the last frame's start; also set by the thread
 // that receives Streamline's pings.
 inline std::atomic<bool> pinged = false;
+inline std::atomic<uint64_t> pings_received = 0u;
+inline std::atomic<uint64_t> pings_marked = 0u;
 
 // The thread that reads the input a ping stands for: the engine's main thread.
 inline std::atomic<DWORD> input_thread = 0u;
@@ -62,6 +64,7 @@ static DWORD WINAPI SendPings(void* /*parameter*/) {
     GetWindowThreadProcessId(GetForegroundWindow(), &process);
     if (process != GetCurrentProcessId()) continue;
     TraceLoggingWrite(PROVIDER, "PCLStatsInput", TraceLoggingUInt32(input_thread.load(std::memory_order_relaxed), "IdThread"));
+    pings_received.fetch_add(1u, std::memory_order_relaxed);
     pinged.store(true, std::memory_order_relaxed);
   }
   return 0u;

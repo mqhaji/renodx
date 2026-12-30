@@ -35,6 +35,7 @@ namespace mgsv::rendering::probe {
 // that feature's menu does. Returns false for a key it does not own.
 using Transition = bool (*)(std::string_view key, float value);
 static std::atomic<Transition> transition = nullptr;
+static std::atomic<void (*)(EngineState*)> read_extra_state = nullptr;
 static std::atomic<HandoffCallback> registered_handoff = nullptr;
 
 // Pair each attach with a detach before the module unloads.
@@ -190,6 +191,9 @@ inline void UseProbe(bool attach) {
           .true_exposure = exposure_record.true_exposure,
           .scene_scale = exposure_record.scene_scale,
       };
+      if (const auto extra = read_extra_state.load(std::memory_order_acquire); extra != nullptr) {
+        extra(out);
+      }
     };
     shared.data->read_dred = d3d12_dred::Read;
     shared.data->request_d3d12_capture = d3d12_capture::Request;

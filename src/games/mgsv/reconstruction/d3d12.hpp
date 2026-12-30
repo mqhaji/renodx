@@ -88,6 +88,7 @@ struct Runtime {
   uint32_t river_scroll_pauses = 0u;
   bool last_exposure_active = false;
   bool has_exposure_history = false;
+  float last_exposure_scale = 1.f;
 };
 
 // Used only under the submission execution lock, including at Present and
@@ -332,6 +333,7 @@ template <typename Record>
   }
   runtime.has_exposure_history = true;
   runtime.last_exposure_active = exposure_record.active;
+  runtime.last_exposure_scale = post_scene_exposure_scale;
   const PrepareConstants constants = {
       .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
       .camera_reprojection_valid = (!reset && inputs.camera.camera_reprojection_valid ? 1.f : 0.f),

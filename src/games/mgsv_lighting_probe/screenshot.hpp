@@ -36,11 +36,14 @@ inline constexpr uint32_t NOT_SEEN = UINT32_MAX;
 inline constexpr uint32_t TONEMAP_HASH = 0xE04D1471u;
 inline constexpr uint32_t TONEMAP_LUT_HASH = 0xC0C26E46u;
 inline constexpr GUID SCENE_WITHOUT_UI_GUID = {0x7e4d1f2a, 0x9c3b, 0x4a5e, {0x8b, 0x1d, 0x6f, 0x2c, 0x4a, 0x9e, 0x3b, 0x11}};
+inline constexpr GUID UI_IMAGE_GUID = {0x9d12e4b7, 0x5c38, 0x4b1a, {0x92, 0x4f, 0x6a, 0x8d, 0x3e, 0x1b, 0x7c, 0x22}};
 
 struct State {
   std::shared_mutex mutex;
   std::atomic<bool> requested = false;
   std::atomic<bool> pre_tonemap_armed = false;
+  std::atomic<bool> layers_mode = false;
+  std::atomic<bool> layers_finish_pending = false;
   // The effect runtime has no color space query; the swapchain's arrives
   // with the present event, in either order with the runtime's.
   std::atomic<uint32_t> color_space = NOT_SEEN;
@@ -60,13 +63,57 @@ struct State {
   uint32_t height = 0u;
   uint32_t format = 0u;
   uint32_t shader_hash = 0u;
+  uint32_t layers_color_space = 0u;
 };
 
 inline State state;
 
-inline void Request(const std::filesystem::path& path, bool pre_tonemap = false) {
+inline void WriteTexture(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* source,
+                         const std::filesystem::path& base_path, uint32_t color_space_value) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  source->GetDesc(&desc);
+  const auto format = reshade::api::format_to_default_typed(static_cast<reshade::api::format>(desc.Format));
+  const uint32_t row_bytes = reshade::api::format_row_pitch(format, desc.Width);
+  if (row_bytes == 0u || desc.Height == 0u) throw std::runtime_error("The texture format has no per-pixel size");
+  D3D11_TEXTURE2D_DESC staging_desc = desc;
+  staging_desc.MipLevels = 1u;
+  staging_desc.ArraySize = 1u;
+  staging_desc.SampleDesc = {.Count = 1u, .Quality = 0u};
+  staging_desc.Usage = D3D11_USAGE_STAGING;
+  staging_desc.BindFlags = 0u;
+  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  staging_desc.MiscFlags = 0u;
+  ComPtr<ID3D11Texture2D> staging;
+  if (FAILED(device->CreateTexture2D(&staging_desc, nullptr, &staging))) {
+    throw std::runtime_error("Cannot allocate staging texture");
+  }
+  context->CopySubresourceRegion(staging.Get(), 0u, 0u, 0u, 0u, source, 0u, nullptr);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped))) {
+    throw std::runtime_error("Cannot map staging texture");
+  }
+  std::filesystem::create_directories(base_path.parent_path());
+  std::ofstream bin(std::filesystem::path(base_path).replace_extension(".bin"), std::ios::binary);
+  for (uint32_t row = 0u; row < desc.Height; ++row) {
+    bin.write(static_cast<const char*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch),
+              static_cast<std::streamsize>(row_bytes));
+  }
+  context->Unmap(staging.Get(), 0u);
+  if (!bin) throw std::runtime_error("Failed writing texture bytes");
+  std::ofstream(std::filesystem::path(base_path).replace_extension(".json"))
+      << Json{
+             {"width", desc.Width},
+             {"height", desc.Height},
+             {"format", static_cast<uint32_t>(format)},
+             {"color_space", color_space_value},
+         }
+             .dump();
+}
+
+inline void Request(const std::filesystem::path& path, bool pre_tonemap = false, bool capture_layers = false) {
   const std::unique_lock lock(state.mutex);
-  if (state.requested.load(std::memory_order_relaxed) || state.pre_tonemap_armed.load(std::memory_order_relaxed) || state.staging != nullptr) {
+  if (state.requested.load(std::memory_order_relaxed) || state.pre_tonemap_armed.load(std::memory_order_relaxed)
+      || state.layers_finish_pending.load(std::memory_order_relaxed) || state.staging != nullptr) {
     throw std::runtime_error("A screenshot is still waiting for the next frame");
   }
   state.pending = path;
@@ -82,6 +129,7 @@ inline void Request(const std::filesystem::path& path, bool pre_tonemap = false)
   state.format = 0u;
   state.shader_hash = 0u;
   state.armed_at = GetTickCount64();
+  state.layers_mode.store(capture_layers, std::memory_order_release);
   if (pre_tonemap) {
     state.pre_tonemap_armed.store(true, std::memory_order_release);
   } else {
@@ -278,53 +326,23 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
         stored_scene.As(&scene_without_ui);
       }
       ID3D11Texture2D* capture_source = (scene_without_ui != nullptr ? scene_without_ui.Get() : back_buffer);
-      D3D11_TEXTURE2D_DESC desc = {};
-      capture_source->GetDesc(&desc);
-      const auto format = reshade::api::format_to_default_typed(static_cast<reshade::api::format>(desc.Format));
-      const uint32_t row_bytes = reshade::api::format_row_pitch(format, desc.Width);
-      if (row_bytes == 0u || desc.Height == 0u) throw std::runtime_error("The back buffer format has no per-pixel size");
-
       ComPtr<ID3D11Device> device;
       capture_source->GetDevice(&device);
       if (device == nullptr) throw std::runtime_error("The capture source has no D3D11 device");
       ComPtr<ID3D11DeviceContext> context;
       device->GetImmediateContext(&context);
       if (context == nullptr) throw std::runtime_error("Cannot get the immediate D3D11 device context");
-
-      D3D11_TEXTURE2D_DESC staging_desc = desc;
-      staging_desc.MipLevels = 1u;
-      staging_desc.ArraySize = 1u;
-      staging_desc.SampleDesc = {.Count = 1u, .Quality = 0u};
-      staging_desc.Usage = D3D11_USAGE_STAGING;
-      staging_desc.BindFlags = 0u;
-      staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      staging_desc.MiscFlags = 0u;
-      ComPtr<ID3D11Texture2D> staging;
-      if (FAILED(device->CreateTexture2D(&staging_desc, nullptr, &staging))) {
-        throw std::runtime_error("Cannot allocate pre-overlay back buffer staging texture");
+      const uint32_t cs = static_cast<uint32_t>(swapchain->get_color_space());
+      if (state.layers_mode.load(std::memory_order_relaxed)) {
+        if (scene_without_ui != nullptr) {
+          WriteTexture(device.Get(), context.Get(), scene_without_ui.Get(), state.pending.string() + "_hudless", cs);
+        }
+        WriteTexture(device.Get(), context.Get(), back_buffer, state.pending.string() + "_final_pre", cs);
+        state.layers_color_space = cs;
+        state.layers_finish_pending.store(true, std::memory_order_release);
+        return;
       }
-      context->CopySubresourceRegion(staging.Get(), 0u, 0u, 0u, 0u, capture_source, 0u, nullptr);
-
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(context->Map(staging.Get(), 0u, D3D11_MAP_READ, 0u, &mapped))) {
-        throw std::runtime_error("Cannot map pre-overlay back buffer staging texture");
-      }
-      std::filesystem::create_directories(state.pending.parent_path());
-      std::ofstream bin(std::filesystem::path(state.pending).replace_extension(".bin"), std::ios::binary);
-      for (uint32_t row = 0u; row < desc.Height; ++row) {
-        bin.write(static_cast<const char*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch),
-                  static_cast<std::streamsize>(row_bytes));
-      }
-      context->Unmap(staging.Get(), 0u);
-      if (!bin) throw std::runtime_error("Failed writing pre-overlay screenshot bytes");
-      std::ofstream(std::filesystem::path(state.pending).replace_extension(".json"))
-          << Json{
-                 {"width", desc.Width},
-                 {"height", desc.Height},
-                 {"format", static_cast<uint32_t>(format)},
-                 {"color_space", static_cast<uint32_t>(swapchain->get_color_space())},
-             }
-                 .dump();
+      WriteTexture(device.Get(), context.Get(), capture_source, state.pending, cs);
       state.saved = state.pending;
     } catch (const std::exception& error) {
       state.error = error.what();
@@ -333,6 +351,40 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     return;
   }
   state.color_space.store(static_cast<uint32_t>(swapchain->get_color_space()), std::memory_order_release);
+}
+
+inline void OnFinishPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain) {
+  if (!state.layers_finish_pending.load(std::memory_order_acquire) || swapchain == nullptr) return;
+  if (queue == nullptr || queue->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  const std::unique_lock lock(state.mutex);
+  if (!state.layers_finish_pending.exchange(false, std::memory_order_relaxed)) return;
+  state.layers_mode.store(false, std::memory_order_relaxed);
+  try {
+    const auto back_buffer_handle = swapchain->get_back_buffer(swapchain->get_current_back_buffer_index()).handle;
+    auto* back_buffer = reinterpret_cast<ID3D11Texture2D*>(back_buffer_handle);  // NOLINT(performance-no-int-to-ptr)
+    if (back_buffer != nullptr) {
+      ComPtr<ID3D11Device> device;
+      back_buffer->GetDevice(&device);
+      ComPtr<ID3D11DeviceContext> context;
+      if (device != nullptr) device->GetImmediateContext(&context);
+      if (device != nullptr && context != nullptr) {
+        WriteTexture(device.Get(), context.Get(), back_buffer, state.pending.string() + "_final_post", state.layers_color_space);
+        ComPtr<ID3D11Texture2D> ui_image;
+        ComPtr<IUnknown> stored_ui;
+        UINT ui_size = sizeof(IUnknown*);
+        if (SUCCEEDED(back_buffer->GetPrivateData(UI_IMAGE_GUID, &ui_size, stored_ui.GetAddressOf())) && stored_ui != nullptr) {
+          stored_ui.As(&ui_image);
+        }
+        if (ui_image != nullptr) {
+          WriteTexture(device.Get(), context.Get(), ui_image.Get(), state.pending.string() + "_ui", state.layers_color_space);
+        }
+      }
+    }
+    state.saved = state.pending;
+  } catch (const std::exception& error) {
+    state.error = error.what();
+  }
+  ++state.taken;
 }
 
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
@@ -371,6 +423,8 @@ inline void Reset() {
   const std::unique_lock lock(state.mutex);
   state.requested.store(false, std::memory_order_relaxed);
   state.pre_tonemap_armed.store(false, std::memory_order_release);
+  state.layers_mode.store(false, std::memory_order_release);
+  state.layers_finish_pending.store(false, std::memory_order_release);
   state.recording_context.Reset();
   state.recorded.Reset();
   state.staging.Reset();

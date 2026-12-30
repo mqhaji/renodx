@@ -159,11 +159,10 @@ inline void Mark(sl::PCLMarker marker, uint32_t frame) {
   }
 }
 
-// Under the shared lock, around the Present that shows the frame the last
-// Kick submitted. The frame's submission ends where that Present starts: Kick
-// wakes the presenting thread before it returns.
-inline void MarkPresent(sl::PCLMarker marker) {
-  const uint32_t frame = engine::game_frame::Submitted();
+// Under the shared lock, around the Present that shows `frame`. The frame's
+// submission ends where that Present starts: Kick wakes the presenting thread
+// before it returns.
+inline void MarkPresent(sl::PCLMarker marker, uint32_t frame) {
   if (marker == sl::PCLMarker::ePresentStart) {
     Mark(sl::PCLMarker::eRenderSubmitEnd, frame);
   }
@@ -172,7 +171,8 @@ inline void MarkPresent(sl::PCLMarker marker) {
 
 // On the main thread, before the frame reads input.
 inline void Start(uint32_t frame) {
-  const uint32_t next = (KeptOn() ? 1u : std::min(wanted.load(std::memory_order_relaxed), 2u));
+  const uint32_t requested = std::min(wanted.load(std::memory_order_relaxed), 2u);
+  const uint32_t next = (KeptOn() ? std::max(1u, requested) : requested);
   if (const uint32_t previous = mode.load(std::memory_order_relaxed); next != previous) {
     // Streamline's slReflexSetOptions is not thread safe.
     const std::unique_lock lock(state.mutex);
@@ -203,6 +203,9 @@ inline void Start(uint32_t frame) {
         static constexpr std::array<sl::ReflexMode, 3> MODES = {sl::ReflexMode::eOff, sl::ReflexMode::eLowLatency, sl::ReflexMode::eLowLatencyWithBoost};
         sl::ReflexOptions options;
         options.mode = MODES[next];
+        // Streamline forwards ReflexOptions::idThread to PCL, so preserve the
+        // ping thread ID set during UseStreamline() instead of zeroing it.
+        options.idThread = state.ping_thread_id;
         if (const sl::Result result = state.set_options(options); result != sl::Result::eOk) {
           Fail("Streamline refused Reflex. Check ReShade.log for the reason.", "slReflexSetOptions returned " + std::to_string(static_cast<int>(result)) + ".");
         }
@@ -236,6 +239,7 @@ inline void Start(uint32_t frame) {
   // A ping before this frame reads input belongs to this frame.
   pcl_stats::input_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   if (pcl_stats::pinged.exchange(false, std::memory_order_relaxed)) {
+    pcl_stats::pings_marked.fetch_add(1u, std::memory_order_relaxed);
     Mark(sl::PCLMarker::ePCLatencyPing, frame);
   }
   Mark(sl::PCLMarker::eSimulationStart, frame);
@@ -255,6 +259,7 @@ static DWORD WINAPI ReceivePings(void* /*parameter*/) {
   MSG message;
   while (GetMessageW(&message, nullptr, 0u, 0u) > 0) {
     if (message.message == ping_message.load(std::memory_order_relaxed)) {
+      pcl_stats::pings_received.fetch_add(1u, std::memory_order_relaxed);
       pcl_stats::pinged.store(true, std::memory_order_relaxed);
     }
   }
@@ -271,21 +276,26 @@ void Guard(const Call& call) {
   }
 }
 
-// The game's own Present, when Reflex runs through NVAPI.
+// The game's own Present, when Reflex runs through NVAPI. Snapshot the
+// submitted frame across PresentStart and PresentEnd so a concurrent Kick
+// cannot advance the frame ID between the two markers.
+inline thread_local uint32_t nvapi_present_frame = 0u;
+
 static void OnPresent(reshade::api::command_queue* /*queue*/, reshade::api::swapchain* swapchain, const reshade::api::rect* /*source_rect*/, const reshade::api::rect* /*dest_rect*/, uint32_t /*dirty_rect_count*/, const reshade::api::rect* /*dirty_rects*/) {
   const std::shared_lock lock(state.mutex);
   if (state.backend != Backend::NVAPI || reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()) != state.device) return;  // NOLINT(performance-no-int-to-ptr)
+  nvapi_present_frame = engine::game_frame::Submitted();
   ID3D11DeviceContext* immediate = nullptr;
   state.device->GetImmediateContext(&immediate);
-  pacing::Signal(immediate, engine::game_frame::Submitted());
+  pacing::Signal(immediate, nvapi_present_frame);
   immediate->Release();
-  MarkPresent(sl::PCLMarker::ePresentStart);
+  MarkPresent(sl::PCLMarker::ePresentStart, nvapi_present_frame);
 }
 
 static void OnFinishPresent(reshade::api::command_queue* /*queue*/, reshade::api::swapchain* swapchain) {
   const std::shared_lock lock(state.mutex);
   if (state.backend != Backend::NVAPI || reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()) != state.device) return;  // NOLINT(performance-no-int-to-ptr)
-  MarkPresent(sl::PCLMarker::ePresentEnd);
+  MarkPresent(sl::PCLMarker::ePresentEnd, nvapi_present_frame);
 }
 
 }  // namespace internal
@@ -317,17 +327,20 @@ inline void OnStage(engine::game_frame::Stage stage, uint32_t frame) {
       return;
     }
     const std::shared_lock lock(internal::state.mutex);
-    internal::Mark(sl::PCLMarker::eSimulationEnd, frame);
-    internal::Mark(sl::PCLMarker::eRenderSubmitStart, frame);
+    if (stage == engine::game_frame::Stage::BUILD_END) {
+      internal::Mark(sl::PCLMarker::eSimulationEnd, frame);
+    } else if (stage == engine::game_frame::Stage::KICK) {
+      internal::Mark(sl::PCLMarker::eRenderSubmitStart, frame);
+    }
   });
 }
 
 // Around the Present of Streamline's swap chain.
-inline void MarkPresent(sl::PCLMarker marker) {
-  internal::Guard([marker] {
+inline void MarkPresent(sl::PCLMarker marker, uint32_t frame) {
+  internal::Guard([marker, frame] {
     const std::shared_lock lock(internal::state.mutex);
     if (internal::state.backend == internal::Backend::STREAMLINE) {
-      internal::MarkPresent(marker);
+      internal::MarkPresent(marker, frame);
     }
   });
 }
@@ -405,6 +418,14 @@ inline void Stop() {
   pcl_stats::pinged.store(false, std::memory_order_relaxed);
   internal::mode.store(internal::NO_MODE, std::memory_order_relaxed);
   internal::on_since.store(0u, std::memory_order_release);
+}
+
+inline void ReadTelemetry(uint32_t* backend, uint32_t* active_mode, bool* low_latency_available, uint32_t* on_since) {
+  const std::shared_lock lock(internal::state.mutex);
+  if (backend != nullptr) *backend = static_cast<uint32_t>(internal::state.backend);
+  if (active_mode != nullptr) *active_mode = internal::mode.load(std::memory_order_relaxed);
+  if (low_latency_available != nullptr) *low_latency_available = internal::state.low_latency_available;
+  if (on_since != nullptr) *on_since = internal::on_since.load(std::memory_order_relaxed);
 }
 
 inline void Use(DWORD fdw_reason) {

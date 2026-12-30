@@ -177,6 +177,39 @@ inline Json EngineState() {
       {"true_exposure", state.true_exposure},
       {"scene_scale", state.scene_scale},
   };
+  result["dlssg"] = {
+      {"started", state.dlssg_started},
+      {"on", state.dlssg_on},
+      {"mode", state.dlssg_mode},
+      {"status", state.dlssg_status},
+      {"frames_requested", state.dlssg_frames_requested},
+      {"frames_presented", state.dlssg_frames_presented},
+      {"frames_max", state.dlssg_frames_max},
+      {"dynamic_supported", state.dlssg_dynamic_supported},
+      {"vsync_supported", state.dlssg_vsync_supported},
+      {"min_size", state.dlssg_min_size},
+  };
+  result["reflex"] = {
+      {"backend", state.reflex_backend},
+      {"mode", state.reflex_mode},
+      {"low_latency_available", state.reflex_low_latency_available},
+      {"on_since", state.reflex_on_since},
+      {"pcl_pings_received", state.pcl_pings_received},
+      {"pcl_pings_marked", state.pcl_pings_marked},
+      {"pacing_gpu_frame_us", state.pacing_gpu_frame_us},
+      {"pacing_to_present_us", state.pacing_to_present_us},
+  };
+  result["reconstruction"] = {
+      {"mode", state.recon_mode},
+      {"dlss_model", state.dlss_model},
+      {"dlss_history_initialized", state.dlss_history_initialized},
+      {"dlss_resets", state.dlss_resets},
+      {"invalidations", state.recon_invalidations},
+      {"last_reset_reason", state.recon_last_reset_reason.data()},
+      {"last_cut_reason", state.frame_last_cut_reason.data()},
+      {"last_exposure_active", state.dlss_last_exposure_active},
+      {"last_exposure_scale", state.dlss_last_exposure_scale},
+  };
   return result;
 }
 

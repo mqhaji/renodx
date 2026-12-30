@@ -17,7 +17,12 @@ float3 EncodeForSwapChain(float3 color) {
 #endif
   if (RENODX_TONE_MAP_TYPE == 0.f) {
     // offset + scale * color^exponent, from the game's constants.
-    color = g_psObject.m_localParam[0].rgb + g_psObject.m_localParam[1].rgb * exp2(g_psObject.m_localParam[2].rgb * log2(max(color, 0.f)));
+    const float3 exponent = max(g_psObject.m_localParam[2].rgb, 1e-6f);
+    const float3 base = max(color, 0.f);
+    color = g_psObject.m_localParam[0].rgb + g_psObject.m_localParam[1].rgb * float3(
+        renodx::math::SafePow(base.r, exponent.r),
+        renodx::math::SafePow(base.g, exponent.g),
+        renodx::math::SafePow(base.b, exponent.b));
   }
   if (RENODX_GAMMA_CORRECTION) {
     color = renodx::color::correct::GammaSafe(color);
@@ -38,7 +43,14 @@ float3 DecodeFromSwapChain(float3 color) {
     color = renodx::color::correct::GammaSafe(color, true);
   }
   if (RENODX_TONE_MAP_TYPE == 0.f) {
-    color = exp2(log2(max((color - g_psObject.m_localParam[0].rgb) / g_psObject.m_localParam[1].rgb, 0.f)) / g_psObject.m_localParam[2].rgb);
+    const float3 scale = max(abs(g_psObject.m_localParam[1].rgb), 1e-6f) * (g_psObject.m_localParam[1].rgb < 0.f ? -1.f : 1.f);
+    const float3 exponent = max(g_psObject.m_localParam[2].rgb, 1e-6f);
+    const float3 base = max((color - g_psObject.m_localParam[0].rgb) / scale, 0.f);
+    const float3 inv_exponent = rcp(exponent);
+    color = float3(
+        renodx::math::SafePow(base.r, inv_exponent.r),
+        renodx::math::SafePow(base.g, inv_exponent.g),
+        renodx::math::SafePow(base.b, inv_exponent.b));
   }
 #if FIX_UNORM_SRGB
   color = renodx::color::srgb::EncodeSafe(color);

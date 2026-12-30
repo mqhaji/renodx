@@ -30,6 +30,7 @@ param(
     [switch]$Timing,
     [switch]$Prebuilt,
     [switch]$PreTonemap,
+    [switch]$Layers,
     [switch]$KeepRaw,
     [switch]$Clear,
     [float[]]$Color,
@@ -278,9 +279,9 @@ function Invoke-SingleFileReload([string]$FilePath, [object]$CurrentStatus, [str
     throw "Unsupported single-file shader '$leaf'. Expected *_0xXXXXXXXX.ps_5_0.hlsl, *.cs_5_0.hlsl, or *.cs_6_8.hlsl."
 }
 
-function Capture-SingleScreenshot([string]$OutPath, [bool]$UsePreTonemap, [bool]$RetainRaw, [bool]$WriteNpy) {
+function Capture-SingleScreenshot([string]$OutPath, [bool]$UsePreTonemap, [bool]$RetainRaw, [bool]$WriteNpy, [bool]$CaptureLayers = $false) {
     $target = (Send-Control @{ action = 'status' }).screenshot.taken + 1
-    [void](Send-Control @{ action = 'screenshot'; path = $OutPath; pre_tonemap = $UsePreTonemap })
+    [void](Send-Control @{ action = 'screenshot'; path = $OutPath; pre_tonemap = $UsePreTonemap; layers = $CaptureLayers })
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
         Start-Sleep -Milliseconds 100
@@ -288,6 +289,7 @@ function Capture-SingleScreenshot([string]$OutPath, [bool]$UsePreTonemap, [bool]
     } while ($polled.screenshot.taken -lt $target -and [DateTime]::UtcNow -lt $deadline)
     if ($polled.screenshot.taken -lt $target) { throw 'The game did not present a frame in time.' }
     if ($polled.screenshot.error) { throw $polled.screenshot.error }
+    if ($CaptureLayers) { return 'layers saved' }
     $pyArgs = @('-I', (Join-Path $PSScriptRoot 'screenshot.py'), $OutPath)
     if ($UsePreTonemap -or $WriteNpy) { $pyArgs += '--npy' }
     if ($RetainRaw) { $pyArgs += '--keep-raw' }
@@ -641,8 +643,8 @@ try {
     } elseif ($Action -eq 'Screenshot') {
         $directory = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $repoRoot 'build/analysis/mgsv/mgsv-screenshots' }
         $path = Join-Path ([IO.Path]::GetFullPath($directory)) $Label
-        $msg = Capture-SingleScreenshot $path $PreTonemap.IsPresent $KeepRaw.IsPresent $PreTonemap.IsPresent
-        $status = [ordered]@{ ok = $true; png = "$path.png"; pre_tonemap = $PreTonemap.IsPresent; message = $msg }
+        $msg = Capture-SingleScreenshot $path $PreTonemap.IsPresent $KeepRaw.IsPresent $PreTonemap.IsPresent $Layers.IsPresent
+        $status = [ordered]@{ ok = $true; png = "$path.png"; pre_tonemap = $PreTonemap.IsPresent; layers = $Layers.IsPresent; message = $msg }
     } elseif ($Action -eq 'Compare') {
         if ($Presets.Count -lt 2) { throw "Compare requires at least two -Presets entries: 'Name=K1=V1,K2=V2'." }
         $directory = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repoRoot ("build/analysis/mgsv/mgsv-compare/{0}_{1}" -f $Label, [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss')) }

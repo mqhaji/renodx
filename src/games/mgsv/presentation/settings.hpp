@@ -74,13 +74,13 @@ inline const char* UnavailableReason(uint32_t mode) {
 }
 
 // A dropdown for `setting`, which is hidden and saves the value.
-inline renodx::utils::settings::Setting* Dropdown(renodx::utils::settings::Setting* setting, std::function<bool()> is_visible) {
+inline renodx::utils::settings::Setting* Dropdown(renodx::utils::settings::Setting* setting, std::function<bool()> is_visible, std::function<bool(size_t)> option_enabled = nullptr) {
   return new renodx::utils::settings::Setting{
       .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
       .can_reset = false,
       .label = setting->label,
       .section = setting->section,
-      .on_draw = [setting] {
+      .on_draw = [setting, option_enabled = std::move(option_enabled)] {
           const auto current = static_cast<size_t>(std::clamp(setting->GetValue(), 0.f, static_cast<float>(setting->labels.size() - 1u)));
           const bool open = ImGui::BeginCombo(setting->label.c_str(), setting->labels[current].c_str());
           if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
@@ -90,9 +90,12 @@ inline renodx::utils::settings::Setting* Dropdown(renodx::utils::settings::Setti
           bool changed = false;
           for (size_t index = 0u; index < setting->labels.size(); ++index) {
             const bool selected = index == current;
-            if (ImGui::Selectable(setting->labels[index].c_str(), selected) && !selected) {
+            const bool enabled = (option_enabled == nullptr || option_enabled(index));
+            if (!enabled) ImGui::BeginDisabled();
+            if (ImGui::Selectable(setting->labels[index].c_str(), selected) && !selected && enabled) {
               changed = reconstruction::settings::UpdateSetting(setting, static_cast<float>(index));
             }
+            if (!enabled) ImGui::EndDisabled();
             if (selected) {
               ImGui::SetItemDefaultFocus();
             }
@@ -162,12 +165,15 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .default_value = 1.f,
       .label = "NVIDIA Reflex Low Latency",
       .section = "Frame Generation",
-      .tooltip = "Holds each frame's start until the GPU needs it, which keeps the time from input to display short. On + Boost also keeps the GPU's clocks high, at slightly higher power draw. While NVIDIA DLSS generates frames, Reflex is On.",
+      .tooltip = "Holds each frame's start until the GPU needs it, which keeps the time from input to display short. On + Boost also keeps the GPU's clocks high, at slightly higher power draw. While NVIDIA DLSS generates frames, Reflex stays On or On + Boost.",
       .labels = {"Off", "On", "On + Boost"},
       .is_visible = [] { return false; },
   };
-  auto* reflex_dropdown = Dropdown(reflex_mode, [] { return reflex::UnavailableReason() != reflex::NO_NVIDIA; });
-  reflex_dropdown->is_enabled = [] { return !reflex::KeptOn() && reflex::UnavailableReason() == nullptr; };
+  auto* reflex_dropdown = Dropdown(
+      reflex_mode,
+      [] { return reflex::UnavailableReason() != reflex::NO_NVIDIA; },
+      [](size_t index) { return index != 0u || !reflex::KeptOn(); });
+  reflex_dropdown->is_enabled = [] { return reflex::UnavailableReason() == nullptr; };
   const std::array<Setting*, 12> added = {
       settings_state->mode_setting,
       Dropdown(settings_state->mode_setting, [] { return true; }),

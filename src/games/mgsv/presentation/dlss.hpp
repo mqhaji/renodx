@@ -25,6 +25,7 @@
 
 #include <include/reshade.hpp>
 
+#include "../engine/frame_state.hpp"
 #include "../engine/game_frame.hpp"
 #include "../reconstruction/dlss/sdk/streamline/include/sl.h"
 #include "../reconstruction/dlss/sdk/streamline/include/sl_dlss_g.h"
@@ -54,6 +55,29 @@ inline std::atomic<uint32_t> generated_frames = 1u;
 // each Present.
 inline std::atomic<sl::DLSSGMode> generation_mode = sl::DLSSGMode::eOn;
 
+struct Telemetry {
+  std::atomic<bool> started = false;
+  std::atomic<bool> on = false;
+  std::atomic<uint32_t> mode = 0u;
+  std::atomic<uint32_t> status = 0u;
+  std::atomic<uint32_t> frames_requested = 0u;
+  std::atomic<uint32_t> frames_presented = 0u;
+  std::atomic<uint32_t> frames_max = 0u;
+  std::atomic<bool> dynamic_supported = false;
+  std::atomic<bool> vsync_supported = false;
+  std::atomic<uint32_t> min_size = 0u;
+};
+inline Telemetry telemetry;
+// Probe switch for visualizing only DLSS-G interpolated frames.
+inline std::atomic<bool> show_only_interpolated = false;
+// Non-blocking error record written from Streamline's Present worker callback.
+inline std::atomic<HRESULT> last_api_error = S_OK;
+inline std::atomic<uint32_t> api_error_count = 0u;
+inline void OnApiError(const sl::APIError& error) {
+  last_api_error.store(error.hres, std::memory_order_relaxed);
+  api_error_count.fetch_add(1u, std::memory_order_relaxed);
+}
+
 // Frame generation for one swap chain. The caller serializes every call,
 // Present on the swap chain included.
 struct Generator {
@@ -62,6 +86,7 @@ struct Generator {
     bool on = false;
     sl::DLSSGMode mode = sl::DLSSGMode::eOn;
     bool retain = false;
+    bool show_only_interpolated = false;
     uint32_t frames = 1u;
     uint32_t width = 0u;
     uint32_t height = 0u;
@@ -91,9 +116,12 @@ struct Generator {
   bool presenting = false;
   // The engine's frame whose tags Streamline holds; 0 for none.
   uint32_t tagged = 0u;
+  // Last frame for which common constants were sent to viewport 0.
+  uint32_t last_constants_frame = 0u;
   History history;
   Options options;
   bool options_set = false;
+  bool capabilities_queried = false;
   // The most frames the GPU and driver generate between two of the game's; 0
   // until Streamline has said.
   uint32_t frames_limit = 0u;
@@ -103,6 +131,8 @@ struct Generator {
   // The smallest width or height NVIDIA generates frames for; 0 until
   // Streamline has said.
   uint32_t min_size = 0u;
+  // Last API error count already logged.
+  uint32_t logged_api_errors = 0u;
   // How often generation turned on or off.
   uint32_t changes = 0u;
   // Streamline found the swap chain too small; until it is resized.
@@ -199,7 +229,10 @@ struct Generator {
     dlss_g_options.mode = (wanted.on ? wanted.mode : sl::DLSSGMode::eOff);
     dlss_g_options.numFramesToGenerate = wanted.frames;
     if (wanted.retain) {
-      dlss_g_options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
+      dlss_g_options.flags |= sl::DLSSGFlags::eRetainResourcesWhenOff;
+    }
+    if (wanted.show_only_interpolated) {
+      dlss_g_options.flags |= sl::DLSSGFlags::eShowOnlyInterpolatedFrame;
     }
     dlss_g_options.numBackBuffers = wanted.buffers;
     dlss_g_options.mvecDepthWidth = wanted.render_width;
@@ -211,16 +244,22 @@ struct Generator {
     dlss_g_options.depthBufferFormat = static_cast<uint32_t>(wanted.depth);
     dlss_g_options.hudLessBufferFormat = static_cast<uint32_t>(wanted.color);
     dlss_g_options.uiBufferFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    dlss_g_options.onErrorCallback = OnApiError;
     dlss_g_options.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     streamline::Check(set_options(sl::ViewportHandle(0u), dlss_g_options), "Set DLSS Frame Generation's options");
     options = wanted;
     options_set = true;
+    telemetry.on.store(wanted.on, std::memory_order_relaxed);
+    telemetry.mode.store(static_cast<uint32_t>(dlss_g_options.mode), std::memory_order_relaxed);
+    telemetry.frames_requested.store(wanted.frames, std::memory_order_relaxed);
   }
 
   // The frames are still shown; generation ends.
   void Fail(const std::exception& error) {
     unavailable_reason.store(STOPPED, std::memory_order_release);
     showing.store(false, std::memory_order_relaxed);
+    telemetry.on.store(false, std::memory_order_relaxed);
+    telemetry.frames_presented.store(0u, std::memory_order_relaxed);
     reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: DLSS frame generation failed and is off until the game restarts: ") + error.what()).c_str());
     static_cast<void>(set_options(sl::ViewportHandle(0u), sl::DLSSGOptions()));
     options_set = false;
@@ -230,23 +269,39 @@ struct Generator {
 
   // Runs at each Present of the game, before the swap chain's. Tells
   // Streamline whether the frame takes part in generation: it does when a
-  // scene came with it. `hud_less` is the frame without the UI and `ui` the UI
-  // as Streamline blends it; they and the scene's textures are in the COMMON
-  // state.
-  void Frame(IDXGISwapChain4* swap_chain, const std::optional<reconstruction::PresentedScene>& scene, ID3D12Resource* hud_less, ID3D12Resource* ui) {
+  // scene came with it. `frame` is the snapshotted engine frame ID. `hud_less`
+  // is the frame without the UI and `ui` the UI as Streamline blends it; they
+  // and the scene's textures are in the COMMON state.
+  void Frame(IDXGISwapChain4* swap_chain, uint32_t frame, const std::optional<reconstruction::PresentedScene>& scene, ID3D12Resource* hud_less, ID3D12Resource* ui) {
     if (!started || unavailable_reason.load(std::memory_order_relaxed) != nullptr) return;
     ++history.frame;
     const bool wanted = generate.load(std::memory_order_relaxed);
-    // The engine's frame this Present shows; none before its first Kick.
-    const uint32_t frame = engine::game_frame::Submitted();
     if (frame == 0u) return;
     try {
+      // Populate device capabilities before Frame 1's SetOptions so MFG
+      // multiplier and Dynamic mode are set correctly on the first frame.
+      if (!capabilities_queried) {
+        sl::DLSSGState state;
+        if (get_state(sl::ViewportHandle(0u), state, nullptr) == sl::Result::eOk) {
+          frames_limit = state.numFramesToGenerateMax;
+          dynamic_supported = (state.bIsDynamicMFGSupported == sl::Boolean::eTrue);
+          min_size = state.minWidthOrHeight;
+          telemetry.frames_max.store(frames_limit, std::memory_order_relaxed);
+          telemetry.dynamic_supported.store(dynamic_supported, std::memory_order_relaxed);
+          telemetry.vsync_supported.store(state.bIsVsyncSupportAvailable == sl::Boolean::eTrue, std::memory_order_relaxed);
+          telemetry.min_size.store(min_size, std::memory_order_relaxed);
+          capabilities_queried = true;
+        }
+      }
       DXGI_SWAP_CHAIN_DESC1 output;
       Check(swap_chain->GetDesc1(&output), "Get Streamline's swap chain's description");
-      // A frame without a scene (a replayed list, a loading screen), one that
-      // started before Reflex ran, or a window below NVIDIA's minimum size
-      // pauses generation and keeps its memory; the setting turned off frees it.
-      const bool on = wanted && reflex::RanFor(frame) && scene.has_value() && hud_less != nullptr && ui != nullptr && std::min(output.Width, output.Height) >= min_size && !too_small;
+      const auto engine_state = engine::frame_state::Get();
+      const bool inactive_state = engine_state.valid && (engine_state.loading || engine_state.faded_out);
+      // A frame without a scene (a replayed list, a loading screen), loading
+      // or held-black fade, one that started before Reflex ran, or a window
+      // below NVIDIA's minimum size pauses generation and keeps its memory;
+      // the setting turned off frees it.
+      const bool on = wanted && !inactive_state && reflex::RanFor(frame) && scene.has_value() && hud_less != nullptr && ui != nullptr && std::min(output.Width, output.Height) >= min_size && !too_small;
       Options next = options;
       next.on = on;
       // Streamline refuses Dynamic where the GPU or driver lacks it; NVIDIA's
@@ -254,7 +309,9 @@ struct Generator {
       next.mode = generation_mode.load(std::memory_order_relaxed);
       if (next.mode == sl::DLSSGMode::eDynamic && !dynamic_supported) next.mode = sl::DLSSGMode::eAuto;
       next.retain = wanted;
+      next.show_only_interpolated = show_only_interpolated.load(std::memory_order_relaxed);
       next.frames = std::clamp(generated_frames.load(std::memory_order_relaxed), 1u, std::max(frames_limit, 1u));
+      telemetry.started.store(started, std::memory_order_relaxed);
       next.width = output.Width;
       next.height = output.Height;
       next.buffers = output.BufferCount;
@@ -268,7 +325,10 @@ struct Generator {
       if (on) {
         const auto& camera = scene->camera;
         const auto step = history.Advance(camera);
-        streamline::Check(streamline::host.set_constants(streamline::MakeConstants(camera, scene->width, scene->height, step.restart != nullptr), streamline::Frame(frame), sl::ViewportHandle(0u)), "Give Streamline the camera");
+        if (frame != last_constants_frame) {
+          streamline::Check(streamline::host.set_constants(streamline::MakeConstants(camera, scene->width, scene->height, step.restart != nullptr), streamline::Frame(frame), sl::ViewportHandle(0u)), "Give Streamline the camera");
+          last_constants_frame = frame;
+        }
 
         // Streamline reads the tagged textures inside the swap chain's Present
         // and keeps the presentation queue waiting until it has.
@@ -322,6 +382,12 @@ struct Generator {
       frames_limit = state.numFramesToGenerateMax;
       dynamic_supported = (state.bIsDynamicMFGSupported == sl::Boolean::eTrue);
       min_size = state.minWidthOrHeight;
+      telemetry.status.store(static_cast<uint32_t>(state.status), std::memory_order_relaxed);
+      telemetry.frames_presented.store(state.numFramesActuallyPresented, std::memory_order_relaxed);
+      telemetry.frames_max.store(state.numFramesToGenerateMax, std::memory_order_relaxed);
+      telemetry.dynamic_supported.store(dynamic_supported, std::memory_order_relaxed);
+      telemetry.vsync_supported.store(state.bIsVsyncSupportAvailable == sl::Boolean::eTrue, std::memory_order_relaxed);
+      telemetry.min_size.store(min_size, std::memory_order_relaxed);
       // Auto and Dynamic can show the game's frame alone.
       showing.store(options.on && state.numFramesActuallyPresented > 1u, std::memory_order_relaxed);
       // NVIDIA's guide asks to turn generation off at any status but OK. A
@@ -340,6 +406,10 @@ struct Generator {
         if (failing_presents >= 60u) throw std::runtime_error(status);
       } else {
         failing_presents = 0u;
+      }
+      if (const uint32_t errors = api_error_count.load(std::memory_order_relaxed); errors != logged_api_errors) {
+        logged_api_errors = errors;
+        reshade::log::message(reshade::log::level::warning, ("MgsvPresent: Streamline async Present API error HRESULT " + std::to_string(last_api_error.load(std::memory_order_relaxed))).c_str());
       }
       // A Present that succeeds does not show that frames are generated; the
       // count of shown frames does.
@@ -362,6 +432,7 @@ struct Generator {
     failing_presents = 0u;
     showing.store(false, std::memory_order_relaxed);
     history.prepared = false;
+    last_constants_frame = 0u;
     if (!started || !options_set) return;
     try {
       streamline::Check(Withdraw(), "Withdraw the frame's tags from Streamline");
@@ -378,6 +449,9 @@ struct Generator {
   // device is.
   void Shutdown() {
     if (!std::exchange(started, false)) return;
+    telemetry.started.store(false, std::memory_order_relaxed);
+    telemetry.on.store(false, std::memory_order_relaxed);
+    telemetry.frames_presented.store(0u, std::memory_order_relaxed);
     reflex::Stop();
     streamline::Release(true);
     factory_proxy.Reset();

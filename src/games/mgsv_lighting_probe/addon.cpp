@@ -899,7 +899,9 @@ bool ProcessControl(const Json& command) {
       return true;
     }
     if (action == "screenshot") {
-      mgsv_probe::screenshot::Request(std::filesystem::path(command.at("path").get<std::string>()), command.value("pre_tonemap", false));
+      mgsv_probe::screenshot::Request(std::filesystem::path(command.at("path").get<std::string>()),
+                                      command.value("pre_tonemap", false),
+                                      command.value("layers", false));
       FinishControl(request, true, "Screenshot requested; screenshot.taken advances once the next frame is saved");
       return true;
     }
@@ -3453,6 +3455,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE module, HMODULE /*reshad
   reshade::register_event<reshade::addon_event::present>(mgsv_probe::profiling::OnPresent);
   reshade::register_event<reshade::addon_event::present>(mgsv_probe::screenshot::OnPresent);
   reshade::register_event<reshade::addon_event::reshade_present>(mgsv_probe::screenshot::OnReshadePresent);
+  reshade::register_event<reshade::addon_event::finish_present>(mgsv_probe::screenshot::OnFinishPresent);
   reshade::register_overlay(nullptr, DrawOverlay);
   mgsv_probe::shared_gbuffer::Use();
   return true;
@@ -3470,6 +3473,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE module, HMODULE /*resh
   reshade::unregister_event<reshade::addon_event::present>(mgsv_probe::profiling::OnPresent);
   reshade::unregister_event<reshade::addon_event::present>(mgsv_probe::screenshot::OnPresent);
   reshade::unregister_event<reshade::addon_event::reshade_present>(mgsv_probe::screenshot::OnReshadePresent);
+  reshade::unregister_event<reshade::addon_event::finish_present>(mgsv_probe::screenshot::OnFinishPresent);
   reshade::unregister_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
   reshade::unregister_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
   reshade::unregister_event<reshade::addon_event::destroy_command_list>(OnResetCommandList);

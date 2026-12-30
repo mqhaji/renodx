@@ -81,8 +81,9 @@ struct Resources {
   bool feature_created = false;
   bool probe_complete = false;
   bool history_initialized = false;
-  // The frame of the last evaluation.
+  // The frame of the last evaluation and last common-constants upload.
   uint32_t evaluated_frame = 0u;
+  uint32_t last_constants_frame = 0u;
 };
 
 inline Resources resources = {};
@@ -93,6 +94,8 @@ inline std::array<std::atomic<uint32_t>, resolution::QUALITY_LABELS.size()> reje
 inline std::atomic<bool> fatal_failure_pending = false;
 inline std::atomic<bool> activation_requested = false;
 inline std::atomic<bool> runtime_ready = false;
+inline std::atomic<uint64_t> history_resets = 0u;
+inline std::atomic<const char*> last_reset_reason = nullptr;
 
 inline void CheckAdapter(reshade::api::device* device) {
   if (device == nullptr || resources.adapter_device != nullptr) return;
@@ -251,6 +254,7 @@ inline bool ReleaseFeatureResources() {
   resources.output_height = 0u;
   resources.feature_model = Model::DEFAULT;
   resources.history_initialized = false;
+  resources.last_constants_frame = 0u;
   return true;
 }
 
@@ -431,7 +435,17 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
       frame = resources.evaluated_frame + 1u;
     }
     resources.evaluated_frame = frame;
-    streamline::Check(streamline::host.set_constants(streamline::MakeConstants(inputs.camera, inputs.render_width, inputs.render_height, evaluation.reset), streamline::Frame(frame), sl::ViewportHandle(VIEWPORT)), "Give DLSS the camera");
+    if (evaluation.reset) {
+      history_resets.fetch_add(1u, std::memory_order_relaxed);
+      if (!resources.history_initialized && last_reset_reason.load(std::memory_order_relaxed) == nullptr) {
+        last_reset_reason.store("history uninitialized", std::memory_order_relaxed);
+      }
+    }
+    if (frame != resources.last_constants_frame) {
+      const sl::Constants constants = streamline::MakeConstants(inputs.camera, inputs.render_width, inputs.render_height, evaluation.reset);
+      streamline::Check(streamline::host.set_constants(constants, streamline::Frame(frame), sl::ViewportHandle(VIEWPORT)), "Give DLSS the camera");
+      resources.last_constants_frame = frame;
+    }
 
     dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // Tags given to the evaluation hold only for it. The states are the ones

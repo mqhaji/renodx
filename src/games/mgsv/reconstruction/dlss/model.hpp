@@ -25,16 +25,16 @@ struct ModelOption {
 
 inline constexpr std::array MODEL_OPTIONS = {
     ModelOption{.model = Model::DEFAULT, .label = "DLL Default", .description = "Uses the model selected by the feature DLL."},
-    ModelOption{.model = Model::E, .label = "Preset E", .description = "Balanced CNN model."},
-    ModelOption{.model = Model::F, .label = "Preset F", .description = "Conservative, consistent CNN; the default selection."},
+    ModelOption{.model = Model::E, .label = "Preset E", .description = "Legacy CNN model (deprecated by NVIDIA)."},
+    ModelOption{.model = Model::F, .label = "Preset F", .description = "Legacy CNN model (deprecated by NVIDIA)."},
     ModelOption{.model = Model::J, .label = "Preset J", .description = "Sharp first-generation transformer with more flicker than K."},
-    ModelOption{.model = Model::K, .label = "Preset K", .description = "Stable first-generation transformer and general native-resolution model."},
+    ModelOption{.model = Model::K, .label = "Preset K", .description = "Stable first-generation transformer; the default selection."},
     ModelOption{.model = Model::L, .label = "Preset L", .description = "Second-generation transformer optimized for very small inputs."},
     ModelOption{.model = Model::M, .label = "Preset M", .description = "Aggressive second-generation transformer with strong detail recovery."},
 };
 
-inline constexpr Model DEFAULT_MODEL = Model::F;
-static_assert(static_cast<uint8_t>(DEFAULT_MODEL) == 6u);
+inline constexpr Model DEFAULT_MODEL = Model::K;
+static_assert(static_cast<uint8_t>(DEFAULT_MODEL) == 11u);
 
 inline const ModelOption* FindModelOption(Model model) {
   const auto found = std::ranges::find_if(

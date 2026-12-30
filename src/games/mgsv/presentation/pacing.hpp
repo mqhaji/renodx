@@ -29,6 +29,9 @@
 // still to be submitted, so the hold runs from N-3's completion.
 namespace mgsv::presentation::pacing {
 
+inline std::atomic<double> last_gpu_frame_us = 0.0;
+inline std::atomic<double> last_to_present_us = 0.0;
+
 namespace internal {
 
 inline int64_t Now() {
@@ -212,6 +215,8 @@ inline void Wait(uint32_t frame, bool on) {
           WaitForSingleObject(hold.timer, INFINITE);
         }
       }
+      last_gpu_frame_us.store(hold.gpu_frame, std::memory_order_relaxed);
+      last_to_present_us.store(hold.to_present, std::memory_order_relaxed);
     }
   }
   hold.starts[slot(frame)] = {frame, internal::Now()};

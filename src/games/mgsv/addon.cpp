@@ -673,6 +673,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             mgsv::engine::exposure::probe_enabled.store(value >= 0.5f, std::memory_order_relaxed);
             return true;
           }
+          // Not a saved setting: 1 shows only DLSS-G interpolated frames.
+          if (key == "DlssgShowOnlyInterpolated") {
+            mgsv::presentation::dlss::show_only_interpolated.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
           if (key != "FxTemporalReconstructionMode") return false;
           const auto mode = reconstruction::state::NormalizeTemporalMode(value);
           const auto* option = reconstruction::transitions::FindTemporalModeOption(mode);
@@ -682,10 +687,45 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           return true;
         },
         std::memory_order_release);
+    mgsv::rendering::probe::read_extra_state.store(
+        +[](mgsv::rendering::probe::EngineState* out) {
+          if (out == nullptr) return;
+          namespace dlssg = mgsv::presentation::dlss;
+          out->dlssg_started = dlssg::telemetry.started.load(std::memory_order_relaxed);
+          out->dlssg_on = dlssg::telemetry.on.load(std::memory_order_relaxed);
+          out->dlssg_mode = dlssg::telemetry.mode.load(std::memory_order_relaxed);
+          out->dlssg_status = dlssg::telemetry.status.load(std::memory_order_relaxed);
+          out->dlssg_frames_requested = dlssg::telemetry.frames_requested.load(std::memory_order_relaxed);
+          out->dlssg_frames_presented = dlssg::telemetry.frames_presented.load(std::memory_order_relaxed);
+          out->dlssg_frames_max = dlssg::telemetry.frames_max.load(std::memory_order_relaxed);
+          out->dlssg_dynamic_supported = dlssg::telemetry.dynamic_supported.load(std::memory_order_relaxed);
+          out->dlssg_vsync_supported = dlssg::telemetry.vsync_supported.load(std::memory_order_relaxed);
+          out->dlssg_min_size = dlssg::telemetry.min_size.load(std::memory_order_relaxed);
+          mgsv::presentation::reflex::ReadTelemetry(&out->reflex_backend, &out->reflex_mode, &out->reflex_low_latency_available, &out->reflex_on_since);
+          out->pcl_pings_received = mgsv::presentation::pcl_stats::pings_received.load(std::memory_order_relaxed);
+          out->pcl_pings_marked = mgsv::presentation::pcl_stats::pings_marked.load(std::memory_order_relaxed);
+          out->pacing_gpu_frame_us = mgsv::presentation::pacing::last_gpu_frame_us.load(std::memory_order_relaxed);
+          out->pacing_to_present_us = mgsv::presentation::pacing::last_to_present_us.load(std::memory_order_relaxed);
+          out->recon_mode = static_cast<uint32_t>(mgsv::reconstruction::state::GetTemporalMode());
+          out->dlss_model = static_cast<uint32_t>(mgsv::reconstruction::dlss::GetModel());
+          out->dlss_history_initialized = mgsv::reconstruction::dlss::resources.history_initialized;
+          out->dlss_resets = mgsv::reconstruction::dlss::history_resets.load(std::memory_order_relaxed);
+          out->recon_invalidations = mgsv::reconstruction::dispatch::reprojection_invalidations.load(std::memory_order_relaxed);
+          if (const char* reason = mgsv::reconstruction::dlss::last_reset_reason.load(std::memory_order_relaxed); reason != nullptr) {
+            std::snprintf(out->recon_last_reset_reason.data(), out->recon_last_reset_reason.size(), "%s", reason);
+          }
+          if (const char* cut = mgsv::engine::frame_state::Get().last_cut_reason; cut != nullptr) {
+            std::snprintf(out->frame_last_cut_reason.data(), out->frame_last_cut_reason.size(), "%s", cut);
+          }
+          out->dlss_last_exposure_active = mgsv::reconstruction::dx12::runtime.last_exposure_active;
+          out->dlss_last_exposure_scale = mgsv::reconstruction::dx12::runtime.last_exposure_scale;
+        },
+        std::memory_order_release);
   } else if (fdw_reason == DLL_PROCESS_DETACH) {
     mgsv::lighting::reflections::UseProbe(false);
     mgsv::reconstruction::dx12::UseProbe(false);
     mgsv::rendering::probe::transition.store(nullptr, std::memory_order_release);
+    mgsv::rendering::probe::read_extra_state.store(nullptr, std::memory_order_release);
     mgsv::rendering::probe::UseProbe(false);
   }
   // Each feature's device, command list and resource callbacks. module_check and

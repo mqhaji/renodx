@@ -195,6 +195,7 @@ class StandIn final : public IDXGISwapChain4 {
     const std::unique_lock frame_lock(frame_mutex);
     Microsoft::WRL::ComPtr<IDXGISwapChain4> shown;
     bool shown_d3d12 = false;
+    uint32_t submitted_frame = 0u;
     // Runs with both locks held.
     const auto show_through_d3d11 = [this, &shown](const char* reason) {
       reshade::log::message(reshade::log::level::error, (std::string("MgsvPresent: presenting through D3D12 failed; frames are shown through D3D11 and frame generation is off until the game restarts: ") + reason).c_str());
@@ -219,9 +220,12 @@ class StandIn final : public IDXGISwapChain4 {
         const std::unique_lock scene_lock(reconstruction::presented_scene.mutex);
         scene = std::exchange(reconstruction::presented_scene.scene, std::nullopt);
       }
+      // Snapshot the engine frame once for pacing, DLSS-G, and Reflex Present markers
+      // so a concurrent Kick on the main thread cannot advance the frame ID mid-Present.
+      submitted_frame = engine::game_frame::Submitted();
       // Before the flush below, which submits it with the frame's last D3D11
       // work; through D3D11, the Present submits it.
-      pacing::Signal(context11.Get(), engine::game_frame::Submitted());
+      pacing::Signal(context11.Get(), submitted_frame);
       if (output_d3d12) {
         try {
           // The frame's D3D11 work ends here. Nothing else submits it: the
@@ -236,7 +240,7 @@ class StandIn final : public IDXGISwapChain4 {
           Check(commands->Reset(recording.allocator.Get(), nullptr), "Reset the presentation command list");
           // Each generator ignores the call while it has no swap chain.
           fsr_generator.Frame(device12.Get(), commands.Get(), output.Get(), scene, hud_less12.Get(), color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
-          dlss_generator.Frame(output.Get(), scene, hud_less12.Get(), ui12.Get());
+          dlss_generator.Frame(output.Get(), submitted_frame, scene, hud_less12.Get(), ui12.Get());
           auto* const target = back_buffers[output->GetCurrentBackBufferIndex()].Get();
           rendering::d3d12_compute::Transition(commands.Get(), target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
           rendering::d3d12_compute::Transition(commands.Get(), frame12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -267,9 +271,10 @@ class StandIn final : public IDXGISwapChain4 {
     if (shown == nullptr) return S_OK;
     // Without vertical sync, tearing is what lets a variable refresh rate display follow the frames.
     const bool tear = sync_interval == 0u && (output_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u;
-    reflex::MarkPresent(sl::PCLMarker::ePresentStart);
-    const HRESULT result = shown->Present(sync_interval, tear ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u);
-    reflex::MarkPresent(sl::PCLMarker::ePresentEnd);
+    const UINT present_interval = (dlss_generator.started && sync_interval > 1u ? 1u : sync_interval);
+    reflex::MarkPresent(sl::PCLMarker::ePresentStart, submitted_frame);
+    const HRESULT result = shown->Present(present_interval, tear ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u);
+    reflex::MarkPresent(sl::PCLMarker::ePresentEnd, submitted_frame);
     if (!shown_d3d12) return result;
     {
       const std::unique_lock lock(mutex);

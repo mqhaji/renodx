@@ -97,6 +97,35 @@ struct EngineState {
   bool post_scene_exposure_active = false;
   float true_exposure = 0.f;
   float scene_scale = 1.f;
+
+  // Appended DLSS-G, Reflex/PCL, pacing, and reconstruction reset telemetry.
+  bool dlssg_started = false;
+  bool dlssg_on = false;
+  uint32_t dlssg_mode = 0u;
+  uint32_t dlssg_status = 0u;
+  uint32_t dlssg_frames_requested = 0u;
+  uint32_t dlssg_frames_presented = 0u;
+  uint32_t dlssg_frames_max = 0u;
+  bool dlssg_dynamic_supported = false;
+  bool dlssg_vsync_supported = false;
+  uint32_t dlssg_min_size = 0u;
+  uint32_t reflex_backend = 0u;
+  uint32_t reflex_mode = 0u;
+  bool reflex_low_latency_available = false;
+  uint32_t reflex_on_since = 0u;
+  uint64_t pcl_pings_received = 0u;
+  uint64_t pcl_pings_marked = 0u;
+  double pacing_gpu_frame_us = 0.0;
+  double pacing_to_present_us = 0.0;
+  uint32_t recon_mode = 0u;
+  uint32_t dlss_model = 0u;
+  bool dlss_history_initialized = false;
+  uint64_t dlss_resets = 0u;
+  uint64_t recon_invalidations = 0u;
+  std::array<char, 64> recon_last_reset_reason = {};
+  std::array<char, 64> frame_last_cut_reason = {};
+  bool dlss_last_exposure_active = false;
+  float dlss_last_exposure_scale = 1.f;
 };
 
 enum class HandoffStage : uint8_t {
