@@ -200,6 +200,7 @@ struct Block {
   // NRD is created once per device; after an error the temporal average stays.
   bool denoiser_attempted = false;
   bool denoiser_usable = false;
+  bool direction_history_sized = false;
   std::array<uint32_t, 2> render_size = {};
   std::array<uint32_t, 2> lighting_size = {};
   // Whether the outputs and the history slot hold a result at these sizes.
@@ -442,10 +443,14 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
           rendering::d3d12_bridge::Check(bridge.device11->CreateShaderResourceView(trace_inputs[index], nullptr, &block.trace_views[index]), "Create trace input view");
         }
         for (auto& slot : block.history) {
-          for (auto& image : slot) {
-            image = compute::CreateTexture(device12, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+          for (size_t index = 0u; index < slot.size(); ++index) {
+            // Keep the unused direction ping-pong at 1x1 while NRD is active.
+            const uint32_t tex_width = (index == 2u ? 1u : width);
+            const uint32_t tex_height = (index == 2u ? 1u : height);
+            slot[index] = compute::CreateTexture(device12, tex_width, tex_height, DXGI_FORMAT_R16G16B16A16_FLOAT);
           }
         }
+        block.direction_history_sized = false;
         constexpr std::array formats = {DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R32_FLOAT,
                                         DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                         DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -467,6 +472,14 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
       // which must lead from the same camera.
       const auto& last = block.denoised_camera;
       const bool denoise = block.denoiser_usable && camera_valid;
+      if (!denoise && !block.direction_history_sized) {
+        rendering::d3d12_bridge::Drain();
+        for (auto& slot : block.history) {
+          slot[2] = compute::CreateTexture(bridge.device12.Get(), width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        }
+        block.direction_history_sized = true;
+        reprojection.history_usable = 0u;
+      }
       const bool consecutive = denoise && last.valid && history_valid && camera.reservation == last.reservation + 1u
                                && previous.reservation == last.reservation && camera.owner_generation == last.owner_generation
                                && camera.reset_generation == last.reset_generation && camera.cut_generation == last.cut_generation

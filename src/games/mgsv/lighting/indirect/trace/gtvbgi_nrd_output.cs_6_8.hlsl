@@ -49,10 +49,11 @@ void main(uint3 thread_id: SV_DispatchThreadID) {
   // The temporal pass records a zero receiver depth where it had no usable
   // result, which are the pixels NRD skipped.
   const float z = history_receiver.Load(int3(lighting_pixel, 0)).x;
-  const bool nrd_skipped = (denoiser_flags & 2u) != 0u || !(z > 0.0);
+  const bool nrd_disabled = (denoiser_flags & 2u) != 0u;
+  const bool nrd_skipped = nrd_disabled || !(z > 0.0);
   if (nrd_skipped || any(!isfinite(denoised))) {
     result_output[lighting_pixel] = held;
-    direction_output[lighting_pixel] = nrd_skipped
+    direction_output[lighting_pixel] = nrd_disabled
                                            ? history_direction.Load(int3(lighting_pixel, 0))
                                            : float4(0.0, 0.0, 0.0, renodx::color::y::from::BT709(held.rgb));
     occlusion_direction_output[lighting_pixel] = held_occlusion_direction;

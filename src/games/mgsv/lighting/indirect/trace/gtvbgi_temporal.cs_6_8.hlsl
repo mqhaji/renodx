@@ -128,7 +128,9 @@ cbuffer DenoiserConstants : register(b2) {
   if (!usable) {
     history_output[lighting_pixel] = current;
     receiver_output[lighting_pixel] = 0.0;
-    direction_output[lighting_pixel] = current_direction;
+    if (!denoise) {
+      direction_output[lighting_pixel] = current_direction;
+    }
     occlusion_direction_output[lighting_pixel] = current_occlusion_direction;
     return;
   }
