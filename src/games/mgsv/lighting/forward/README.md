@@ -15,7 +15,7 @@ How a cube map takes today's sky and light is in [area_cube.hlsli](../reflection
 ## How it works
 
 - **Surroundings.** The sky environment map replaces the cube's sky, and today's light relights the rest, as on [rivers](../../water/README.md). How much sky there is comes from the engine's ambient light on the glass, which its light probes shade, over the map's light on open ground: all of it on a truck in the open, half under a camouflage net, 7% at a window under a porch. Cubes of rooms, which show little sky, are lit as in the game.
-- **Glass.** It is taken as smooth and mirrors the sun and lamps at their size, because the game mirrors its cube sharply at any roughness and uses the roughness only to widen highlights. A pane reflects at both sides, at least what clear glass does. The light it lets through is added in linear light.
+- **Glass.** The environment cube mirrors sharply while direct sun/moon and local-light specular respect the material's authored roughness (`m_materials[3].y`, or `m_materials[4].z` for metallic archaea glass) and hemisphere test (`dot(N, L) > 0`). Local lamps use normalized GGX with Karis sphere-area widening so invisible unshadowed fill lights (such as the ACC cabin lights) do not reflect as bright bare bulbs, and sun/moon discs widen by the glass roughness lobe. A pane reflects at both sides, at least what clear glass does. The light it lets through is added in linear light.
 
 ## Limits
 

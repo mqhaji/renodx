@@ -133,6 +133,7 @@ GlassOutput main(GlassInput input) {
   const float specular_mask = 1.0;
   const float specular_power = exp2(lerp(12.0, 1.0, g_psMaterial.m_materials[3].y));
 #endif
+  const float alpha_sq = 2.0 / (specular_power + 2.0);
   // The lamps, the sun or moon, and the ambient light.
   float3 lamp_diffuse[3];
   float3 lamp_specular[3];
@@ -146,9 +147,28 @@ GlassOutput main(GlassInput input) {
     const float softened = max(lamp_distance, g_psObject.m_localParam[2][i]) + lamp_color.w;
     const float d2 = softened * softened;
     const float3 lamp_light = lamp_color.rgb * max(1.0 / d2 - lamp.w * d2, 0.0);
-    float2 factors = GetLightFactors(normal, to_lamp / lamp_distance, eye_direction, specular_power);
-    // Mod edit.
-    if (mirrors_light) factors.y = GetMirroredLight(mirror, to_lamp / lamp_distance, LAMP_RADIUS / softened, mirror_width);
+    const float3 lamp_direction = to_lamp / max(lamp_distance, 1e-4);
+    float2 factors = GetLightFactors(normal, lamp_direction, eye_direction, specular_power);
+    // Mod edit: use hemisphere-gated, roughness-aware GGX with Karis sphere-area
+    // widening for local lights so invisible interior fill lights do not reflect
+    // as bare glowing bulbs on cabin glass.
+    if (mirrors_light) {
+      const float no_l = saturate(dot(normal, lamp_direction));
+      const float no_v = saturate(dot(normal, -eye_direction));
+      if (no_l > 0.0 && no_v > 0.0) {
+        const float3 half_vec = normalize(lamp_direction - eye_direction);
+        const float no_h = saturate(dot(normal, half_vec));
+        const float a = max(sqrt(alpha_sq), 0.06);
+        const float a_prime = saturate(a + 0.5 * (LAMP_RADIUS / max(softened, 1e-3)));
+        const float a2 = a_prime * a_prime;
+        const float denom = no_h * no_h * (a2 - 1.0) + 1.0;
+        const float ggx_ndf = (a * a) / max(denom * denom, 1e-6);
+        const float vis = 0.5 / max(no_l * sqrt(no_v * no_v * (1.0 - a2) + a2) + no_v * sqrt(no_l * no_l * (1.0 - a2) + a2), 1e-6);
+        factors.y = ggx_ndf * vis * no_l;
+      } else {
+        factors.y = 0.0;
+      }
+    }
     lamp_diffuse[i] = factors.x * lamp_light;
     lamp_specular[i] = factors.y * lamp_light * specular_mask;
   }
@@ -161,10 +181,10 @@ GlassOutput main(GlassInput input) {
   const float sun_fade = 1.0 - saturate((view_z - g_psObject.m_localParam[0].w) * g_psObject.m_localParam[1].w);
   float3 sun_light = g_psObject.m_localParam[1].xyz * (sun_fade * sun_fade);
   float2 sun_factors = GetLightFactors(normal, sun_direction, eye_direction, specular_power);
-  // Mod edit.
+  // Mod edit: hemisphere-gate sun/moon reflection and respect authored glass roughness.
   if (mirrors_light) {
     sun_light *= CloudShadowWorld(cloud_shadow_map, g_samplerLinear_Wrap, g_psScene.m_eyepos.xyz, world_position - g_psScene.m_eyepos.xyz, sun_direction);
-    sun_factors.y = GetMirroredLight(mirror, sun_direction, SKY_SUN_RADIUS, mirror_width);
+    sun_factors.y = (sun_factors.x > 0.0) ? GetMirroredLight(mirror, sun_direction, SKY_SUN_RADIUS, max(mirror_width, 2.0 * sqrt(alpha_sq))) : 0.0;
   }
   const float3 diffuse = sun_factors.x * sun_light * shadow + lamp_diffuse[0] + lamp_diffuse[1] + lamp_diffuse[2];
   const float3 specular = sun_factors.y * sun_light * shadow * specular_mask + lamp_specular[0] + lamp_specular[1] + lamp_specular[2];
