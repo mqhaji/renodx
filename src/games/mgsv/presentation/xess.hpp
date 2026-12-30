@@ -46,6 +46,12 @@ inline std::atomic<uint32_t> generated_frames = 1u;
 inline std::atomic<uint32_t> max_interpolated_frames = 1u;
 inline std::atomic<bool> show_only_interpolated = false;
 inline std::atomic<bool> ui_composition_enabled = true;
+inline std::atomic<uint32_t> low_latency_wanted = 1u;
+
+inline bool KeptOn() {
+  return startup_provider.load(std::memory_order_acquire) == Provider::INTEL_XESS && generate.load(std::memory_order_relaxed)
+         && unavailable_reason.load(std::memory_order_acquire) == nullptr;
+}
 
 namespace internal {
 
@@ -198,6 +204,12 @@ inline void OnStage(engine::game_frame::Stage stage, uint32_t frame) {
   }
 }
 
+inline const char* UnavailableReason() {
+  const std::shared_lock lock(internal::xell_state.mutex);
+  if (internal::xell_state.context != nullptr) return nullptr;
+  return "Intel XeLL could not start. Check ReShade.log and libxell.dll.";
+}
+
 struct Generator {
   internal::Libraries libraries;
   xell_context_handle_t xell_context = nullptr;
@@ -205,6 +217,7 @@ struct Generator {
   History history;
   bool started = false;
   bool enabled = false;
+  bool xell_enabled = false;
   bool ui_composition = false;
   bool show_only_interp = false;
   uint32_t max_frames = 1u;
@@ -289,6 +302,7 @@ struct Generator {
         internal::xell_state.add_marker = libraries.xell_add_marker_data;
       }
       enabled = false;
+      xell_enabled = true;
       ui_composition = false;
       show_only_interp = false;
       started = true;
@@ -298,6 +312,31 @@ struct Generator {
     } catch (...) {
       Shutdown();
       throw;
+    }
+  }
+
+  [[nodiscard]] bool NeedsXellModeChange() const {
+    if (!started || xell_context == nullptr || libraries.xell_set_sleep_mode == nullptr) return false;
+    const bool want_on = KeptOn() || low_latency_wanted.load(std::memory_order_relaxed) != 0u;
+    return want_on != xell_enabled;
+  }
+
+  // Caller must idle the GPU queue before calling xellSetSleepMode.
+  void ApplyXellMode() {
+    if (!started || xell_context == nullptr || libraries.xell_set_sleep_mode == nullptr) return;
+    const bool want_on = KeptOn() || low_latency_wanted.load(std::memory_order_relaxed) != 0u;
+    if (want_on == xell_enabled) return;
+    const xell_sleep_params_t sleep_params = {
+        .minimumIntervalUs = 0u,
+        .bLowLatencyMode = (want_on ? 1u : 0u),
+        .bLowLatencyBoost = 0u,
+        .reserved = 0u,
+    };
+    if (const xell_result_t result = libraries.xell_set_sleep_mode(xell_context, &sleep_params); result == XELL_RESULT_SUCCESS) {
+      xell_enabled = want_on;
+    } else {
+      reshade::log::message(reshade::log::level::warning,
+                            ("MgsvPresent: xellSetSleepMode failed with result " + std::to_string(static_cast<int>(result)) + ".").c_str());
     }
   }
 
@@ -499,6 +538,7 @@ struct Generator {
       static_cast<void>(libraries.xell_destroy_context(xell_context));
       xell_context = nullptr;
     }
+    xell_enabled = false;
     started = false;
     active_present_id = 0u;
   }

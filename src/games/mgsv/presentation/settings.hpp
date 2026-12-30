@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <utility>
 
 #include <deps/imgui/imgui.h>
@@ -23,6 +24,7 @@
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
+#include "low_latency.hpp"
 #include "reflex.hpp"
 #include "xess.hpp"
 
@@ -37,8 +39,9 @@ struct Settings {
   float frames = 0.f;
   float dlss_mode = 0.f;
   float debug_view = 0.f;
-  float reflex = 1.f;
+  float low_latency = 1.f;
   renodx::utils::settings::Setting* mode_setting = nullptr;
+  renodx::utils::settings::Setting* low_latency_setting = nullptr;
 };
 
 // Why the selected provider generates no frames, or nullptr.
@@ -72,15 +75,24 @@ inline const char* UnavailableReason(Provider provider) {
 }
 
 // A dropdown for `setting`, which is hidden and saves the value.
-inline renodx::utils::settings::Setting* Dropdown(renodx::utils::settings::Setting* setting, std::function<bool()> is_visible, std::function<bool(size_t)> option_enabled = nullptr) {
+inline renodx::utils::settings::Setting* Dropdown(
+    renodx::utils::settings::Setting* setting,
+    std::function<bool()> is_visible,
+    std::function<bool(size_t)> option_enabled = nullptr,
+    std::function<std::string(size_t)> preview_formatter = nullptr,
+    std::function<const char*(size_t)> disabled_tooltip = nullptr) {
   return new renodx::utils::settings::Setting{
       .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
       .can_reset = false,
       .label = setting->label,
       .section = setting->section,
-      .on_draw = [setting, option_enabled = std::move(option_enabled)] {
+      .on_draw = [setting,
+                  option_enabled = std::move(option_enabled),
+                  preview_formatter = std::move(preview_formatter),
+                  disabled_tooltip = std::move(disabled_tooltip)] {
           const auto current = static_cast<size_t>(std::clamp(setting->GetValue(), 0.f, static_cast<float>(setting->labels.size() - 1u)));
-          const bool open = ImGui::BeginCombo(setting->label.c_str(), setting->labels[current].c_str());
+          const std::string preview = (preview_formatter == nullptr ? setting->labels[current] : preview_formatter(current));
+          const bool open = ImGui::BeginCombo(setting->label.c_str(), preview.c_str());
           if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
             ImGui::SetTooltip("%s", setting->tooltip.c_str());
           }
@@ -94,6 +106,12 @@ inline renodx::utils::settings::Setting* Dropdown(renodx::utils::settings::Setti
               changed = reconstruction::settings::UpdateSetting(setting, static_cast<float>(index));
             }
             if (!enabled) ImGui::EndDisabled();
+            if (!enabled && disabled_tooltip != nullptr
+                && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+              if (const char* reason = disabled_tooltip(index); reason != nullptr) {
+                ImGui::SetTooltip("%s", reason);
+              }
+            }
             if (selected) {
               ImGui::SetItemDefaultFocus();
             }
@@ -156,22 +174,48 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .labels = {"Off", "Tear Lines", "Reset Indicators", "Pacing Lines", "Inputs"},
       .is_visible = [] { return false; },
   };
-  auto* reflex_mode = new Setting{
-      .key = "FrameGenerationReflex",
-      .binding = &settings_state->reflex,
+  settings_state->low_latency_setting = new Setting{
+      .key = "LowLatencyMode",
+      .binding = &settings_state->low_latency,
       .value_type = SettingValueType::INTEGER,
       .default_value = 1.f,
-      .label = "NVIDIA Reflex Low Latency",
+      .label = "Low Latency Mode",
       .section = "Frame Generation",
-      .tooltip = "Holds each frame's start until the GPU needs it, which keeps the time from input to display short. On + Boost also keeps the GPU's clocks high, at slightly higher power draw. While NVIDIA DLSS generates frames, Reflex stays On or On + Boost.",
+      .tooltip = "Automatically uses NVIDIA Reflex, Intel XeLL, or AMD Anti-Lag 2 to reduce input-to-display latency. On + Boost is supported only by NVIDIA Reflex. While NVIDIA DLSS or Intel XeSS Frame Generation is active, Low Latency Mode stays enabled.",
       .labels = {"Off", "On", "On + Boost"},
       .is_visible = [] { return false; },
   };
-  auto* reflex_dropdown = Dropdown(
-      reflex_mode,
-      [] { return reflex::UnavailableReason() != reflex::NO_NVIDIA; },
-      [](size_t index) { return index != 0u || !reflex::KeptOn(); });
-  reflex_dropdown->is_enabled = [] { return reflex::UnavailableReason() == nullptr; };
+  auto* low_latency_dropdown = Dropdown(
+      settings_state->low_latency_setting,
+      [] { return true; },
+      [](size_t index) {
+        if (index == 0u) return !low_latency::KeptOn();
+        if (index == 2u) return low_latency::SupportsBoost();
+        return true;
+      },
+      [](size_t index) -> std::string {
+        const auto backend = low_latency::ActiveBackend();
+        size_t effective = index;
+        if (effective == 0u && low_latency::KeptOn()) {
+          effective = 1u;
+        } else if (effective == 2u && !low_latency::SupportsBoost()) {
+          effective = 1u;
+        }
+        static constexpr std::array<const char*, 3> LABELS = {"Off", "On", "On + Boost"};
+        const char* name = low_latency::BackendName(backend);
+        if (name == nullptr) return LABELS[effective];
+        return std::string(LABELS[effective]) + " (" + name + ")";
+      },
+      [](size_t index) -> const char* {
+        if (index == 0u && low_latency::KeptOn()) {
+          return "Required while NVIDIA DLSS or Intel XeSS Frame Generation is active.";
+        }
+        if (index == 2u && !low_latency::SupportsBoost()) {
+          return "On + Boost is supported only by NVIDIA Reflex.";
+        }
+        return nullptr;
+      });
+  low_latency_dropdown->is_enabled = [] { return low_latency::UnavailableReason() == nullptr; };
   const std::array<Setting*, 12> added = {
       settings_state->mode_setting,
       Dropdown(settings_state->mode_setting, [] { return true; }),
@@ -198,23 +242,23 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
                || provider == Provider::INTEL_XESS; }),
       debug_view,
       Dropdown(debug_view, [settings_state] { return NormalizeProvider(settings_state->mode) == Provider::AMD_FSR && startup_provider.load(std::memory_order_acquire) == Provider::AMD_FSR; }),
-      reflex_mode,
-      reflex_dropdown,
+      settings_state->low_latency_setting,
+      low_latency_dropdown,
       new Setting{
           .value_type = SettingValueType::CUSTOM,
           .can_reset = false,
-          .label = "NVIDIA Reflex Low Latency Status",
+          .label = "Low Latency Mode Status",
           .section = "Frame Generation",
           .on_draw = [] {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.2f, 0.2f, 1.f));
-            ImGui::TextWrapped("%s", reflex::UnavailableReason());
+            ImGui::TextWrapped("%s", low_latency::UnavailableReason());
             ImGui::PopStyleColor();
             return false; },
           // Not when the Frame Generation note already says it.
           .is_visible = [settings_state] {
-            const char* reason = reflex::UnavailableReason();
+            const char* reason = low_latency::UnavailableReason();
             const Provider provider = NormalizeProvider(settings_state->mode);
-            return reason != nullptr && reason != reflex::NO_NVIDIA && (provider == Provider::OFF || reason != UnavailableReason(provider)); },
+            return reason != nullptr && (provider == Provider::OFF || reason != UnavailableReason(provider)); },
       },
   };
   // Outside the presets, and drawn above the preset selector.
@@ -233,7 +277,7 @@ inline void ApplySettings(const Settings& settings_state) {
   dlss::generated_frames.store(requested_frames, std::memory_order_relaxed);
   xess::generated_frames.store(requested_frames, std::memory_order_relaxed);
   dlss::generation_mode.store(static_cast<sl::DLSSGMode>(std::min(static_cast<uint32_t>(settings_state.dlss_mode), 2u) + 1u), std::memory_order_relaxed);
-  reflex::wanted.store(static_cast<uint32_t>(settings_state.reflex), std::memory_order_relaxed);
+  low_latency::ApplySetting(static_cast<uint32_t>(settings_state.low_latency));
   static constexpr std::array<uint32_t, 5> DEBUG_VIEWS = {0u, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_TEAR_LINES, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_RESET_INDICATORS, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_PACING_LINES, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW};
   fsr::debug_flags.store(DEBUG_VIEWS[std::min(static_cast<size_t>(settings_state.debug_view), DEBUG_VIEWS.size() - 1u)], std::memory_order_relaxed);
 }

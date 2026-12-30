@@ -1,6 +1,6 @@
 # Frame generation
 
-**Frame Generation** shows generated frames between the game's. AMD FSR Frame Generation runs through AMD's signed DLLs, NVIDIA DLSS Frame Generation through NVIDIA's Streamline DLLs, and Intel XeSS Frame Generation through Intel's XeSS-FG and XeLL DLLs, one per session. The section also holds NVIDIA Reflex, which works without frame generation too.
+**Frame Generation** shows generated frames between the game's. AMD FSR Frame Generation runs through AMD's signed DLLs, NVIDIA DLSS Frame Generation through NVIDIA's Streamline DLLs, and Intel XeSS Frame Generation through Intel's XeSS-FG and XeLL DLLs, one per session. The section also holds the unified **Low Latency Mode**, which selects NVIDIA Reflex, Intel XeLL, or AMD Anti-Lag 2 automatically based on the active provider and GPU vendor.
 
 ## Constraints
 
@@ -34,7 +34,7 @@ Select the provider and restart the game. A red note under the setting says what
 | Frame Generation | `FrameGenerationMode` | Off (0), AMD FSR (1), NVIDIA DLSS (2), Intel XeSS (3) | Off |
 | DLSS Mode | `FrameGenerationDlssMode` | Fixed, Auto, Dynamic | Fixed |
 | Generated Frames | `FrameGenerationFrames` | 2x, 3x, 4x, 5x, 6x | 2x |
-| NVIDIA Reflex Low Latency | `FrameGenerationReflex` | Off, On, On + Boost | On |
+| Low Latency Mode | `LowLatencyMode` | Off (0), On (1), On + Boost (2) | On |
 | Debug View | `FrameGenerationDebugView` | Off, Tear Lines, Reset Indicators, Pacing Lines, Inputs | Off |
 
 These are saved outside the presets, so Preset Off and Reset All leave them as they are.
@@ -42,10 +42,11 @@ These are saved outside the presets, so Preset Off and Reset All leave them as t
 - **Frame Generation** is read at startup, because the game's swap chain is created for it: turning it on or changing the provider takes a restart. After a start with it on, it can be turned off and on while playing. It needs a temporal reconstruction method, which prepares the depth and motion.
 - **DLSS Mode.** Fixed generates what Generated Frames asks for. Auto does too, but stops while that would lower the frame rate. Dynamic lets DLSS choose, frame by frame, to reach the display's refresh rate. Where Streamline refuses Dynamic (`bIsDynamicMFGSupported`), the mod asks for Auto, as NVIDIA's guide suggests.
 - **Generated Frames** is how many frames are shown for each of the game's. A value above what the DLLs report (`numFramesToGenerateMax`) gives that maximum.
-- **NVIDIA Reflex** holds each frame's start until the GPU needs the frame, so less time passes between input and display. On + Boost also asks the driver to keep the GPU's clocks high. The control is hidden on other GPUs and grayed where the driver does not run Reflex.
-  - Without frame generation it runs through NVAPI on the game's D3D11 device.
-  - After a start with NVIDIA DLSS it runs through Streamline. While frames are generated `Off` is disabled, while `On` and `On + Boost` remain selectable because the generator requires Reflex active.
-  - It does not run after a start with AMD FSR or Intel XeSS (which uses Intel XeLL instead), and a red note says so.
+- **Low Latency Mode** (`low_latency.hpp`) replaces `FrameGenerationReflex` and picks the backend automatically:
+  - **NVIDIA Reflex** (`reflex.hpp`) — used with NVIDIA DLSS Frame Generation (via Streamline) and when Frame Generation is Off on NVIDIA GPUs (via NVAPI on D3D11). Supports `Off`, `On`, and `On + Boost`.
+  - **Intel XeLL** (`xess.hpp`) — used automatically with Intel XeSS Frame Generation (on Intel and SM 6.4+ non-Intel GPUs). Supports `Off` and `On` (`On + Boost` is disabled).
+  - **AMD Anti-Lag 2** (`antilag2.hpp`) — used on AMD RDNA 1+ GPUs via driver exports (`amdxx64.dll` on DX11 when Frame Generation is Off, `amdxc64.dll` on DX12 with `MarkEndOfFrameRendering` and `IID_IFfxAntiLag2Data` when AMD FSR Frame Generation runs). Supports `Off` and `On` (`On + Boost` is disabled). Minimal MIT headers and `license.txt` live under `presentation/sdk/antilag2/`.
+  - While NVIDIA DLSS or Intel XeSS Frame Generation is active, `Off` is disabled because both generators require low latency active. The dropdown preview shows the active backend name (e.g. `On (NVIDIA Reflex)`, `On (Intel XeLL)`, `On (AMD Anti-Lag 2)`).
 - **Debug View** draws AMD's marks, after a start with AMD FSR. Inputs shows what the generator reads and builds.
 
 ## How it works

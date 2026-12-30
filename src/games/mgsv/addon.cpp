@@ -95,6 +95,7 @@
 #include "postprocess/bloom/bloom.hpp"
 #include "postprocess/depth_of_field/depth_of_field.hpp"
 #include "presentation/generation.hpp"
+#include "presentation/low_latency.hpp"
 #include "presentation/output/output.hpp"
 #include "presentation/output/ui_compose.hpp"
 #include "presentation/output/ui_layer.hpp"
@@ -170,13 +171,12 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
         },
         std::memory_order_release);
     mgsv::engine::exposure::Install();
-    mgsv::presentation::reflex::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+    mgsv::presentation::low_latency::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
     mgsv::engine::game_frame::Install(+[](mgsv::engine::game_frame::Stage stage, uint32_t frame) {
       if (stage == mgsv::engine::game_frame::Stage::BUILD) {
         mgsv::engine::frame_state::Update();
       }
-      mgsv::presentation::reflex::OnStage(stage, frame);
-      mgsv::presentation::xess::OnStage(stage, frame);
+      mgsv::presentation::low_latency::OnStage(stage, frame);
     });
     mgsv::reconstruction::logging::Info("native view ownership ready for selected presentation");
   } else {
@@ -438,6 +438,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::post_filter::Detach();
   mgsv::engine::motion_vectors::Detach();
   mgsv::engine::draw_2d::Detach();
+  mgsv::presentation::antilag2::Stop();
   mgsv::engine::game_frame::Detach();
   mgsv::engine::frame_state::Detach();
   mgsv::engine::exposure::on_record.store(nullptr, std::memory_order_release);
@@ -692,6 +693,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           if (key == "XefgUiComposition") {
             mgsv::presentation::xess::ui_composition_enabled.store(value >= 0.5f, std::memory_order_relaxed);
             return true;
+          }
+          if (key == "LowLatencyMode") {
+            return reconstruction::settings::UpdateSetting(presentation_settings.low_latency_setting, value);
           }
           if (key != "AntiAliasingMode") return false;
           const auto mode = reconstruction::state::NormalizeTemporalMode(value);

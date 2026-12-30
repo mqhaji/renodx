@@ -42,6 +42,7 @@
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/shared_texture.hpp"
 #include "../rendering/submission.hpp"
+#include "antilag2.hpp"
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
@@ -242,6 +243,10 @@ class StandIn final : public IDXGISwapChain4 {
           // Each generator ignores the call while it has no swap chain.
           fsr_generator.Frame(device12.Get(), commands.Get(), output.Get(), scene, hud_less12.Get(), color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
           dlss_generator.Frame(output.Get(), submitted_frame, scene, hud_less12.Get(), ui12.Get());
+          if (xess_generator.NeedsXellModeChange()) {
+            WaitForQueue(last_use);
+            xess_generator.ApplyXellMode();
+          }
           xess_generator.Frame(output.Get(), submitted_frame, scene, hud_less12.Get());
           auto* const target = back_buffers[output->GetCurrentBackBufferIndex()].Get();
           rendering::d3d12_compute::Transition(commands.Get(), target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -276,6 +281,7 @@ class StandIn final : public IDXGISwapChain4 {
     const UINT present_interval = ((dlss_generator.started || xess_generator.started) && sync_interval > 1u ? 1u : sync_interval);
     reflex::MarkPresent(sl::PCLMarker::ePresentStart, submitted_frame);
     xess_generator.MarkPresent(XELL_PRESENT_START);
+    antilag2::BeforePresent(output.Get());
     const HRESULT result = shown->Present(present_interval, tear ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u);
     xess_generator.MarkPresent(XELL_PRESENT_END);
     reflex::MarkPresent(sl::PCLMarker::ePresentEnd, submitted_frame);
@@ -659,6 +665,9 @@ class StandIn final : public IDXGISwapChain4 {
           output = dlss_generator.CreateSwapChain(factory.Get(), description.OutputWindow, output_description);
         } else if (startup_provider.load(std::memory_order_acquire) == Provider::AMD_FSR) {
           output = fsr_generator.CreateSwapChain(factory.Get(), queue.Get(), description.OutputWindow, output_description);
+          if (output != nullptr && reconstruction::providers::GetVendor() == reconstruction::providers::GpuVendor::AMD) {
+            antilag2::UseD3D12(device12.Get());
+          }
         } else if (startup_provider.load(std::memory_order_acquire) == Provider::INTEL_XESS) {
           output = xess_generator.CreateSwapChain(device12.Get(), factory.Get(), queue.Get(), description.OutputWindow, output_description);
         }
@@ -707,6 +716,7 @@ class StandIn final : public IDXGISwapChain4 {
     }
     dlss_generator.Stop();
     xess_generator.Stop();
+    antilag2::Stop();
     back_buffers.clear();
     back_buffer11.Reset();
     frame12.Reset();
