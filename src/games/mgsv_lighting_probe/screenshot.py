@@ -115,6 +115,8 @@ def convert_screenshot(path, full=False, save_npy=False, exposure_ev=0.0):
     raw = np.fromfile(path.with_suffix(".bin"), np.uint8)
     width, height, fmt, space = meta["width"], meta["height"], meta["format"], meta.get("color_space", 0)
     pre_tonemap = bool(meta.get("pre_tonemap", False))
+    source = meta.get("source")
+    source_tag = f" [{source}]" if source else ""
 
     if pre_tonemap:
         linear, is_u8_like = decode_linear_rgb(raw, width, height, fmt)
@@ -122,7 +124,7 @@ def convert_screenshot(path, full=False, save_npy=False, exposure_ev=0.0):
             np.save(path.with_suffix(".npy"), linear)
         rgb_u8 = (np.clip(linear, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8) if is_u8_like else tonemap_to_u8(linear, exposure_ev)
         save_png(rgb_u8, path.with_suffix(".png"), full=full)
-        print_stats(f"{path.name} (pre-tonemap {width}x{height} fmt={fmt})", linear)
+        print_stats(f"{path.name} (pre-tonemap {width}x{height} fmt={fmt}){source_tag}", linear)
         return
 
     if fmt in (28, 29, 87, 91):
@@ -131,7 +133,7 @@ def convert_screenshot(path, full=False, save_npy=False, exposure_ev=0.0):
         if save_npy:
             np.save(path.with_suffix(".npy"), rgb_u8.astype(np.float32) / 255.0)
         save_png(rgb_u8, path.with_suffix(".png"), full=full)
-        print(f"{width}x{height} format {fmt} color space {space} -> {path.with_suffix('.png')}")
+        print(f"{width}x{height} format {fmt} color space {space}{source_tag} -> {path.with_suffix('.png')}")
         return
 
     if fmt == 10:  # scRGB float: linear BT.709, 1.0 = 80 nits
@@ -145,7 +147,7 @@ def convert_screenshot(path, full=False, save_npy=False, exposure_ev=0.0):
             if save_npy:
                 np.save(path.with_suffix(".npy"), encoded)
             save_png(rgb_u8, path.with_suffix(".png"), full=full)
-            print(f"{width}x{height} format {fmt} color space {space} -> {path.with_suffix('.png')}")
+            print(f"{width}x{height} format {fmt} color space {space}{source_tag} -> {path.with_suffix('.png')}")
             return
         linear = (pq_to_nits(encoded) @ BT2020_TO_BT709.T) / PAPER_WHITE_NITS
     else:
@@ -154,7 +156,7 @@ def convert_screenshot(path, full=False, save_npy=False, exposure_ev=0.0):
     if save_npy:
         np.save(path.with_suffix(".npy"), linear)
     save_png(tonemap_to_u8(linear, exposure_ev), path.with_suffix(".png"), full=full)
-    print(f"{width}x{height} format {fmt} color space {space} -> {path.with_suffix('.png')}")
+    print(f"{width}x{height} format {fmt} color space {space}{source_tag} -> {path.with_suffix('.png')}")
 
 
 def convert_d3d12_manifest(manifest_path, full=False, save_npy=False, exposure_ev=0.0):

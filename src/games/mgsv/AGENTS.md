@@ -86,6 +86,14 @@ Optimizing:
 - Measure at a fixed camera, On / Off / On in one process, with frame time and GPU time apart from CPU recording time. The GPU may still run cached lists while recording is quiet.
 - Fewer samples, lights or effects are a quality tradeoff, not an optimization. If a smaller budget barely helps, measure setup, bindings, dispatches and empty indirect calls first.
 
+Screenshots and captures:
+
+- Never take screenshots from the final presented swapchain (desktop capture, ReShade F12, or the post-`ui_compose` back buffer), because active ReShade FX shaders (such as HDR Analysis), game UI, and ReShade's ImGui overlay contaminate it.
+- Capture visual verification frames from the final game output shader (`GammaControl`, `0x1FF96E86`) before ReShade FX, UI composition, and ReShade's overlay using `src/games/mgsv_lighting_probe/control.ps1 -Action Screenshot -Label <name>`. Check the reported capture `source` (`pre_effects`, or `scene_without_ui` when ReShade FX is off) and inspect the PNG to confirm no ReShade FX or overlay elements leaked in.
+- Capture linear HDR scene radiance before bloom, color LUT, and final tone mapping with `-PreTonemap` (reads `t0` into `Tonemap_0xE04D1471` / `Tonemap_1DLUT_0xC0C26E46` and saves `.npy`).
+- Use `-Action D3D12Capture` for D3D12 compute intermediates, and reserve `-Layers` strictly for UI separation and Frame Generation debugging (never for scene comparison sheets).
+- When adding or changing a visual feature, generate a three-column comparison sheet with `src/games/mgsv_lighting_probe/make_comparison_sheet.py` comparing `Off` (Vanilla everything), `Enhanced before` (Enhanced everything on `HEAD`), and `Enhanced now` (Enhanced everything current), labeling every tile with its scene, weather, and time of day, and present it with the results. Reuse existing `HEAD` captures when available; if capturing `HEAD` would require a separate game reload, use the latest prior Enhanced captures (or a two-column `Off` / `Enhanced` sheet) instead.
+
 Building and testing:
 
 - Build and deploy `Release` by default; use `Debug` only when a task specifically needs Debug features (such as stepping in a debugger, symbols, or assertions), since `Release` includes all probe capabilities and gives accurate performance timings.
@@ -93,7 +101,6 @@ Building and testing:
 - Run builds and `clang-tidy` one after the other: file mappings from the analysis can block writes to generated headers. Before deploying, check that the embedded shader bytes match the current `.cso` files, because a successful compile can leave stale headers.
 - For a test with the probe, deploy the add-on and the current probe together, compare each installed SHA256 with its build, and check the versions in the new log.
 - Keep captures, profiling and shader reloads off until they are needed, and verify that the selected shader really ran. Capture copies can stay in cached command lists, so restart before clean measurements.
-- When adding or changing a visual feature, generate a three-column comparison sheet with src/games/mgsv_lighting_probe/make_comparison_sheet.py comparing `Off` (Vanilla everything), `Enhanced before` (Enhanced everything on `HEAD`), and `Enhanced now` (Enhanced everything current), labeling every tile with its scene, weather, and time of day, and present it with the results. Reuse existing `HEAD` captures when available; if capturing `HEAD` would require a separate game reload, use the latest prior Enhanced captures (or a two-column `Off` / `Enhanced` sheet) instead.
 - Check several inputs and outputs in one visit to the game instead of one run per small edit.
 - Tests are local only: never commit `test/mgsv_rendering`, its registration or test artifacts, and verify that the addon builds without them.
 

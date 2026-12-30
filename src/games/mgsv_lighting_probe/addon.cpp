@@ -3447,13 +3447,16 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE module, HMODULE /*reshad
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_swapchain>(mgsv_probe::ownership::OnDestroySwapchain);
+  reshade::register_event<reshade::addon_event::destroy_swapchain>(mgsv_probe::screenshot::OnDestroySwapchain);
   reshade::register_event<reshade::addon_event::destroy_device>(mgsv_probe::profiling::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
   reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
   reshade::register_event<reshade::addon_event::destroy_command_list>(OnResetCommandList);
+  // Register before OnPresent so a request processed during frame N captures on frame N+1 after reshade_begin_effects.
+  reshade::register_event<reshade::addon_event::present>(mgsv_probe::screenshot::OnPresent);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   reshade::register_event<reshade::addon_event::present>(mgsv_probe::profiling::OnPresent);
-  reshade::register_event<reshade::addon_event::present>(mgsv_probe::screenshot::OnPresent);
+  reshade::register_event<reshade::addon_event::reshade_begin_effects>(mgsv_probe::screenshot::OnReshadeBeginEffects);
   reshade::register_event<reshade::addon_event::reshade_present>(mgsv_probe::screenshot::OnReshadePresent);
   reshade::register_event<reshade::addon_event::finish_present>(mgsv_probe::screenshot::OnFinishPresent);
   reshade::register_overlay(nullptr, DrawOverlay);
@@ -3469,9 +3472,10 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE module, HMODULE /*resh
   mgsv::reconstruction::probe::shared.UnregisterModule();
   mgsv_probe::reflection_reload::api::shared.UnregisterModule();
   reshade::unregister_overlay(nullptr, DrawOverlay);
+  reshade::unregister_event<reshade::addon_event::present>(mgsv_probe::screenshot::OnPresent);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::present>(mgsv_probe::profiling::OnPresent);
-  reshade::unregister_event<reshade::addon_event::present>(mgsv_probe::screenshot::OnPresent);
+  reshade::unregister_event<reshade::addon_event::reshade_begin_effects>(mgsv_probe::screenshot::OnReshadeBeginEffects);
   reshade::unregister_event<reshade::addon_event::reshade_present>(mgsv_probe::screenshot::OnReshadePresent);
   reshade::unregister_event<reshade::addon_event::finish_present>(mgsv_probe::screenshot::OnFinishPresent);
   reshade::unregister_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
@@ -3479,6 +3483,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE module, HMODULE /*resh
   reshade::unregister_event<reshade::addon_event::destroy_command_list>(OnResetCommandList);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_swapchain>(mgsv_probe::ownership::OnDestroySwapchain);
+  reshade::unregister_event<reshade::addon_event::destroy_swapchain>(mgsv_probe::screenshot::OnDestroySwapchain);
   reshade::unregister_event<reshade::addon_event::destroy_device>(mgsv_probe::profiling::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_addon(module);
