@@ -28,15 +28,13 @@ RWTexture2D<float2> output_depth_history : register(u1);
   const float2 inv_output = rcp(float2(output_size));
   const float2 out_center = float2(id.xy) + 0.5f;
   const float2 output_uv = out_center * inv_output;
-  const float2 render_uv = output_uv + current_jitter_uv;
-  const float2 render_pos = render_uv * float2(render_size);
+  const float2 render_pos = (output_uv + current_jitter_uv) * float2(render_size);
   const int2 max_render = int2(render_size) - 1;
   const int2 center_px = clamp(int2(floor(render_pos)), 0, max_render);
 
   float depths[9];
   float d_min = 3.4e38f;
   float d_max = -1.0f;
-  int2 cur_px = center_px;
   int2 fg_px = center_px;
   float cur_depth = 0.0f;
   float cur_dist = 3.4e38f;
@@ -45,7 +43,8 @@ RWTexture2D<float2> output_depth_history : register(u1);
     [unroll] for (int dx = -1; dx <= 1; ++dx) {
       const int idx = (dy + 1) * 3 + (dx + 1);
       const int2 px = clamp(center_px + int2(dx, dy), 0, max_render);
-      const float d = current_depth.Load(int3(px, 0));
+      const float loaded = current_depth.Load(int3(px, 0));
+      const float d = isfinite(loaded) ? loaded : 0.0f;
       depths[idx] = d;
       d_min = min(d_min, d);
       if (d > d_max) {
@@ -56,7 +55,6 @@ RWTexture2D<float2> output_depth_history : register(u1);
       const float dist = length(sample_out_pos - out_center);
       if (dist < cur_dist) {
         cur_dist = dist;
-        cur_px = px;
         cur_depth = d;
       }
     }
@@ -64,32 +62,36 @@ RWTexture2D<float2> output_depth_history : register(u1);
 
   float chosen_depth = cur_depth;
   float chosen_error = cur_dist;
+  const bool is_edge = (history_valid != 0u) && ((d_max - d_min) > d_max * 0.02f + 1.0e-6f);
 
-  if ((d_max - d_min) > d_max * 0.02f + 1.0e-6f && history_valid != 0u) {
-    // Reproject along the foreground surface (largest reverse-Z depth) so
-    // silhouettes follow the occluder instead of background motion.
-    const float2 mv = motion_vectors.Load(int3(fg_px, 0));
-    const float2 prev_uv = output_uv + mv;
-    if (all(prev_uv >= 0.0f) && all(prev_uv < 1.0f)) {
-      const float2 prev_pos = prev_uv * float2(output_size);
-      const int2 prev_px = clamp(int2(floor(prev_pos)), 0, int2(output_size) - 1);
-      const float2 prev_sample = previous_depth_history.Load(int3(prev_px, 0));
-      const float reproj_offset = length((float2(prev_px) + 0.5f) - prev_pos);
-      const float motion_px = length(mv * float2(output_size));
-      const float prev_error = prev_sample.y + 0.03f + 0.5f * reproj_offset + 0.25f * min(motion_px, 2.0f);
+  // Skip motion-vector and history fetches completely for flat-depth waves.
+  if (WaveActiveAnyTrue(is_edge)) {
+    if (is_edge) {
+      // Reproject along the foreground surface (largest reverse-Z depth) so
+      // silhouettes follow the occluder instead of background motion.
+      const float2 mv = motion_vectors.Load(int3(fg_px, 0));
+      const float2 prev_uv = output_uv + mv;
+      if (all(prev_uv >= 0.0f) && all(prev_uv < 1.0f)) {
+        const float2 prev_pos = prev_uv * float2(output_size);
+        const int2 prev_px = clamp(int2(floor(prev_pos)), 0, int2(output_size) - 1);
+        const float2 prev_sample = previous_depth_history.Load(int3(prev_px, 0));
+        const float reproj_offset = length((float2(prev_px) + 0.5f) - prev_pos);
+        const float motion_px = length(mv * float2(output_size));
+        const float prev_error = prev_sample.y + 0.03f + 0.5f * reproj_offset + 0.25f * min(motion_px, 2.0f);
 
-      float best_depth = cur_depth;
-      float best_diff = 3.4e38f;
-      [unroll] for (int i = 0; i < 9; ++i) {
-        const float diff = abs(depths[i] - prev_sample.x);
-        if (diff < best_diff) {
-          best_diff = diff;
-          best_depth = depths[i];
+        float best_depth = cur_depth;
+        float best_diff = 3.4e38f;
+        [unroll] for (int i = 0; i < 9; ++i) {
+          const float diff = abs(depths[i] - prev_sample.x);
+          if (diff < best_diff) {
+            best_diff = diff;
+            best_depth = depths[i];
+          }
         }
-      }
-      if (best_diff <= max(prev_sample.x, best_depth) * 0.15f + 1.0e-5f && prev_error < cur_dist) {
-        chosen_depth = best_depth;
-        chosen_error = prev_error;
+        if (best_diff <= max(prev_sample.x, best_depth) * 0.15f + 1.0e-5f && prev_error < cur_dist) {
+          chosen_depth = best_depth;
+          chosen_error = prev_error;
+        }
       }
     }
   }
