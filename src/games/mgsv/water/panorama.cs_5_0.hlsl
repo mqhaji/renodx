@@ -4,6 +4,7 @@
 // holds along the texel's direction from the camera's new place, then what
 // the screen shows there now. The scene copy holds the scene without the
 // rivers or the sea, encoded for display.
+#include "../atmosphere/fog/fog_read.hlsli"
 #include "../shared.h"
 #include "./panorama.hlsli"
 
@@ -19,6 +20,9 @@ Texture2D<float4> object_motion : register(t4);
 // The sky environment map's level texels, in an ocean draw's list only
 // (SeaPanoramaLight).
 Texture2D<float4> sea_sky_level : register(t5);
+// The frame's volumetric fog texture (t12 on water draws), used to unfog
+// stored geometry radiance so remembered reflections stay valid in fog changes.
+Texture2D<float4> fog_volume : register(t6);
 RWTexture2D<float4> panorama : register(u0);
 RWTexture2D<float4> center : register(u1);
 
@@ -38,7 +42,8 @@ static const float PANORAMA_SEA_NEAR = 40.0;
 static const float PANORAMA_RESET = 5.0;
 // What is kept starts this far from the camera's new place.
 static const float PANORAMA_KEEP_FIRST = 1.0;
-static const uint PANORAMA_KEEP_STEPS = 4u;
+static const uint PANORAMA_KEEP_STEPS = 10u;
+static const float PANORAMA_MIN_FOG_TRANSMITTANCE = 0.05;
 
 // How far away the screen shows the scene along a direction, and at which
 // pixel: PANORAMA_SKY for the sky, 0 off the screen. The offset reads the pixels
@@ -100,7 +105,16 @@ void main(uint3 id: SV_DispatchThreadID) {
       kept = float4(0.0, 0.0, 0.0, PANORAMA_SKY);
     } else if (!moving && (distance >= nearest || held)) {
       const float3 upward_light = level_width > 0u ? SeaPanoramaLight(sea_sky_level) : PanoramaLight();
-      const float3 light = min(renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(position, 0)).rgb)) / upward_light, 1000.0);
+      float3 scene_light = renodx::color::srgb::Decode(max(0.0, scene_copy.Load(int3(position, 0)).rgb));
+      uint fog_width, fog_height;
+      fog_volume.GetDimensions(fog_width, fog_height);
+      if (fog_width > 0u) {
+        const float raw_depth = scene_depth.Load(int3(int2(position), 0)).x;
+        const float hit_view_z = raw_depth > 0.0 ? g_psScene.m_projectionParam.z / (raw_depth - g_psScene.m_projectionParam.w) : distance;
+        const float4 hit_fog = ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, ScreenToClipCoordinate(position), max(hit_view_z, 0.1), g_psScene.m_fogParam[1].xy, true);
+        scene_light = max(scene_light - hit_fog.rgb, 0.0) / max(hit_fog.a, PANORAMA_MIN_FOG_TRANSMITTANCE);
+      }
+      const float3 light = min(scene_light / upward_light, 1000.0);
       // Part of what a surface the texel held shows now, which smooths the pixels
       // a texel spans over the frames' jitter.
       kept = held ? lerp(kept, float4(light, distance), float4(0.5, 0.5, 0.5, 0.1)) : float4(light, distance);

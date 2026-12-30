@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <mutex>
 #include <shared_mutex>
@@ -14,6 +15,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <embed/shaders.h>
 #include <include/reshade.hpp>
 
 #include "../atmosphere/clouds/runtime.hpp"
@@ -57,18 +59,25 @@ enum AddedInput : uint8_t {
   RAIN_COVER,
   ADDED_INPUTS,
 };
-// The sea's input in a slot that only the rivers use otherwise.
+// The sea's inputs in slots that only the rivers use otherwise.
 inline constexpr AddedInput SEA_SHADOW = TERRAIN_SHADOW_NEAR;
+inline constexpr AddedInput OCEAN_REFLECTION_PYRAMID = TERRAIN_SHADOW_FAR;
+inline constexpr AddedInput OCEAN_DECK_MAP = TERRAIN_SHADOW_RECORD;
 // The surface record's place among a river draw's outputs: after the two the
 // river shaders write (the draws bind one render target or two), as a pixel
 // shader's unordered-access views come after its render targets.
 inline constexpr UINT SURFACE_RECORD_SLOT = 2u;
 // Levels above the scene depth; a cell of the last is 128 pixels wide.
 inline constexpr UINT DEPTH_PYRAMID_LEVELS = 7u;
+inline constexpr UINT OCEAN_REFLECTION_MIPS = 6u;
+inline constexpr UINT OCEAN_DECK_MAP_TEXELS = 512u;
+inline constexpr float OCEAN_DECK_MAP_CELL_METERS = 2.0f;
 
 using AddedInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, ADDED_INPUTS>;
 using DepthPyramidInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, DEPTH_PYRAMID_LEVELS>;
 using DepthPyramidOutputs = std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, DEPTH_PYRAMID_LEVELS>;
+using OceanReflectionInputs = std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, OCEAN_REFLECTION_MIPS>;
+using OceanReflectionOutputs = std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, OCEAN_REFLECTION_MIPS>;
 
 // An image of the panorama: what is kept, which its update, the sea's shadow and
 // the rivers read, and the update's output, copied over it in the same list. A list
@@ -110,6 +119,24 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> sea_shadow_output;
   rendering::live_shaders::ComputeShader sea_shadow_shader;
   bool sea_shadow_failed = false;
+  // Half-res confidence-weighted prefiltered HDR reflection pyramid for the ocean.
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ocean_refl_input;
+  OceanReflectionInputs ocean_refl_level_inputs;
+  OceanReflectionOutputs ocean_refl_level_outputs;
+  UINT ocean_refl_width = 0u;
+  UINT ocean_refl_height = 0u;
+  rendering::live_shaders::ComputeShader ocean_refl_shader;
+  Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp_sampler;
+  bool ocean_refl_failed = false;
+  // World-space 512x512 XZ overhead deck height map (2 m/texel) for stable under-deck sky occlusion.
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> ocean_deck_kept;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> ocean_deck_input;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> ocean_deck_updated;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ocean_deck_output;
+  PanoramaImage ocean_deck_origin;
+  uint64_t ocean_deck_clear_cut_generation = 0u;
+  rendering::live_shaders::ComputeShader ocean_deck_shader;
+  bool ocean_deck_failed = false;
 };
 inline State state;
 
@@ -198,6 +225,22 @@ inline void Destroy() {
   state.sea_shadow_output.Reset();
   state.sea_shadow_shader = {};
   state.sea_shadow_failed = false;
+  state.ocean_refl_input.Reset();
+  state.ocean_refl_level_inputs = {};
+  state.ocean_refl_level_outputs = {};
+  state.ocean_refl_width = 0u;
+  state.ocean_refl_height = 0u;
+  state.ocean_refl_shader = {};
+  state.linear_clamp_sampler.Reset();
+  state.ocean_refl_failed = false;
+  state.ocean_deck_kept.Reset();
+  state.ocean_deck_input.Reset();
+  state.ocean_deck_updated.Reset();
+  state.ocean_deck_output.Reset();
+  state.ocean_deck_origin = {};
+  state.ocean_deck_clear_cut_generation = 0u;
+  state.ocean_deck_shader = {};
+  state.ocean_deck_failed = false;
 }
 
 inline void OnInitCommandList(reshade::api::command_list* cmd_list) {
@@ -296,6 +339,95 @@ inline void OnWaterDrawn(reshade::api::command_list* cmd_list) {
   }
 }
 
+// Builds the reverse-Z nearest/farthest Hi-Z depth pyramid shared by rivers
+// and the ocean. Caller must capture and restore D3D11 compute state.
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> BuildDepthPyramid(
+    ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene_depth, UINT depth_width, UINT depth_height) {
+  if (context == nullptr || scene_depth == nullptr || depth_width == 0u || depth_height == 0u) return nullptr;
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  context->GetDevice(&device);
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
+  DepthPyramidInputs level_inputs;
+  DepthPyramidOutputs level_outputs;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> pyramid_shader;
+  {
+    const std::unique_lock lock(state.mutex);
+    if (!enhanced.load(std::memory_order_acquire)) return nullptr;
+    if (state.depth_width != depth_width || state.depth_height != depth_height) {
+      // Kept on failure too, so the next attempt waits for another size.
+      state.depth_width = depth_width;
+      state.depth_height = depth_height;
+      state.pyramid_input.Reset();
+      state.level_inputs = {};
+      state.level_outputs = {};
+      const D3D11_TEXTURE2D_DESC pyramid_description = {
+          .Width = std::max(depth_width >> 1u, 1u),
+          .Height = std::max(depth_height >> 1u, 1u),
+          .MipLevels = std::clamp(static_cast<UINT>(std::bit_width(std::max(depth_width >> 1u, depth_height >> 1u))), 1u, DEPTH_PYRAMID_LEVELS),
+          .ArraySize = 1u,
+          .Format = DXGI_FORMAT_R32G32_FLOAT,
+          .SampleDesc = {.Count = 1u},
+          .Usage = D3D11_USAGE_DEFAULT,
+          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+      };
+      Microsoft::WRL::ComPtr<ID3D11Texture2D> pyramid;
+      bool failed = FAILED(device->CreateTexture2D(&pyramid_description, nullptr, &pyramid))
+                    || FAILED(device->CreateShaderResourceView(pyramid.Get(), nullptr, &state.pyramid_input));
+      for (UINT level = 0u; level < pyramid_description.MipLevels && !failed; ++level) {
+        const D3D11_SHADER_RESOURCE_VIEW_DESC level_input = {
+            .Format = pyramid_description.Format,
+            .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+            .Texture2D = {.MostDetailedMip = level, .MipLevels = 1u},
+        };
+        const D3D11_UNORDERED_ACCESS_VIEW_DESC level_output = {
+            .Format = pyramid_description.Format,
+            .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+            .Texture2D = {.MipSlice = level},
+        };
+        failed = FAILED(device->CreateShaderResourceView(pyramid.Get(), &level_input, &state.level_inputs[level]))
+                 || FAILED(device->CreateUnorderedAccessView(pyramid.Get(), &level_output, &state.level_outputs[level]));
+      }
+      if (failed) {
+        state.pyramid_input.Reset();
+        state.level_inputs = {};
+        state.level_outputs = {};
+        reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the depth pyramid; water traces from pixel to pixel.");
+      }
+    }
+    rendering::live_shaders::Update(device.Get(), "river_depth_mips", __river_depth_mips, &state.pyramid_shader);
+    pyramid_input = state.pyramid_input;
+    level_inputs = state.level_inputs;
+    level_outputs = state.level_outputs;
+    pyramid_shader = state.pyramid_shader.shader;
+  }
+  if (pyramid_input == nullptr || pyramid_shader == nullptr) return nullptr;
+  ID3D11UnorderedAccessView* const no_output = nullptr;
+  context->CSSetShader(pyramid_shader.Get(), nullptr, 0u);
+  for (UINT level = 0u; level < level_outputs.size() && level_outputs[level] != nullptr; ++level) {
+    // The first level reads the scene depth, the others the level below.
+    const std::array<ID3D11ShaderResourceView*, 2> level_sources = {
+        (level == 0u ? scene_depth : nullptr),
+        (level == 0u ? nullptr : level_inputs[level - 1u].Get()),
+    };
+    context->CSSetShaderResources(0u, static_cast<UINT>(level_sources.size()), level_sources.data());
+    context->CSSetUnorderedAccessViews(0u, 1u, level_outputs[level].GetAddressOf(), nullptr);
+    const UINT width = std::max(depth_width >> (level + 1u), 1u);
+    const UINT height = std::max(depth_height >> (level + 1u), 1u);
+    context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
+    context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
+  }
+  return pyramid_input;
+}
+
+inline Microsoft::WRL::ComPtr<ID3D11SamplerState> EnsureLinearClampSampler(ID3D11Device* device) {
+  if (device == nullptr) return nullptr;
+  const std::unique_lock lock(state.mutex);
+  if (state.linear_clamp_sampler == nullptr) {
+    rendering::d3d11_resources::CreateSampler(device, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, &state.linear_clamp_sampler);
+  }
+  return state.linear_clamp_sampler;
+}
+
 // Performs cut resets and live CPU-to-GPU buffer uploads on the immediate
 // context so replayed deferred command lists never bake resets or stale values.
 inline void OnPresent(ID3D11DeviceContext* immediate) {
@@ -304,10 +436,15 @@ inline void OnPresent(ID3D11DeviceContext* immediate) {
   const auto exposure = engine::exposure::Latest();
   PanoramaImage panorama;
   PanoramaImage panorama_center;
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> ocean_deck_output;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> ocean_deck_kept;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> ocean_deck_updated;
+  PanoramaImage ocean_deck_origin;
   Microsoft::WRL::ComPtr<ID3D11Buffer> panorama_settings;
   Microsoft::WRL::ComPtr<ID3D11Buffer> river_frame;
   bool has_rain_cover = false;
   bool reset_panorama = false;
+  bool reset_ocean_deck = false;
   {
     const std::unique_lock lock(state.mutex);
     if (state.panorama.input != nullptr) {
@@ -315,6 +452,14 @@ inline void OnPresent(ID3D11DeviceContext* immediate) {
       state.panorama_cut_generation = cut_generation;
       panorama = state.panorama;
       panorama_center = state.panorama_center;
+    }
+    if (state.ocean_deck_input != nullptr) {
+      reset_ocean_deck = (state.ocean_deck_clear_cut_generation != cut_generation);
+      state.ocean_deck_clear_cut_generation = cut_generation;
+      ocean_deck_output = state.ocean_deck_output;
+      ocean_deck_kept = state.ocean_deck_kept;
+      ocean_deck_updated = state.ocean_deck_updated;
+      ocean_deck_origin = state.ocean_deck_origin;
     }
     panorama_settings = state.panorama_settings;
     river_frame = state.river_frame;
@@ -326,6 +471,14 @@ inline void OnPresent(ID3D11DeviceContext* immediate) {
     immediate->ClearUnorderedAccessViewFloat(panorama_center.output.Get(), cleared.data());
     immediate->CopyResource(panorama.kept.Get(), panorama.updated.Get());
     immediate->CopyResource(panorama_center.kept.Get(), panorama_center.updated.Get());
+  }
+  if (reset_ocean_deck && ocean_deck_output != nullptr && ocean_deck_origin.output != nullptr) {
+    constexpr std::array<UINT, 4> cleared_uint = {};
+    constexpr std::array<float, 4> cleared_float = {};
+    immediate->ClearUnorderedAccessViewUint(ocean_deck_output.Get(), cleared_uint.data());
+    immediate->ClearUnorderedAccessViewFloat(ocean_deck_origin.output.Get(), cleared_float.data());
+    immediate->CopyResource(ocean_deck_kept.Get(), ocean_deck_updated.Get());
+    immediate->CopyResource(ocean_deck_origin.kept.Get(), ocean_deck_origin.updated.Get());
   }
   if (panorama_settings != nullptr) {
     ShaderInjectData settings = {};

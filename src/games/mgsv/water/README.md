@@ -5,7 +5,7 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 ## Constraints
 
 - **On Vanilla the ports equal the game's shaders**, apart from the ocean's fog volume read and tone curve. Everything Enhanced goes behind `CUSTOM_MGSV_ENHANCED_WATER`.
-- **The sea reflects only the sky, the sun and the moon**, and takes no shade from what the screen shows. Reflections of the platforms were built and [dropped](#decisions) twice. Do not add one to the raster method, soft or sharp.
+- **The sea blends macro-plane screen reflections strictly over the sky environment map**, never darkening to black on misses or off-screen exits, and uses a camera-invariant world-space XZ deck height map for under-deck sky occlusion.
 - **A steady image counts for more than detail.** Nothing is guessed past the screen's edge, since a guess there changes as the camera turns. Judge changes [in motion](#checking-a-change).
 - **The far sea's waves match the near ones.** They are copies of the game's wave patch at about its size and strength (`OCEAN_WAVE_COPIES`), so that waves near a deck look about as large as Vanilla's.
 - **Caustics stay a cheap approximation**, from four taps of the normal map ([why](#decisions)).
@@ -18,8 +18,10 @@ The game draws rivers, ponds, puddles and a helicopter's downwash on water with 
 | `settings.hpp` | The Water controls |
 | `state.hpp` | What the water draws share: the inputs the mod adds, the images kept between draws, and each command list's record |
 | `river.hpp` | The river ports' hashes, their inputs, the depth pyramid, the river frame and the surface record's image |
-| `ocean.hpp` | The ocean ports' hashes, their inputs, and the platforms' shadow on the sea |
-| `panorama.hpp`, `panorama.hlsli`, `panorama.cs_5_0.hlsl` | The panorama: its images and update, and its layout, lookup and march |
+| `ocean.hpp` | The ocean ports' hashes, their inputs, the prefiltered HDR reflection pyramid, the world-space deck height map, and the platforms' shadow on the sea |
+| `ocean_reflection_mips.cs_5_0.hlsl` | Half-res confidence-weighted prefiltered HDR reflection pyramid for the sea, unfogged and rejecting sky and near-camera railings |
+| `ocean_deck_map.cs_5_0.hlsl` | World-space `512x512` XZ overhead deck height map (`2 m/texel`) for camera-invariant under-deck sky occlusion |
+| `panorama.hpp`, `panorama.hlsli`, `panorama.cs_5_0.hlsl` | The panorama: its images and update (unfogging stored geometry radiance, 10 reprojection steps), and its layout, lookup and march |
 | `panorama_shadow.cs_5_0.hlsl` | The platforms' shadow on the sea past the game's shadow maps |
 | `river.hlsli` | The river family's shader, with everything Enhanced |
 | `river_native.hlsli` | The game's river math, one function per node |
@@ -101,16 +103,30 @@ The waves' heights, direction and speed, and how the weather changes them, are t
 
 The game fades its wave patch out between 50 and 270 units to hide that it repeats, which on a sea that mirrors the sky leaves a smooth bright sheet. A copy of the patch that does not repeat takes over the part of the slopes' variance that the fade removes, and what a pixel cannot resolve blurs the reflection. Each corner of a grid of triangles reads the patch at a random offset, and the three around a point mix at an even strength (Heitz and Neyret 2018). Two small copies, made the same way, add the ripples that break up long crests. The game's detail normal map is left out of the reflection, where its tiling showed as a weave.
 
-### Reflections of the sky, sun and moon
+### Reflections of the sky, structures, sun and moon
 
-- **The sky.** The mean of four facets that stand for the slopes a pixel does not resolve, each by Fresnel's equations for water; those slopes also choose the map's level. At a low angle the waves hide their far sides, so the slopes in view lean toward the eye, and the far sea reflects the sky about 15 degrees above the horizon. Where one wave hides what another would reflect (Smith's masking function), it shows 0.3 of that light. Checked against rays traced over a random sea with the same slopes, up to four reflections each, the sea reflects within a tenth of the traced share of an even sky. What it does not reflect is all that lights the water under it.
-- **The sun and moon** reflect off the same slopes, by the function the rivers' highlight uses, so the width, strength and color of their reflection follow the waves, the light and the view. Slopes too small for a pixel would spread it into a smooth sheet at noon, so for this reflection most of their variance goes into the two small copies, which break it up into glitter. The game's set of hand-made lobes began 100 units out and left a twentieth of the glitter in shadow. Its fade while the sun is under the horizon stays; its quarter of the moon's light does not.
+- **The sky.** The mean of four facets that stand for the slopes a pixel does not resolve, each by Fresnel's equations for water; those slopes choose the map's level using the exact `2x` mirror lobe width clamped to `[0, 8]`. At a low angle the waves hide their far sides, so the slopes in view lean toward the eye, and the far sea reflects the sky about 15 degrees above the horizon. Where one wave hides what another would reflect (Smith's masking function), it shows 0.3 of that light.
+- **Mother Base structures (macro-plane Hi-Z SSR).** On `HQ` and `LQ`, a single spatially coherent ray off the macro wave plane (`0.15x` slope) traces the shared min/max reverse-Z depth pyramid (`BuildDepthPyramid`). Hits nearer than the sea or inside the near-camera railing band (`view_z < 12 m` and `y > sea_y + 3 m`) are rejected. Accepted hits perturb slightly by the wave slope and sample 4 rotated anisotropic taps from `ocean_reflection_mips` (a 6-mip half-res confidence-weighted HDR pyramid that unfogs geometry and excludes sky so edges never contaminate). Smooth top/side screen fades and fog-extinction blending guarantee reflections blend strictly over the sky environment map with zero hard shards, zero flickering, and zero dark blobs.
+- **The sun and moon** reflect off the same slopes, with the same visibility lean bias as the sky facets, by the function the rivers' highlight uses. Slopes too small for a pixel are capped to physical ripple variance so mid-range glitter stays balanced. The game's fade while the sun is under the horizon stays; its quarter of the moon's light does not.
 
-### The platforms' shadow
+### Waves and weather response
 
-- **Shade.** Where the sun's shadow falls, it also takes a quarter of the sky's light and of the sky's reflection, as the game's shadow takes a quarter of all but the sun's reflection: what hides the sun there hides some of the sky. How much of the sky the platforms hide from each place is left to the ray-traced methods, since a raster answer would need a map of the structures kept apart from what the screen shows.
+- Wave amplitude is camera-invariant (`OCEAN_BASE_WAVE_STRENGTH = 0.72`) so rotating horizontally relative to the wind no longer swells or flattens the sea.
+- Slope variance scales dynamically with the engine's CPU FFT displacement amplitude (`m_materials[2].x / 0.0181`, clamped `[0.75, 1.85]`) plus rain micro-ripple variance when rain is active.
+- The hex-tiling loop is branch-guarded per copy so distant far-sea pixels and near-field pixels skip zero-weight anisotropic fetches.
+- Both `ocean.hlsli` and `river.hlsli` gate the Vanilla shading path cleanly behind `!follows_sky` / `!CUSTOM_MGSV_ENHANCED_WATER` so Enhanced pixels no longer compute and discard Vanilla lighting.
+
+### Contact foam and the platforms' shadow
+
+- **Near-pillar contact foam (`HQ`).** Computed from true waterline depth (`scene_z_here - view_z`, plus a 2 px upward check for vertical pillar faces) at all distances, including `< 50 m`.
+- **Under-deck sky occlusion.** A world-snapped `512x512` XZ overhead deck height map (`2 m/texel`, `ocean_deck_map.cs_5_0.hlsl`) accumulates static overhead geometry (`y > sea_y + 2.5 m`) and smoothly reduces `sky_share` under decks independently of camera orbit and sun shadow direction.
 - **Past the cascades**, which fade out between about 175 and 210 units, farther with a longer Shadow Distance, a shadow map made from the panorama takes over: every surface the panorama holds is moved along the sun's light into a map across it.
-- **Keeping it still.** Reconstruction's camera jitter makes the edges of what the panorama holds come and go, which made the far shadows flicker. So a surface stays while a pixel beside its own still shows it, and its distance takes a tenth of the change each frame. On the sea the panorama also leaves out what is nearer than 40 m: railings and signs would cut holes into the far platforms that move with the camera, and what stands that near casts its shadow through the cascades.
+
+### River fog, panorama, and waterfall motion
+
+- `river.hlsli` unfogs screen hits (`hit_fog`) and submerged beds (`bed_fog`) at their own depth and applies consistent reflection-path fog extinction to geometry hits so screen hits, panorama hits, and sky/cube misses share identical fog space before `VolumeFog(..., fog)` applies camera-to-water fog once.
+- `panorama.cs_5_0.hlsl` uses `10` reprojection steps (`PANORAMA_KEEP_STEPS = 10u`) and unfogs stored geometry radiance using the frame's volumetric fog texture (`t6`).
+- `RIVER_OVERLAY` (`Prim_TppPrimRiverOlHnm`) writes scrolling motion vectors into `surface_record` when temporal reconstruction is enabled.
 
 Looking down from a platform at noon the sea measured about a third darker than the game's, whose water and fixed sky color are both brighter there than the real ones, and it is lighter toward the horizon.
 

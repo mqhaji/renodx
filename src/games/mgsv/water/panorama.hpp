@@ -38,8 +38,11 @@ inline constexpr UINT PANORAMA_CONSTANT_BUFFERS = 6u;
 // Records the panorama's update (panorama.cs_5_0.hlsl) from the scene depth and
 // a scene copy, with a water draw's constants. The caller keeps the list's
 // compute state. sky_level: the sky's level texels for a draw of the sea,
-// nothing for a river's. Returns the panorama, or nothing without one.
-inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene_depth, ID3D11ShaderResourceView* scene_copy, ID3D11ShaderResourceView* sky_level) {
+// nothing for a river's. fog_volume: optional volumetric fog texture to unfog
+// stored radiance. Returns the panorama, or nothing without one.
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(
+    ID3D11DeviceContext* context, ID3D11ShaderResourceView* scene_depth, ID3D11ShaderResourceView* scene_copy,
+    ID3D11ShaderResourceView* sky_level, ID3D11ShaderResourceView* fog_volume) {
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   context->GetDevice(&device);
   PanoramaImage panorama;
@@ -126,7 +129,11 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
     const auto object_motion = reconstruction::state::IsEnabled()
                                    ? engine::render_targets::ReadFrameImages()[static_cast<size_t>(engine::render_targets::FrameTarget::OBJECT_VELOCITY)].shader_view
                                    : Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>();
-    const std::array<ID3D11ShaderResourceView*, 6> sources = {scene_copy, scene_depth, panorama.input.Get(), panorama_center.input.Get(), object_motion.Get(), sky_level};
+    const auto linear_clamp = EnsureLinearClampSampler(device.Get());
+    if (linear_clamp != nullptr) {
+      context->CSSetSamplers(11u, 1u, linear_clamp.GetAddressOf());
+    }
+    const std::array<ID3D11ShaderResourceView*, 7> sources = {scene_copy, scene_depth, panorama.input.Get(), panorama_center.input.Get(), object_motion.Get(), sky_level, fog_volume};
     context->CSSetShader(panorama_shader.Get(), nullptr, 0u);
     context->CSSetShaderResources(0u, static_cast<UINT>(sources.size()), sources.data());
     context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);

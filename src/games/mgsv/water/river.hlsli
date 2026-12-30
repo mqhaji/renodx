@@ -30,27 +30,12 @@
 #include "./river_native.hlsli"
 #include "./water_common.hlsli"
 
-#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
-#include "./river_mirror.hlsli"
-
-// The specular light is the sun's or moon's reflection, so the drawn disc is left
-// out: sky on screen within this angle of the light, in radians, and less so up
-// to twice it, gives way to the sky environment map's, which has no disc, where
-// it is this many times as bright. The angle covers the moon's disc, 2 degrees
-// across, and the 1.8 degrees that the discs are off the light's direction.
-static const float WATER_DISC_REACH = 0.07;
-static const float WATER_DISC_LEVEL = 4.0;
-
-
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER || RIVER_KIND == RIVER_OVERLAY
 // RiverFrame in river.hpp: the count of scroll steps, 0 while no surface record
 // is kept, the rain's strength and a clock in seconds; the rain cover map's
 // place; then the engine's latest scroll steps, newest first, each its offsets
 // and its change.
 Buffer<float4> river_frame : register(t25);
-// By the normal map's level, the variance of the slopes along a direction that
-// the level has averaged away (river_ripple_loss.cs_5_0.hlsl).
-Texture2D<float> ripple_loss : register(t26);
-Texture2D<float4> rain_cover : register(t27);
 // After the shader's two outputs (surface_record.hpp).
 RWTexture2D<float4> surface_record : register(u2);
 
@@ -68,6 +53,24 @@ float4 ScrollChange(float4 offsets) {
   }
   return change;
 }
+#endif
+
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+#include "./river_mirror.hlsli"
+
+// The specular light is the sun's or moon's reflection, so the drawn disc is left
+// out: sky on screen within this angle of the light, in radians, and less so up
+// to twice it, gives way to the sky environment map's, which has no disc, where
+// it is this many times as bright. The angle covers the moon's disc, 2 degrees
+// across, and the 1.8 degrees that the discs are off the light's direction.
+static const float WATER_DISC_REACH = 0.07;
+static const float WATER_DISC_LEVEL = 4.0;
+static const float WATER_MIN_FOG_TRANSMITTANCE = 0.05;
+
+// By the normal map's level, the variance of the slopes along a direction that
+// the level has averaged away (river_ripple_loss.cs_5_0.hlsl).
+Texture2D<float> ripple_loss : register(t26);
+Texture2D<float4> rain_cover : register(t27);
 
 // Rings of raindrops: each cell of a few turned grids takes one drop after
 // another, whose ring widens to its reach and fades. The cells are half a meter
@@ -179,7 +182,7 @@ float Caustic(float2 uv, float2x2 uv_per_unit, float4 offset_uv, float2 uv_scale
 
 #endif
 
-#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER || RIVER_KIND == RIVER_OVERLAY
 // A pixel shader that writes an unordered-access view runs before the depth
 // test unless the test is forced first, and the record must hold only water
 // that passed it.
@@ -343,7 +346,14 @@ void main(
   // How far the body lets the scene through: none at the edge, the material's
   // transparency beyond 1 / transparency_depth_scale.
   const float transparency_blend = saturate((scene_z - base_position.z) * transparency_depth_scale);
-  const float3 refraction = Refraction(screen_uv + normal.xz * distortion_power);
+  float3 refraction = 0.0;
+#if RIVER_KIND == RIVER_DOWNWASH
+  refraction = Refraction(screen_uv + normal.xz * distortion_power);
+#else
+  if (!CUSTOM_MGSV_ENHANCED_WATER) {
+    refraction = Refraction(screen_uv + normal.xz * distortion_power);
+  }
+#endif
 #endif
 
   const float3 sun_direction = g_psObject.m_localParam[0].xyz;
@@ -358,11 +368,24 @@ void main(
     sun_light *= CloudShadowWorld(cloud_shadow_map, g_samplerLinear_Wrap, g_psScene.m_eyepos.xyz, world_position - g_psScene.m_eyepos.xyz, sun_direction);
     ambient_follows_sky = CUSTOM_MGSV_ENHANCED_INDIRECT_LIGHTING && sky_level.Load(int3(0, 0, 0)).a > 0.5;
   }
-  float fresnel;
-  const float3 cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fresnel);
-  float3 diffuse;
-  float3 specular;
+  float fresnel = 0.0;
+  float3 cube = 0.0;
+  float3 diffuse = 0.0;
+  float3 specular = 0.0;
+#if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
+  if (!CUSTOM_MGSV_ENHANCED_WATER) {
+    cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fresnel);
+    SunLight(normal, sun_direction, sun_light, eye_direction, shadow, diffuse, specular);
+  }
+#elif RIVER_KIND == RIVER_DOWNWASH
+  cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fresnel);
   SunLight(normal, sun_direction, sun_light, eye_direction, shadow, diffuse, specular);
+#else
+  if (!CUSTOM_MGSV_ENHANCED_WATER) {
+    cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fresnel);
+    SunLight(normal, sun_direction, sun_light, eye_direction, shadow, diffuse, specular);
+  }
+#endif
   // The hemisphere ambient light.
   float3 ambient = (g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z;
 
@@ -421,16 +444,36 @@ void main(
   // transparency, then the sun's specular and the reflection.
   const float body_transparency = 1.0 - (1.0 - transparency) * transparency_blend;
   const float shadow_factor = saturate(shadow + (1.0 - fresnel));
-  float3 body = lerp(albedo.xyz * (diffuse * shadow_factor + ambient), refraction, body_transparency);
+  float3 body = 0.0;
 #if RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
   const float3 oil = OilColor(normal);
-  body += body * oil * oil_intensity * 0.2;
+  if (!CUSTOM_MGSV_ENHANCED_WATER) {
+    body = lerp(albedo.xyz * (diffuse * shadow_factor + ambient), refraction, body_transparency);
+    body += body * oil * oil_intensity * 0.2;
+  }
+#elif RIVER_KIND == RIVER_DOWNWASH
+  body = lerp(albedo.xyz * (diffuse * shadow_factor + ambient), refraction, body_transparency);
+#else
+  if (!CUSTOM_MGSV_ENHANCED_WATER) {
+    body = lerp(albedo.xyz * (diffuse * shadow_factor + ambient), refraction, body_transparency);
+  }
 #endif
   float4 color;
 #if RIVER_KIND == RIVER_OVERLAY
   // Foam and falling water: they scatter the light and mirror nothing.
   if (CUSTOM_MGSV_ENHANCED_WATER) {
     color = VolumeFog(float4(albedo.xyz * (1.0 - transparency) * (sun_light * (saturate(dot(normal, sun_direction)) * shadow) + ambient), albedo.w), FogAt(pixel, base_position.z, true));
+    if (river_frame.Load(0).x != 0.0 && color.w * edge > 0.5) {
+      const float2 uv_dx = ddx(uv);
+      const float2 uv_dy = ddy(uv);
+      const float det = uv_dx.x * uv_dy.y - uv_dy.x * uv_dx.y;
+      if (abs(det) > 1e-12) {
+        const float4 change = ScrollChange(normal_offset_uv);
+        const float2 uv_motion = -0.5 * (change.xy / normal_uv_scale.x + change.zw / normal_uv_scale.y);
+        const float2 motion = float2(uv_motion.x * uv_dy.y - uv_dy.x * uv_motion.y, uv_dx.x * uv_motion.y - uv_motion.x * uv_dx.y) / det;
+        surface_record[uint2(position.xy)] = float4(BoundPreciseMotion(motion, g_psSystem.m_renderInfo.xy), position.z, 1.0);
+      }
+    }
   } else
 #elif RIVER_KIND == RIVER_MODEL || RIVER_KIND == RIVER_TWO_LAYER
   if (CUSTOM_MGSV_ENHANCED_WATER) {
@@ -439,22 +482,39 @@ void main(
     const float mirror_width = max(max(length(ddx(mirror)), length(ddy(mirror))), lobe);
     // The misses: the sky environment map where the cube shows sky, and the
     // rest of the cube relit. Without Sky on Enhanced, or with a cube that shows
-    // no sky, the game's cube with its brightness rule.
+    // no sky, lazily fall back to the game's cube with its brightness rule.
     const float sky = GetCubeSkyShare(mirror, mirror_width);
     const float3 open_sky = ReadSky(mirror, mirror_width);
     const float3 upward_ambient = (g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz) * g_psScene.m_exposure.z;
     const float3 surroundings = RelightCube(DecodeIshiyama(cube_texture.Sample(g_samplerLinear_Wrap, mirror).xyz), cube_sky_mean, upward_ambient + sun_light * saturate(sun_direction.y), ambient_follows_sky);
-    const float3 miss = meeting.open ? open_sky : ((cube_sky_mean.a > 0.0) ? sky * open_sky + (1.0 - sky) * surroundings : cube * shadow_factor * reflection_rate);
-    // The scene copy is under fog: without the fog's in-scattering it keeps the
-    // fog's loss, and the surface's fog adds the in-scattering once.
+    float3 miss = 0.0;
+    if (meeting.open) {
+      miss = open_sky;
+    } else if (cube_sky_mean.a > 0.0) {
+      miss = sky * open_sky + (1.0 - sky) * surroundings;
+    } else {
+      float fallback_fresnel = 0.0;
+      const float3 fallback_cube = CubeReflection(normal, eye_direction, sun_color, weather_color, fallback_fresnel);
+      miss = fallback_cube * saturate(shadow + (1.0 - fallback_fresnel)) * reflection_rate;
+    }
     const float4 fog = FogAt(pixel, base_position.z, true);
+    const float3 fog_horizon = (fog.a < 0.999) ? (fog.rgb / max(1.0 - fog.a, 1e-4)) : 0.0;
     float3 hit_light = 0.0;
+    float hit_travel = 0.0;
+    bool hit_is_geometry = false;
     if (meeting.screen_weight > 0.0) {
-      // The lobe's footprint, a streak toward the pixel: at a low view the ray's
-      // length on screen spans twice the view's rise, and the lobe is that much
-      // narrower to the side. Read as whole pixels, since a filtered read would
-      // mix in the background across a silhouette. A stand-in's footprint widens
-      // as it is trusted less, so its detail does not streak.
+      // Unfog the screen hit once at its depth so screen reflections,
+      // panorama hits, and sky/cube misses share identical fog space.
+      const int3 hit_px = int3(clamp(int2(meeting.hit), 0, int2(g_psSystem.m_renderInfo.xy) - 1), 0);
+      const float hit_raw_depth = depth_texture.Load(hit_px).x;
+      hit_is_geometry = hit_raw_depth > 0.0;
+      float hit_z = base_position.z;
+      float4 hit_fog = fog;
+      if (hit_is_geometry) {
+        hit_z = g_psScene.m_projectionParam.z / (hit_raw_depth - g_psScene.m_projectionParam.w);
+        hit_fog = FogAt(meeting.hit - 0.5, hit_z, true);
+        hit_travel = max(hit_z - base_position.z, 0.0);
+      }
       const float max_footprint = WATER_MAX_FOOTPRINT * g_psSystem.m_renderInfo.y;
       const float2 on_screen = meeting.hit - position.xy;
       const float side = 0.5 * FOOTPRINT_UNIT * lobe * length(on_screen);
@@ -462,7 +522,6 @@ void main(
       const float2 footprint = min(float2(side, side / max(view_rise, 0.01)) + stand_in_side, max_footprint);
       const float2 toward_hit = on_screen / max(length(on_screen), 1e-3);
       const float3 light_view = mul(float4(sun_direction, 0.0), g_psScene.m_view).xyz;
-      // The map's sky as the scene copy would show it, under the fog.
       const float3 sky_seen = max(open_sky + fog.rgb, 1e-6);
       [unroll]
       for (int tap = 0; tap < 4; ++tap) {
@@ -470,7 +529,6 @@ void main(
         const int3 tap_pixel = int3(clamp(int2(meeting.hit + place.x * float2(-toward_hit.y, toward_hit.x) + place.y * toward_hit), 0, int2(g_psSystem.m_renderInfo.xy) - 1), 0);
         float3 tap_light = renodx::color::srgb::Decode(max(0.0, scene_copy.Load(tap_pixel).xyz));
         if (cube_sky_mean.a > 0.0 && !(depth_texture.Load(tap_pixel).x > 0.0)) {
-          // The disc (WATER_DISC_REACH), by the tap's direction in view space.
           const float2 tap_clip = ScreenToClipCoordinate(float2(tap_pixel.xy) + 0.5);
           const float3 tap_view = normalize(float3(tap_clip / float2(g_psScene.m_projection[0][0], g_psScene.m_projection[1][1]), 1.0 / g_psScene.m_projection[2][3]));
           const float near_light = 1.0 - smoothstep(WATER_DISC_REACH, 2.0 * WATER_DISC_REACH, length(tap_view - light_view));
@@ -478,17 +536,24 @@ void main(
         }
         hit_light += 0.25 * tap_light;
       }
+      if (hit_is_geometry) {
+        hit_light = max(hit_light - hit_fog.rgb, 0.0) / max(hit_fog.a, WATER_MIN_FOG_TRANSMITTANCE);
+        // Apply consistent reflection-path fog extinction matching VolumeFog(miss).
+        const float path_trans = (base_position.z > 1.0 && fog.a > 1e-4 && fog.a < 0.999) ? pow(saturate(fog.a), hit_travel / base_position.z) : 1.0;
+        hit_light = hit_light * path_trans + fog_horizon * (1.0 - path_trans);
+      } else {
+        // Sky hits already carry atmospheric fog; bring them into pre-VolumeFog
+        // linear space so VolumeFog(hit_reflection, fog) does not double-fog them.
+        hit_light = max(hit_light - fog.rgb, 0.0) / max(fog.a, WATER_MIN_FOG_TRANSMITTANCE);
+      }
     }
-    // The panorama fills what the screen does not supply.
+    // The panorama already stores unfogged surface radiance (panorama.cs_5_0.hlsl).
     const float panorama_share = meeting.remembered ? 1.0 - meeting.screen_weight : 0.0;
     hit_light = lerp(hit_light, meeting.remembered_light, panorama_share);
     const float hit_weight = meeting.remembered ? 1.0 : meeting.screen_weight;
-    // The misses stand in for a ray that ended behind a surface too: no light at
-    // all would leave a dark patch. At a hit the fog along the camera's ray
-    // stands in for the fog along the mirror ray.
     const float3 oil_tint = 1.0 + oil * oil_intensity;
     const float3 miss_reflection = (reflectance * (1.0 - hit_weight)) * miss * oil_tint;
-    const float3 hit_reflection = (reflectance * hit_weight) * max(hit_light - fog.rgb, 0.0) * oil_tint;
+    const float3 hit_reflection = (reflectance * hit_weight) * hit_light * oil_tint;
     // The colors are in the setting's tooltip (settings.hpp).
     float3 debug_color = 0.0;
     if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 0.5) {
@@ -606,12 +671,15 @@ void main(
       focus = Caustic(uv, uv_per_unit, normal_offset_uv, normal_uv_scale, light, mul(plane, bed - view_position.xyz), depth, sqrt(abs(pixel_area)));
     }
     const float3 caustic = 1.0 + caustic_share * (focus - 1.0);
-    const float3 seen_bed = (1.0 - reflectance) * WATER_SUBMERGED_BED * bed_share * caustic * max(Refraction(bed_uv) - fog.rgb, 0.0) * body_oil;
+    // Unfog the refracted bed at its own depth so underwater air-fog glow is
+    // removed and VolumeFog applies camera-to-surface fog exactly once.
+    const float4 bed_fog = FogAt(bed_pixel - 0.5, max(bed_z, 0.1), true);
+    const float3 unfogged_bed = max(Refraction(bed_uv) - bed_fog.rgb, 0.0) / max(bed_fog.a, WATER_MIN_FOG_TRANSMITTANCE);
+    const float3 seen_bed = (1.0 - reflectance) * WATER_SUBMERGED_BED * bed_share * caustic * unfogged_bed * body_oil;
 
     // Foam scatters the light that reaches it back out diffusely and hides the
     // water and its reflection where it covers them.
-    color = VolumeFog(float4(column + specular + miss_reflection, albedo.w), fog);
-    color.xyz += seen_bed + hit_reflection;
+    color = VolumeFog(float4(column + specular + miss_reflection + hit_reflection + seen_bed, albedo.w), fog);
     color.xyz = lerp(color.xyz, VolumeFog(float4(foam_color * (sun_light * (sun_facing * shadow) + ambient), 1.0), fog).xyz, foam);
     if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 0.5) {
       color = float4((CUSTOM_MGSV_WATER_DEBUG_VIEW >= 2.5) ? (0.25 * focus / CUSTOM_POST_SCENE_EXPOSURE_SCALE) : debug_color, 1.0);

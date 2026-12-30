@@ -44,16 +44,18 @@ struct RiverShader {
   std::span<const uint8_t> code;
   // On Enhanced, traces mirror rays and writes the surface record (river.hlsli).
   bool traces = false;
+  // On Enhanced with temporal reconstruction, writes scrolling motion to the surface record.
+  bool writes_record = false;
 };
 
 // The variants that read normal maps with x in alpha and y in green; the six
 // that read plain normal maps never draw on PC.
 inline constexpr auto RIVER_SHADERS = std::to_array<RiverShader>({
-    {.name = "Prim_TppRiverModelShHnmRpl", .hashes = {0x66C42673u, 0xA9707908u}, .code = __0x66C42673, .traces = true},
-    {.name = "Prim_TppPrimRiverModelShHnm", .hashes = {0xB2A25A29u, 0x58320B3Du}, .code = __0xB2A25A29, .traces = true},
-    {.name = "Prim_TppPrimRiverTlHnmRpl", .hashes = {0x923A5659u, 0x29608C84u}, .code = __0x923A5659, .traces = true},
-    {.name = "Prim_TppPrimRiverTlHnm", .hashes = {0x8BE28A89u, 0xE5F7F3CEu}, .code = __0x8BE28A89, .traces = true},
-    {.name = "Prim_TppPrimRiverOlHnm", .hashes = {0x4B890532u, 0x4EB7421Fu}, .code = __0x4B890532},
+    {.name = "Prim_TppRiverModelShHnmRpl", .hashes = {0x66C42673u, 0xA9707908u}, .code = __0x66C42673, .traces = true, .writes_record = true},
+    {.name = "Prim_TppPrimRiverModelShHnm", .hashes = {0xB2A25A29u, 0x58320B3Du}, .code = __0xB2A25A29, .traces = true, .writes_record = true},
+    {.name = "Prim_TppPrimRiverTlHnmRpl", .hashes = {0x923A5659u, 0x29608C84u}, .code = __0x923A5659, .traces = true, .writes_record = true},
+    {.name = "Prim_TppPrimRiverTlHnm", .hashes = {0x8BE28A89u, 0xE5F7F3CEu}, .code = __0x8BE28A89, .traces = true, .writes_record = true},
+    {.name = "Prim_TppPrimRiverOlHnm", .hashes = {0x4B890532u, 0x4EB7421Fu}, .code = __0x4B890532, .writes_record = true},
     {.name = "Prim_TppPrimRiverDownwHnm", .hashes = {0x8BA31473u, 0x3172782Du}, .code = __0x8BA31473},
 });
 
@@ -61,11 +63,12 @@ inline bool UsesRiverPort(reshade::api::command_list* /*cmd_list*/) {
   return engine::views::IsPresentedMainView(engine::views::GetScope().owner);
 }
 
-// The river draws' pixel shader input slots for the game's normal map, cube
-// and scene copy.
+// The river draws' pixel shader input slots for the game's normal map, cube,
+// scene copy, and volumetric fog texture.
 inline constexpr UINT NORMAL_MAP_SLOT = 1u;
 inline constexpr UINT CUBE_SLOT = 2u;
 inline constexpr UINT SCENE_COPY_SLOT = 3u;
+inline constexpr UINT FOG_VOLUME_SLOT = 12u;
 // Where the game's fog draw binds the rain cover map, and its material, whose
 // fifth constant is the map's place (atmosphere/rain_cover.hlsli).
 inline constexpr UINT FOG_RAIN_COVER_SLOT = 0u;
@@ -99,6 +102,7 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   if (!enhanced.load(std::memory_order_acquire) || !UsesRiverPort(cmd_list)) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   const bool traces = RIVER_SHADERS[shader].traces;
+  const bool writes_record = RIVER_SHADERS[shader].writes_record;
   AddedInputs inputs = LightInputs();
   if (lighting::shadows::terrain::enabled.load(std::memory_order_acquire)) {
     const std::shared_lock lock(lighting::shadows::terrain::state.mutex);
@@ -119,24 +123,29 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   }
   BindAddedInputs(context, inputs);
 
-  if (!traces) return;
+  if (!writes_record) return;
   auto* list_state = cmd_list->get_private_data<ListState>();
   if (list_state == nullptr) return;
   const uint64_t scene = engine::views::GetScope().owner.scene;
   const bool first_draw = list_state->scene != scene;
+  const bool first_trace = traces && (list_state->pyramid_input == nullptr || first_draw);
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_depth;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> scene_copy;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> fog_volume;
   D3D11_TEXTURE2D_DESC depth_description = {};
   Microsoft::WRL::ComPtr<ID3D11Device> device;
-  if (first_draw) {
+  if (first_draw || first_trace) {
     context->PSGetShaderResources(SCENE_DEPTH_SLOT, 1u, &scene_depth);
     if (scene_depth == nullptr) return;
     context->PSGetShaderResources(SCENE_COPY_SLOT, 1u, &scene_copy);
-    list_state->scene = scene;
-    list_state->pyramid_input.Reset();
-    list_state->panorama_input.Reset();
-    list_state->record_output.Reset();
-    list_state->river_frame_input.Reset();
+    context->PSGetShaderResources(FOG_VOLUME_SLOT, 1u, &fog_volume);
+    if (first_draw) {
+      list_state->scene = scene;
+      list_state->pyramid_input.Reset();
+      list_state->panorama_input.Reset();
+      list_state->record_output.Reset();
+      list_state->river_frame_input.Reset();
+    }
     Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
     scene_depth->GetResource(&depth_resource);
     Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_texture;
@@ -187,78 +196,19 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
   if (list_state->record_output != nullptr) {
     BindSurfaceRecord(context, list_state->record_output.Get());
   }
-  if (first_draw) {
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> pyramid_input;
-    DepthPyramidInputs level_inputs;
-    DepthPyramidOutputs level_outputs;
-    Microsoft::WRL::ComPtr<ID3D11ComputeShader> pyramid_shader;
-    {
-      const std::unique_lock lock(state.mutex);
-      // Setting Water to Vanilla since the check above has released the state.
-      if (!enhanced.load(std::memory_order_acquire)) return;
-      if (state.depth_width != depth_description.Width || state.depth_height != depth_description.Height) {
-        // Kept on failure too, so the next attempt waits for another size.
-        state.depth_width = depth_description.Width;
-        state.depth_height = depth_description.Height;
-        state.pyramid_input.Reset();
-        state.level_inputs = {};
-        state.level_outputs = {};
-        const D3D11_TEXTURE2D_DESC pyramid_description = {
-            .Width = std::max(depth_description.Width >> 1u, 1u),
-            .Height = std::max(depth_description.Height >> 1u, 1u),
-            .MipLevels = std::clamp(static_cast<UINT>(std::bit_width(std::max(depth_description.Width >> 1u, depth_description.Height >> 1u))), 1u, DEPTH_PYRAMID_LEVELS),
-            .ArraySize = 1u,
-            .Format = DXGI_FORMAT_R32G32_FLOAT,
-            .SampleDesc = {.Count = 1u},
-            .Usage = D3D11_USAGE_DEFAULT,
-            .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
-        };
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> pyramid;
-        bool failed = FAILED(device->CreateTexture2D(&pyramid_description, nullptr, &pyramid))
-                      || FAILED(device->CreateShaderResourceView(pyramid.Get(), nullptr, &state.pyramid_input));
-        for (UINT level = 0u; level < pyramid_description.MipLevels && !failed; ++level) {
-          const D3D11_SHADER_RESOURCE_VIEW_DESC level_input = {.Format = pyramid_description.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MostDetailedMip = level, .MipLevels = 1u}};
-          const D3D11_UNORDERED_ACCESS_VIEW_DESC level_output = {.Format = pyramid_description.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = level}};
-          failed = FAILED(device->CreateShaderResourceView(pyramid.Get(), &level_input, &state.level_inputs[level]))
-                   || FAILED(device->CreateUnorderedAccessView(pyramid.Get(), &level_output, &state.level_outputs[level]));
-        }
-        if (failed) {
-          state.pyramid_input.Reset();
-          state.level_inputs = {};
-          state.level_outputs = {};
-          reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the depth pyramid; water traces from pixel to pixel.");
-        }
-      }
-      rendering::live_shaders::Update(device.Get(), "river_depth_mips", __river_depth_mips, &state.pyramid_shader);
-      pyramid_input = state.pyramid_input;
-      level_inputs = state.level_inputs;
-      level_outputs = state.level_outputs;
-      pyramid_shader = state.pyramid_shader.shader;
-    }
+  if (first_trace) {
     const auto compute_state = rendering::d3d11_compute_state::Capture(cmd_list);
-    if (pyramid_input != nullptr && pyramid_shader != nullptr) {
-      ID3D11UnorderedAccessView* const no_output = nullptr;
-      context->CSSetShader(pyramid_shader.Get(), nullptr, 0u);
-      for (UINT level = 0u; level < level_outputs.size() && level_outputs[level] != nullptr; ++level) {
-        // The first level reads the scene depth, the others the level below.
-        const std::array<ID3D11ShaderResourceView*, 2> level_sources = {(level == 0u ? scene_depth.Get() : nullptr), (level == 0u ? nullptr : level_inputs[level - 1u].Get())};
-        context->CSSetShaderResources(0u, static_cast<UINT>(level_sources.size()), level_sources.data());
-        context->CSSetUnorderedAccessViews(0u, 1u, level_outputs[level].GetAddressOf(), nullptr);
-        const UINT width = std::max(depth_description.Width >> (level + 1u), 1u);
-        const UINT height = std::max(depth_description.Height >> (level + 1u), 1u);
-        context->Dispatch((width + 7u) / 8u, (height + 7u) / 8u, 1u);
-        context->CSSetUnorderedAccessViews(0u, 1u, &no_output, nullptr);
-      }
-      list_state->pyramid_input = std::move(pyramid_input);
-    }
+    list_state->pyramid_input = BuildDepthPyramid(context, scene_depth.Get(), depth_description.Width, depth_description.Height);
     if (scene_copy != nullptr) {
-      list_state->panorama_input = UpdatePanorama(context, scene_depth.Get(), scene_copy.Get(), nullptr);
+      list_state->panorama_input = UpdatePanorama(context, scene_depth.Get(), scene_copy.Get(), nullptr, fog_volume.Get());
     }
     rendering::d3d11_compute_state::Restore(cmd_list, compute_state);
   }
-  context->PSSetShaderResources(ADDED_INPUT_SLOT + DEPTH_PYRAMID, 1u, list_state->pyramid_input.GetAddressOf());
-  context->PSSetShaderResources(ADDED_INPUT_SLOT + PANORAMA, 1u, list_state->panorama_input.GetAddressOf());
   context->PSSetShaderResources(ADDED_INPUT_SLOT + RIVER_FRAME, 1u, list_state->river_frame_input.GetAddressOf());
+  if (traces) {
+    context->PSSetShaderResources(ADDED_INPUT_SLOT + DEPTH_PYRAMID, 1u, list_state->pyramid_input.GetAddressOf());
+    context->PSSetShaderResources(ADDED_INPUT_SLOT + PANORAMA, 1u, list_state->panorama_input.GetAddressOf());
+  }
 }
 
 }  // namespace mgsv::water
