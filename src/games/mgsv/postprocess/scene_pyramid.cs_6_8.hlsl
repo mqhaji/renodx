@@ -18,6 +18,7 @@ cbuffer ScenePyramidConstants : register(b0) {
 
 Texture2D<float4> linear_scene : register(t0);
 Texture2D<float4> scene_alpha_input : register(t1);
+SamplerState point_clamp : register(s0);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> out_mip0 : register(u0);
 RWTexture2D<float4> out_mip1 : register(u1);
@@ -37,10 +38,10 @@ float3 SanitizeAndGuardFp16(float3 raw) {
 // Foreground geometry, clouds, the moon, and night scenes remain untouched.
 float3 SampleExposedWithHeadroom(float2 uv) {
   const float3 raw_unexposed = linear_scene.SampleLevel(linear_clamp, uv, 0.0f).rgb;
-  const float scene_alpha = scene_alpha_input.SampleLevel(linear_clamp, saturate(uv + jitter_uv), 0.0f).a;
+  const float scene_alpha = scene_alpha_input.SampleLevel(point_clamp, saturate(uv + jitter_uv), 0.0f).a;
   const float unexposed_max = max(raw_unexposed.r, max(raw_unexposed.g, raw_unexposed.b));
   const float headroom = (isfinite(scene_alpha) && scene_alpha < -1.0f)
-                             ? lerp(1.0f, -scene_alpha, smoothstep(500.0f, 4000.0f, unexposed_max))
+                             ? lerp(1.0f, -scene_alpha, smoothstep(2000.0f, 12000.0f, unexposed_max))
                              : 1.0f;
   return SanitizeAndGuardFp16(raw_unexposed * (exposure_scale * headroom));
 }

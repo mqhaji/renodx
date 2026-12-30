@@ -47,8 +47,8 @@ static const float3 GHOST_TINTS[GHOST_COUNT] = {
 };
 static const float GHOST_STRENGTHS[GHOST_COUNT] = {0.00024f, 0.00040f, 0.00030f, 0.00038f, 0.00026f};
 static const float GHOST_CHROMAS[GHOST_COUNT] = {0.14f, 0.15f, 0.16f, 0.18f, 0.20f};
-static const float WIDE_VEIL_REFLECTANCE = 0.0020f;
-static const float NEAR_GLARE_REFLECTANCE = 0.0550f;
+static const float WIDE_VEIL_SHARE = 0.02f;
+static const float NEAR_GLARE_SHARE = 0.55f;
 
 int MirrorCoord(int coord, int limit) {
   if (coord < 0) return -1 - coord;
@@ -58,7 +58,7 @@ int MirrorCoord(int coord, int limit) {
 
 // 5 multi-element AR-coated optical ghosts through the screen center using a
 // 37-tap 3-ring concentric aperture kernel (precomputed in groupshared memory)
-// over the tent mip chain, with 3-tier spherical-aberration caustic weights,
+// over the 4-tap bilinear mip chain, with 3-tier spherical-aberration caustic weights,
 // cat's-eye barrel clipping, and subtle rim-proportional CA.
 float3 EvaluateHdrGhosts(uint2 out_xy, out float3 out_ghost_weight) {
   out_ghost_weight = 0.0f;
@@ -144,8 +144,8 @@ float3 EvaluateHdrGhosts(uint2 out_xy, out float3 out_ghost_weight) {
   return ghosts;
 }
 
-// Smooth energy-conserving wide veiling glare sampled from the unclipped tent
-// pyramid mips 4 (24x13), 5 (12x6), and 6 (6x3) to extend CIE scatter smoothly
+// Smooth energy-conserving wide veiling glare sampled from the unclipped mip chain
+// mips 4 (24x13), 5 (12x6), and 6 (6x3) to extend CIE scatter smoothly
 // past the FFT kernel's R_MAX=62 support with zero cutoff edge.
 float3 EvaluateWideVeil(uint2 out_xy) {
   const float2 active_size = float2(BLOOM_ACTIVE_WIDTH, BLOOM_ACTIVE_HEIGHT);
@@ -164,6 +164,25 @@ float3 EvaluateWideVeil(uint2 out_xy) {
     veil += (acc * 0.25f) * weights[i];
   }
   return all(isfinite(veil)) ? max(0.0f, veil) : 0.0f;
+}
+
+void WriteInverseBloomPixel(uint x, uint out_y, float inv_n2, float safe_scatter,
+                            float capped_veil, float capped_near, float avail_for_ghosts,
+                            float near_share) {
+  const uint2 out_xy = uint2(x - BLOOM_PAD, out_y);
+  const float3 raw_conv = float3(gs_r[x].x, gs_g[x].x, gs_b[x].x) * inv_n2;
+  const float3 conv = all(isfinite(raw_conv)) ? max(0.0f, raw_conv) : 0.0f;
+  const float3 wide_veil = (capped_veil > 1.0e-6f) ? EvaluateWideVeil(out_xy) : 0.0f;
+  float3 ghost_w = 0.0f;
+  const float3 ghosts = EvaluateHdrGhosts(out_xy, ghost_w);
+  const float max_gw = max(ghost_w.r, max(ghost_w.g, ghost_w.b));
+  const float ghost_cap = (max_gw > 1.0e-8f) ? min(1.0f, avail_for_ghosts / max_gw) : 0.0f;
+  const float3 used_ghost_w = ghost_w * ghost_cap;
+  const float3 conv_weight = max(0.0f, 1.0f - (used_ghost_w + capped_veil + capped_near) / safe_scatter);
+  const float3 combined = (scatter_weight > 1.0e-5f) ? (conv_weight * conv + (ghosts * ghost_cap + wide_veil * capped_veil) / safe_scatter) : 0.0f;
+  const float3 clean = all(isfinite(combined)) ? max(0.0f, combined) : 0.0f;
+  const float max_c = max(max(clean.r, max(clean.g, clean.b)), 1.0e-20f);
+  out_bloom[out_xy] = float4(clean * min(1.0f, 65504.0f / max_c), near_share);
 }
 
 [numthreads(256, 1, 1)] void main(uint3 group_id : SV_GroupID, uint3 thread_id : SV_GroupThreadID) {
@@ -208,37 +227,15 @@ float3 EvaluateWideVeil(uint2 out_xy) {
     Fft512(t, -1.0f);
     const float inv_n2 = 1.0f / float(BLOOM_FFT_SIZE * BLOOM_FFT_SIZE);
     const float safe_scatter = max(scatter_weight, 1.0e-5f);
-    const float capped_veil = min(WIDE_VEIL_REFLECTANCE, scatter_weight);
-    const float capped_near = min(NEAR_GLARE_REFLECTANCE, max(0.0f, scatter_weight - capped_veil));
+    const float capped_veil = WIDE_VEIL_SHARE * scatter_weight;
+    const float capped_near = NEAR_GLARE_SHARE * scatter_weight;
     const float avail_for_ghosts = max(0.0f, scatter_weight - capped_veil - capped_near);
-    const float near_share = (scatter_weight > 1.0e-5f) ? (capped_near / safe_scatter) : 0.0f;
+    const float near_share = (scatter_weight > 1.0e-5f) ? NEAR_GLARE_SHARE : 0.0f;
     if (x0 >= BLOOM_PAD && x0 < BLOOM_PAD + BLOOM_ACTIVE_WIDTH) {
-      const uint2 out_xy = uint2(x0 - BLOOM_PAD, out_y);
-      const float3 raw_conv = float3(gs_r[x0].x, gs_g[x0].x, gs_b[x0].x) * inv_n2;
-      const float3 conv = all(isfinite(raw_conv)) ? max(0.0f, raw_conv) : 0.0f;
-      const float3 wide_veil = (capped_veil > 1.0e-6f) ? EvaluateWideVeil(out_xy) : 0.0f;
-      float3 ghost_w = 0.0f;
-      const float3 ghosts = EvaluateHdrGhosts(out_xy, ghost_w);
-      const float max_gw = max(ghost_w.r, max(ghost_w.g, ghost_w.b));
-      const float ghost_cap = (max_gw > 1.0e-8f) ? min(1.0f, avail_for_ghosts / max_gw) : 0.0f;
-      const float3 used_ghost_w = ghost_w * ghost_cap;
-      const float3 conv_weight = max(0.0f, 1.0f - (used_ghost_w + capped_veil + capped_near) / safe_scatter);
-      const float3 combined = (scatter_weight > 1.0e-5f) ? (conv_weight * conv + (ghosts * ghost_cap + wide_veil * capped_veil) / safe_scatter) : 0.0f;
-      out_bloom[out_xy] = float4(all(isfinite(combined)) ? max(0.0f, combined) : 0.0f, near_share);
+      WriteInverseBloomPixel(x0, out_y, inv_n2, safe_scatter, capped_veil, capped_near, avail_for_ghosts, near_share);
     }
     if (x1 >= BLOOM_PAD && x1 < BLOOM_PAD + BLOOM_ACTIVE_WIDTH) {
-      const uint2 out_xy = uint2(x1 - BLOOM_PAD, out_y);
-      const float3 raw_conv = float3(gs_r[x1].x, gs_g[x1].x, gs_b[x1].x) * inv_n2;
-      const float3 conv = all(isfinite(raw_conv)) ? max(0.0f, raw_conv) : 0.0f;
-      const float3 wide_veil = (capped_veil > 1.0e-6f) ? EvaluateWideVeil(out_xy) : 0.0f;
-      float3 ghost_w = 0.0f;
-      const float3 ghosts = EvaluateHdrGhosts(out_xy, ghost_w);
-      const float max_gw = max(ghost_w.r, max(ghost_w.g, ghost_w.b));
-      const float ghost_cap = (max_gw > 1.0e-8f) ? min(1.0f, avail_for_ghosts / max_gw) : 0.0f;
-      const float3 used_ghost_w = ghost_w * ghost_cap;
-      const float3 conv_weight = max(0.0f, 1.0f - (used_ghost_w + capped_veil + capped_near) / safe_scatter);
-      const float3 combined = (scatter_weight > 1.0e-5f) ? (conv_weight * conv + (ghosts * ghost_cap + wide_veil * capped_veil) / safe_scatter) : 0.0f;
-      out_bloom[out_xy] = float4(all(isfinite(combined)) ? max(0.0f, combined) : 0.0f, near_share);
+      WriteInverseBloomPixel(x1, out_y, inv_n2, safe_scatter, capped_veil, capped_near, avail_for_ghosts, near_share);
     }
     return;
   }

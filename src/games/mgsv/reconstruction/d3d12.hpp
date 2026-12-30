@@ -37,7 +37,6 @@
 #include "../postprocess/scene_pyramid.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
-#include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
 #include "frame_inputs.hpp"
 #include "logging.hpp"

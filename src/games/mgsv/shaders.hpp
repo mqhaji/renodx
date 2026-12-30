@@ -323,7 +323,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       MGSV_BLOOM_SHADER(0x1AC1A5EF, false),
       MGSV_BLOOM_SHADER(0x265053A6, false),
       MGSV_BLOOM_SHADER(0x9BE51873, false),
-      // Native DRAW2D_SHRINK lens flare sprites (suppressed when FFT bloom replaces them).
+      // Native DRAW2D_SHRINK lens flare sprites (suppressed when bloom is zero or FFT bloom replaces them).
       {0x93A0C8D8, {.crc32 = 0x93A0C8D8, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::postprocess::bloom::OnNativeLensFlareDraw}},
       {0x3B66AF29, {.crc32 = 0x3B66AF29, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::postprocess::bloom::OnNativeLensFlareDraw}},
       {0xC8C0347A, {.crc32 = 0xC8C0347A, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::postprocess::bloom::OnNativeLensFlareDraw}},
@@ -380,6 +380,15 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           {
               .crc32 = 0xE04D1471,
               .code = __0xE04D1471,
+              .on_draw = &mgsv::postprocess::bloom::OnTonemapDraw,
+              .on_drawn = &mgsv::postprocess::bloom::OnTonemapDrawn,
+          },
+      },
+      {
+          0xC0C26E46,
+          {
+              .crc32 = 0xC0C26E46,
+              .code = __0xC0C26E46,
               .on_draw = &mgsv::postprocess::bloom::OnTonemapDraw,
               .on_drawn = &mgsv::postprocess::bloom::OnTonemapDrawn,
           },

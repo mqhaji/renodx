@@ -177,7 +177,12 @@ inline bool OnTonemapDraw(reshade::api::command_list* cmd_list) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
   if (fft::active.load(std::memory_order_acquire)) {
-    srv = fft::GetBloomView(reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+    auto* device11 = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());  // NOLINT(performance-no-int-to-ptr)
+    if (const auto active_output = reconstruction::output_size::GetActive(cmd_list); active_output != nullptr) {
+      srv = fft::GetBloomView(device11, active_output->target.width, active_output->target.height);
+    } else {
+      srv = fft::GetBloomView(device11);
+    }
   }
   scope->tonemap_bloom.Replace(context, {srv.Get()});
   return true;

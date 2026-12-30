@@ -3,9 +3,10 @@
 #include "bloom_fft_common.hlsli"
 
 // Exact area-weighted box downsample of the shared exposed scene_pyramid mip 1
-// (falling back to linear_scene at small resolutions) into the 384x216 FP32
-// active bloom buffer (mode 0), and 4-tap energy-conserving tent mip generation
-// for the 7-mip defocused HDR ghost and wide-veil chain (mode 1).
+// (falling back to mip 0 at intermediate resolutions and linear_scene below
+// 768x432) into the 384x216 FP32 active bloom buffer (mode 0), and 4-tap
+// bilinear mip downsample for both the 7-mip defocused HDR ghost and wide-veil
+// chain and the 1/32 near-glare tail mip (mode 1).
 
 cbuffer BloomDownsampleConstants : register(b0) {
   uint2 input_size;

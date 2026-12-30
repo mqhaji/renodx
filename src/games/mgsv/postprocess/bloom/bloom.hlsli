@@ -62,7 +62,9 @@ float3 BlendEnhancedBloom(float3 scene, Texture2D<float4> bloom, Texture2D<float
     const bool use_fft = (fft_width > 1u && fft_height > 1u);
     if (use_fft) {
       const float4 filtered = fft_bloom.SampleLevel(linear_sampler, uv, 0.f);
-      scene = renodx::color::srgb::EncodeSafe(lerp(renodx::color::srgb::DecodeSafe(scene), filtered.rgb, CUSTOM_BLOOM_STRENGTH * saturate(filtered.a)));
+      const float3 filtered_rgb = all(isfinite(filtered.rgb)) ? max(0.f, filtered.rgb) : 0.f;
+      const float filtered_weight = isfinite(filtered.a) ? saturate(filtered.a) : 0.f;
+      scene = renodx::color::srgb::EncodeSafe(lerp(renodx::color::srgb::DecodeSafe(scene), filtered_rgb, CUSTOM_BLOOM_STRENGTH * filtered_weight));
     } else {
       const float3 filtered_light = SampleEnhancedBloom(bloom, linear_sampler, uv);
       scene = renodx::color::srgb::EncodeSafe(lerp(renodx::color::srgb::DecodeSafe(scene), filtered_light, CUSTOM_BLOOM_STRENGTH * 0.1f));

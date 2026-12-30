@@ -6,7 +6,8 @@
 // Sky on Enhanced, the physical sky in place of the game's baked table and
 // sprite: the tables computed on D3D12 (atmosphere/sky/runtime.hpp) for the sun
 // and the moon at the game's sky levels, which its exposure and far fog are
-// authored for, and the sun and moon as discs of the game's sprites' size. The
+// authored for, with the sun near its true angular radius (0.0050 rad) and
+// the moon at the game's sprite size. The
 // weather's flat floor of sky light, horizon lift, far fog, dither and tone map
 // stay, and most of its sky color (SkyTint).
 #include "../../rendering/game_shader_common.hlsli"
@@ -115,18 +116,19 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   const float passed = 1.0 - (1.0 - fog.a) * fog_amount;
   const float3 air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + fog.rgb * (g_psScene.m_fogParam[1].y * fog_amount);
   const float beam_transmittance = SkyBeamShare(sprite.a) * saturate(passed) * smoothstep(0.0, 0.25, passed);
-  const float3 sun_raw = sun_disc.rgb * g_psScene.m_exposure.z * beam_transmittance;
-  // Hue-preserving proportional FP16 clamp prevents low sunset reds from
-  // clipping harder than green and shifting the solar core yellow.
-  const float3 sun_shown = sun_raw * min(1.0, 65504.0 / max(max(sun_raw.r, max(sun_raw.g, sun_raw.b)), 1e-20));
-  const float3 moon_raw = moon_disc.rgb * (moon_shown * g_psScene.m_exposure.z * beam_transmittance);
-  const float3 discs_shown = (sun_shown + min(moon_raw, 65504.0)) * tint;
-  float3 color = air + discs_shown;
+  const float3 sun_tinted = sun_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance) * tint;
+  const float3 moon_tinted = moon_disc.rgb * (moon_shown * g_psScene.m_exposure.z * beam_transmittance) * tint;
+  // Hue-preserving proportional FP16 clamp after tint (including air so
+  // prepare_reconstruction's 65504 Decode cap never per-channel clips sunset reds).
+  const float3 raw_total = air + sun_tinted + moon_tinted;
+  const float fp16_scale = min(1.0, 65504.0 / max(max(raw_total.r, max(raw_total.g, raw_total.b)), 1e-20));
+  const float3 discs_shown = (sun_tinted + moon_tinted) * fp16_scale;
+  float3 color = raw_total * fp16_scale;
   // The beams over the pixel's light.
-  const float raw_beam_sum = dot((sun_raw + moon_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance)) * tint, 1.0);
+  const float raw_beam_sum = dot(sun_tinted + moon_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance) * tint, 1.0);
   const float shown_beam_sum = dot(discs_shown, 1.0);
   const float beam_headroom = min(raw_beam_sum / max(shown_beam_sum, 1e-20), 65504.0);
-  float beams_share = (1.0 - saturate(dot(air, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beam_headroom, 1.0);
+  float beams_share = (1.0 - saturate(dot(air * fp16_scale, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beam_headroom, 1.0);
 
   // The Sky Debug View: the environment map along the view, which should match
   // the sky without its discs, and the whole map in the corner.

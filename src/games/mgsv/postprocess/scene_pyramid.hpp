@@ -82,7 +82,9 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
                    std::array<float, 2> current_jitter_uv,
                    float post_scene_exposure_scale, rendering::d3d12_timing::Scope* timing) {
   if (device12 == nullptr || commands == nullptr || frame == nullptr || linear_output == nullptr
-      || scene_alpha_input == nullptr || output_width < 32u || output_height < 32u) return;
+      || scene_alpha_input == nullptr || output_width < 32u || output_height < 32u) {
+    return;
+  }
 
   if (runtime.device.Get() != device12) {
     runtime = {};
