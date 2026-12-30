@@ -135,6 +135,7 @@ void main(float4 position : SV_Position0, float2 clip_position : TEXCOORD0, out 
   // Mod edit: a cubic read, where the mod has enlarged the volume (fog_read.hlsli).
   const float fog_transmittance = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, pixel_clip, view_z, g_psScene.m_fogParam[1].xy, true).w;
   color = TraceReflection(clip_position, uv, fog_transmittance);
+  color.rgb *= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 }
 
 #endif  // SRC_GAMES_MGSV_LIGHTING_REFLECTIONS_LOCAL_REFLECTION_HLSLI_

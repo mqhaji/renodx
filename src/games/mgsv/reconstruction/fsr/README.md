@@ -16,7 +16,7 @@ Use the signed files from [`Kits/FidelityFX/signedbin` in AMD's FSR SDK](https:/
 ## How it works
 
 - **Inputs** come from the shared preparation: linear HDR color, reverse-Z depth and unjittered motion from the current frame to the previous one in UV units. The adapter adds the pixel scale, camera range, field of view, frame time and jitter.
-- **Settings** are AMD's defaults for accumulation and shading change, with automatic exposure, a pre-exposure of 1, no sharpening and no masks.
+- **Settings** are AMD's defaults for accumulation and shading change, with the shared 1x1 exposure texture, automatic exposure off, a pre-exposure of 1, no sharpening and no masks.
 - **Output** is private linear RGBA16F. The shared encoder writes the encoded scene and the current alpha in the same command list.
 - **Contexts.** A size change, a discarded recording or a return from another method creates a new one. Its creation descriptors stay at the same addresses for its whole life.
 - **DLLs.** The adapter loads the upscaler before the loader borrows it, and at device teardown destroys the context, unloads the loader, then releases the upscaler. It drops only its own references, so both stay loaded while frame generation uses them. Nothing is unloaded in static destruction, under Windows' loader lock. If the GPU work or the SDK's destruction fails, cleanup stops with the rest intact, the log asks for a restart, and reconstruction accepts no more work.

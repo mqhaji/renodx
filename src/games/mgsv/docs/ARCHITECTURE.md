@@ -26,6 +26,7 @@ Each feature's folder is described by the guide in it. This table covers the res
 | `engine/fxaa.hpp` | Skips the game's FXAA while temporal reconstruction is on |
 | `engine/sun_steps.hpp`, `engine/shadow_range.hpp`, `engine/level_of_detail.hpp` | Move the sun and moon smoothly ([shadows](../lighting/shadows/README.md#sun-movement)), and set the reach of the cascades and of objects' detail ([draw distance](../draw_distance/README.md)) |
 | `engine/sky_state.hpp` | The engine's sun, moon, weather, sky level and fog exposure, and the light it hands to forward draws |
+| `engine/exposure.hpp` | Holds scene rendering at a fixed exposure scale (`SCENE_SCALE`) while post-scene exposure is active, records true exposure per scene, and keeps fog and the light meter on true exposure |
 | `engine/particle_materials.hpp` | The list of which particles burn, and which are shards of glass |
 | `engine/river_scroll.hpp` | The latest scroll steps of the river textures, and the rain's strength |
 | `rendering/inputs.hpp` | The selected device and swap chain, and the G-buffer and motion views kept from the game's draws |
@@ -95,8 +96,8 @@ Depth of field and motion blur keep the scene in temporaries that other passes u
 
 - `ShaderInjectData` in `shared.h` is bound at `b13`. Shaders read it through the defines there. Effect-local copies carry scale, noise phase and light type without changing the user's settings.
 - The lighting passes reuse the scatter pass's 64-byte geometry buffer at compute `b0`; pixel `b0` means something else. Keep the actual D3D11.1 buffer ranges when copying and restoring them.
-- FSR and DLSS share a 96-byte preparation layout, and the post-processing copy helpers have a 32-byte one. Neither is a second settings buffer.
-- The game's albedo decodes once, through its sRGB view. Diffuse and specular light and the trace's source are linear and pre-exposed. Scene color from deferred composition on is sRGB-encoded, in the game's targets and in our float copies; a float target can hold encoded color. The render map lists the color domain of every pass.
+- FSR and DLSS share a 112-byte preparation layout (including the post-scene exposure scale), and the post-processing copy helpers have a 32-byte one. Neither is a second settings buffer.
+- The game's albedo decodes once, through its sRGB view. Diffuse and specular light and the trace's source are linear and pre-exposed; while post-scene exposure is active (RenoDX with reconstruction enabled), scene light stays at a fixed scale (`SCENE_SCALE`) until reconstruction applies `true_exposure / SCENE_SCALE`. Scene color from deferred composition on is sRGB-encoded, in the game's targets and in our float copies; a float target can hold encoded color. The render map lists the color domain of every pass.
 - Image formats, markers for missing data, binding slots and filtering rules are in the feature guides. Do not infer them from a texture's format, and do not reuse an output as an unused fallback input.
 
 ## Submission and lifetime

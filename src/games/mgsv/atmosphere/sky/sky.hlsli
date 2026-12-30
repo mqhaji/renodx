@@ -100,7 +100,7 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
     albedo = dot(photo, float3(0.2126, 0.7152, 0.0722)) / max(dot(photo_mean, float3(0.2126, 0.7152, 0.0722)), 1e-4);
   }
   // The display's peak, before exposure.
-  const float peak = (RENODX_TONE_MAP_TYPE != 0.0 ? RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS : 1.0) / g_psScene.m_exposure.z;
+  const float peak = (RENODX_TONE_MAP_TYPE != 0.0 ? RENODX_PEAK_WHITE_NITS / RENODX_DIFFUSE_WHITE_NITS : 1.0) / CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z);
   const float4 sun_disc = SkyDisc(view, toward_sun, SKY_SUN_RADIUS, camera_radius, discs_lux.x, SKY_SUN_LIMB, 1.0);
   // Full: the game's date is a day before a full moon. At full phase the
   // Lommel-Seeliger law gives an even disc. Exposed for the night, the moon is

@@ -27,6 +27,7 @@
 #include "atmosphere/sky/runtime.hpp"
 #include "effects/fire.hpp"
 #include "effects/liquids.hpp"
+#include "engine/exposure.hpp"
 #include "lighting/forward/glass.hpp"
 #include "lighting/indirect/ambient_diffuse.hpp"
 #include "lighting/indirect/chain.hpp"
@@ -193,7 +194,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
     return renodx::mods::shader::CustomShader{
         .crc32 = hash,
         .code = code,
-        .on_replace = [capture_active, shadow_active](auto* cmd_list) { return capture_active(cmd_list) || shadow_active(cmd_list) || mgsv::atmosphere::clouds::shadow_bound; },
+        .on_replace = [capture_active, shadow_active](auto* cmd_list) { return capture_active(cmd_list) || shadow_active(cmd_list) || mgsv::atmosphere::clouds::shadow_bound || mgsv::engine::exposure::enabled.load(std::memory_order_relaxed); },
         .on_draw = [begin_directional, has_shadow_map, has_world_shadow_mask](auto* cmd_list) { return begin_directional(cmd_list, has_shadow_map, has_world_shadow_mask); },
         .on_drawn = end_directional,
     };
@@ -374,6 +375,15 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .code = __0xE04D1471,
           },
       },
+      // Light meter luminance pass (Tonemap_Lum_Lacc); keeps eye adaptation
+      // tied to true exposure while the scene stays at post-scene exposure.
+      {
+          0x96BE4659,
+          {
+              .crc32 = 0x96BE4659,
+              .code = __0x96BE4659,
+          },
+      },
 
       MGSV_DEFERRED_COMPOSITE_SHADER(0x410AE8C5),  // DeferredRenderingFilmic
 
@@ -389,8 +399,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           {
               .crc32 = 0x34B04FB1,
               .code = __0x34B04FB1,
-              .on_replace = capture_active,
-              .on_inject = [](reshade::api::command_list*) { return false; },
+              .on_replace = [capture_active](auto* cmd_list) { return capture_active(cmd_list) || mgsv::engine::exposure::enabled.load(std::memory_order_relaxed); },
               .on_draw = capture_environment,
               .on_drawn = &mgsv::lighting::reflections::environment_specular::EndCapture,
           },
@@ -480,7 +489,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
   for (const uint32_t hash : {0x99BEE81Fu, 0xD76ECA29u}) {
     shaders.emplace(hash, renodx::mods::shader::CustomShader{
                               .crc32 = hash,
-                              .on_inject = [](auto*) { return false; },
+                              .code = (hash == 0x99BEE81Fu ? std::span<const uint8_t>(__0x99BEE81F) : std::span<const uint8_t>(__0xD76ECA29)),
                               .on_draw = [fog_material = hash == 0x99BEE81Fu](auto* cmd_list) {
                                 if (fog_material) mgsv::water::OnFogDraw(cmd_list);
                                 return mgsv::atmosphere::fog::OnVolumeDraw(cmd_list, fog_material); },
@@ -601,7 +610,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
   }
   // Enhanced reflections cancel both the general and the sortie-floor native
   // traces. The shared filters are skipped only when they follow a canceled trace.
-  shaders.emplace(0xA621C684u, renodx::mods::shader::CustomShader{.crc32 = 0xA621C684u, .code = __0xA621C684, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::lighting::reflections::native_chain::OnTrace});
+  shaders.emplace(0xA621C684u, renodx::mods::shader::CustomShader{.crc32 = 0xA621C684u, .code = __0xA621C684, .on_draw = &mgsv::lighting::reflections::native_chain::OnTrace});
   for (const uint32_t hash : {0xBC4665A3u, 0xB301C16Du}) {
     shaders.emplace(hash, renodx::mods::shader::CustomShader{.crc32 = hash, .on_inject = [](auto*) { return false; }, .on_draw = &mgsv::lighting::reflections::native_chain::OnTrace});
   }
@@ -651,6 +660,16 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       {0xB26F03DB, __0xB4AF3A07},  // Prim_Poly_FastDraw_SSky
       {0x5617D364, __0x60A50F81},  // Prim_Poly_FastDraw_SSky_VF
       {0x23FFA1CC, __0xB86A5342},  // TppFireLights
+      {0x2A33EF4F, __0x98EABCD1},  // fox3dfw_cnst_atuo_ad_vs
+      {0x263AD7BB, __0xFE814D6C},  // fox3dfw_constant_srgb_auto_prim_vs
+      {0xB3D80EE7, __0xFE814D6C},  // fox3dfw_cnst_srgb_auto_ad_vs
+      {0xFE7C18B0, __0xFE814D6C},  // fox3dfw_cnst_srgb_auto_ad_prim_vs
+      {0x20F27954, __0x6CFD29FD},  // Prim_Poly_RainScroll_DL_vs
+      {0xB5CBCF5C, __0x67A095A2},  // Prim_Poly_FastDraw_DL_vs
+      {0x27F76E29, __0x6193EF98},  // Prim_Poly_Softblend_DL_vs
+      {0xB5289958, __0x3515CADA},  // Prim_Poly_TexAnmSoftBlend_DL_vs
+      {0xAF43E1DB, __0xEAD2173A},  // Prim_Trail_Softblend_DL_vs
+      {0xEEB09B5F, __0xDE3E0899},  // Primitive_TppFxFire_vs
   });
   for (const auto& [twin, code] : TWINS) {
     shaders.emplace(twin, renodx::mods::shader::CreateCustomShader(twin, code));

@@ -8,8 +8,8 @@ The goal is a path-traced method with DLSS Ray Reconstruction as the highest-qua
 
 **Next, in this order (2026-12-29):**
 
-1. **[Pipeline foundation and menu consolidation](#pipeline-foundation-and-menu-consolidation)**: unified engine cut and frame state, shareable engine render targets, checking whether an unconditional enlarged fog volume lets switching avoid a restart, and consolidating mode switches where pass fusion proves measurable savings.
-2. **[Post-scene exposure](#post-scene-exposure)**, so every scene lighting pass works in consistent unexposed linear units before Block 1 and Block 2 drop per-pass exposure rescaling.
+1. **[Pipeline foundation and menu consolidation](#pipeline-foundation-and-menu-consolidation)**: unified engine cut and frame state, shareable engine render targets, and the unconditional enlarged fog volume are done; mode switch consolidation waits on measured Block 1 pass fusions.
+2. **[Post-scene exposure](#post-scene-exposure)** (done): scene lighting stays in fixed-scale units until reconstruction applies `true_exposure / SCENE_SCALE`, letting Block 1 and Block 2 drop per-pass exposure rescaling.
 3. **[Block 1 unification: stage 5 and lighting fusion](#block-1-unification-stage-5-and-lighting-fusion)**: [stage 5](#stage-5-the-physical-medium)'s offline fog study and unified Atmosphere medium (with the remaining stage 2 items), Block 1 pass fusions, and `Lighting Quality` (with variable reflection ray density for lower tiers).
 4. **[Block 2 unification: post-reconstruction and bloom](#block-2-unification-post-reconstruction-and-bloom)**: fusing reconstruction, temporal unjittered output-size depth, convolution bloom by Fourier transform, and post-scene exposure inside the existing post-filter D3D12 submission, plus output-size post-processing cleanup.
 5. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, remaining missions and variants, the FSR Frame Generation latency limiter, and revisiting Enhanced fire rendering.
@@ -29,8 +29,8 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | 8. Ray-traced lighting | Shadows, light sampling, a radiance cache, diffuse rays, reflections, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
 | Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on all glass and liquids | Done | 2 |
-| Pipeline foundation and menu consolidation | Unified engine cut signals, shareable engine render targets, unconditional fog volume check, mode switch consolidation | Not started | 2 |
-| Post-scene exposure | Exposure applied after the scene with a fixed scene scale | Not started | Foundation |
+| Pipeline foundation and menu consolidation | Unified engine cut signals, shareable engine render targets, unconditional fog volume check, mode switch consolidation | Core hooks, shareable targets and enlarged fog volume done; mode consolidation gated on Block 1 fusions | 2 |
+| Post-scene exposure | Exposure applied after the scene with a fixed scene scale | Done (per-pass rescaling removal runs inside Block 1 and Block 2) | Foundation |
 | Block 1 unification | Stage 5 physical medium, shared terrain shadow sweep, D3D12 pass fusion, cross-API overlap, `Lighting Quality` | Not started | Foundation, post-scene exposure |
 | Block 2 unification | Post-filter D3D12 fusion: temporal unjittered output-size depth, convolution bloom, exposure apply, post-processing copy and DoF cleanup | Not started | Foundation, post-scene exposure |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |

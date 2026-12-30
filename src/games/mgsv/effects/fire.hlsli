@@ -38,7 +38,7 @@ static const float3 CHAR_COOLING = float3(0.962, 1.155, 1.0);
 static const float FIRE_EXPOSURE_MAX = 1.0 / (1.2 * exp2(9.0));
 
 float GetFireExposure() {
-  return min(g_psScene.m_exposure.z, FIRE_EXPOSURE_MAX);
+  return min(CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z), FIRE_EXPOSURE_MAX) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 }
 
 // level: the authored luminance over the brightest its texture has.

@@ -209,7 +209,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
       };
       resources.description = {
           .header = {.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE, .pNext = &resources.backend.header},
-          .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE,
+          .flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED,
           .maxRenderSize = {.width = inputs.render_width, .height = inputs.render_height},
           .maxUpscaleSize = {.width = inputs.output.width, .height = inputs.output.height},
       };
@@ -229,7 +229,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     // Recording advances SDK history. Recreate the context if this command list
     // is discarded rather than using history that the GPU never produced.
     resources.recording_failed = true;
-    const bool reset = !resources.initialized;
+    const bool reset = evaluation.reset;
     const auto now = std::chrono::steady_clock::now();
     const float frame_ms = (reset ? 1000.f / 60.f : std::clamp(std::chrono::duration<float, std::milli>(now - resources.previous_dispatch_time).count(), 1.f, 1000.f));
     resources.previous_dispatch_time = now;
@@ -244,6 +244,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
         .color = ffxApiGetResourceDX12(evaluation.color),
         .depth = ffxApiGetResourceDX12(evaluation.depth),
         .motionVectors = ffxApiGetResourceDX12(evaluation.motion),
+        .exposure = ffxApiGetResourceDX12(evaluation.exposure),
         .output = ffxApiGetResourceDX12(resources.linear_output.Get(), FFX_API_RESOURCE_STATE_COMMON),
         .jitterOffset = {.x = inputs.camera.jitter_uv_x * static_cast<float>(inputs.render_width), .y = inputs.camera.jitter_uv_y * static_cast<float>(inputs.render_height)},
         .motionVectorScale = {.x = static_cast<float>(inputs.render_width), .y = static_cast<float>(inputs.render_height)},

@@ -57,17 +57,6 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
   if (resources.width != inputs.render_width || resources.height != inputs.render_height) {
     resources.initialized = false;
   }
-  const ResolveConstants constants = {
-      .diagnostic_view = state::GetDiagnosticView(),
-      .velocity_visualization_range = state::GetVelocityVisualizationRange(),
-      .camera_reprojection_valid = resources.initialized && inputs.camera.camera_reprojection_valid ? 1.f : 0.f,
-      .clip_tightness = state::GetClipTightness(),
-      .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
-      .history_clip_strength = state::GetHistoryClipStrength(),
-      .current_frame_blend = state::GetCurrentFrameBlend(),
-      .current_to_previous_clip = inputs.camera.current_to_previous_clip,
-  };
-
   const bool succeeded = dx12::Execute(inputs, !resources.initialized, [&](const dx12::Evaluation& evaluation) {
     if (resources.pipeline.state == nullptr) {
       resources.pipeline.Create(evaluation.device, __mgsv_taa, 5u, 2u, 2u);
@@ -83,10 +72,21 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
       resources.index = 0u;
       resources.initialized = false;
     }
+    const bool has_history = !evaluation.reset;
+    const ResolveConstants constants = {
+        .diagnostic_view = state::GetDiagnosticView(),
+        .velocity_visualization_range = state::GetVelocityVisualizationRange(),
+        .camera_reprojection_valid = (has_history && inputs.camera.camera_reprojection_valid ? 1.f : 0.f),
+        .clip_tightness = state::GetClipTightness(),
+        .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
+        .history_clip_strength = state::GetHistoryClipStrength(),
+        .current_frame_blend = state::GetCurrentFrameBlend(),
+        .current_to_previous_clip = inputs.camera.current_to_previous_clip,
+    };
     const UINT first = evaluation.frame->Allocate(7u);
     // Without history, the resolve reads the current linear input as its
     // history, which seeds it without copying an image.
-    auto* previous = resources.initialized ? resources.history[1u - resources.index].Get() : evaluation.color;
+    auto* previous = (has_history ? resources.history[1u - resources.index].Get() : evaluation.color);
     auto* current = resources.history[resources.index].Get();
     const std::array<ID3D12Resource*, 5> srvs = {
         evaluation.color,
@@ -101,7 +101,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     evaluation.device->CreateUnorderedAccessView(current, nullptr, nullptr, evaluation.frame->Cpu(first + 5u));
     evaluation.device->CreateUnorderedAccessView(evaluation.output, nullptr, nullptr, evaluation.frame->Cpu(first + 6u));
     dx12::compute::Transition(evaluation.commands, current, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    if (resources.initialized) {
+    if (has_history) {
       dx12::compute::Transition(evaluation.commands, previous, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     resources.pipeline.Bind(evaluation.commands, *evaluation.frame, first);
@@ -109,7 +109,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     evaluation.commands->SetComputeRootConstantBufferView(2u, evaluation.frame->Upload(&constants, sizeof(constants)));
     evaluation.commands->Dispatch((inputs.render_width + 7u) / 8u, (inputs.render_height + 7u) / 8u, 1u);
     dx12::compute::Transition(evaluation.commands, current, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if (resources.initialized) {
+    if (has_history) {
       dx12::compute::Transition(evaluation.commands, previous, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
   });

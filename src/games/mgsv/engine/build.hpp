@@ -205,6 +205,10 @@ enum class Entry : uint8_t {
   PAUSE_SYSTEM_REBUILD,
   FADE_IO_UPDATE,
 
+  // Post-scene exposure (engine/exposure.hpp).
+  VIEWPORT_GET_EXPOSURE_PARAM,
+  BUILD_RENDERING_EXPOSURE_RETURN,
+
   // Read only to verify structure fields; never hooked.
   SHADOW_CONSTANT_REGISTER_DUPLICATE,
   RENDER_INFO_RESIZE_SWAP_CHAIN,
@@ -404,6 +408,10 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::PAUSE_SYSTEM_REBUILD, .name = "TppPause mask rebuild", .rva = 0xF1DF0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 48 48 8B F9 48 8D 59 10"},
     {.entry = Entry::FADE_IO_UPDATE, .name = "fox::gk::FadeIo::Update", .rva = 0x457B60u, .bytes = "40 53 48 83 EC 50 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30 48 8B D9"},
 
+    // Post-scene exposure (engine/exposure.hpp).
+    {.entry = Entry::VIEWPORT_GET_EXPOSURE_PARAM, .name = "fox::gr::Viewport::GetExposureParam", .rva = 0x1BA450u, .bytes = "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 60 0F 29 74 24 50"},
+    {.entry = Entry::BUILD_RENDERING_EXPOSURE_RETURN, .name = "fox::gr::Render::buildRendering: return from GetExposureParam", .rva = 0x1BF32Eu, .bytes_before = 5u, .bytes = "E8 ?? ?? ?? ??"},
+
     // Read only to verify structure fields; never hooked.
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_DUPLICATE, .name = "fox::gr::dg::ShadowConstantRegister::Duplicate", .rva = 0x2C5790u, .bytes = "40 55 56 57 48 81 EC A0 00 00 00 48 C7 44 24 28 FE FF FF FF"},
     {.entry = Entry::RENDER_INFO_RESIZE_SWAP_CHAIN, .name = "fox::gr::dg::RenderInfoDx11::ResizeSwapChain", .rva = 0x24AD80u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC B0 00 00 00"},
@@ -479,6 +487,7 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::FX_LIQUID_SETUP_MATERIAL, .instruction = 0x88A, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_PARAMETER},
     Reference{.source = Entry::GAME_STATUS_CHECK, .instruction = 5, .displacement = 3u, .length = 7u, .target = Entry::GAME_STATUS_TABLE},
     Reference{.source = Entry::PAUSE_SYSTEM_GET, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::PAUSE_SYSTEM},
+    Reference{.source = Entry::BUILD_RENDERING_EXPOSURE_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::VIEWPORT_GET_EXPOSURE_PARAM},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight

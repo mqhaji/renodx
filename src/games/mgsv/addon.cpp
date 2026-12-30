@@ -56,6 +56,7 @@
 #include "effects/fire.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
+#include "engine/exposure.hpp"
 #include "engine/frame_state.hpp"
 #include "engine/fxaa.hpp"
 #include "engine/game_frame.hpp"
@@ -154,6 +155,7 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
     mgsv::engine::motion_vectors::Install(mgsv::reconstruction::scene_records::OnCameraVelocityRecorded);
     mgsv::engine::draw_2d::Install();
     mgsv::engine::frame_state::Install();
+    mgsv::engine::exposure::Install();
     mgsv::presentation::reflex::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
     mgsv::engine::game_frame::Install(+[](mgsv::engine::game_frame::Stage stage, uint32_t frame) {
       if (stage == mgsv::engine::game_frame::Stage::BUILD) {
@@ -227,11 +229,13 @@ void OnPresent(
   float shadow_distance = 1.f;
   float object_distance = 0.f;
   bool reconstruction_enabled = false;
+  bool tone_map_renodx = false;
   bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
   uint32_t shadow_noise_frame = 0u;
   float sun_beam_share = 1.f;
+  mgsv::engine::exposure::Record exposure_record = {};
   {
     const std::shared_lock settings_lock(renodx::utils::mutex::global_mutex);
     // Enhanced indirect lighting needs the RenoDX tone mapper, NRD, Shader Model 6.8 and an
@@ -241,6 +245,7 @@ void OnPresent(
                        && shader_injection.nrd_available >= 0.5f && shader_injection.d3d12_shaders_available >= 0.5f
                        && shader_injection.reconstruction_mode != 0.f;
     reconstruction_enabled = shader_injection.reconstruction_mode != 0.f;
+    tone_map_renodx = shader_injection.tone_map_type != 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
     // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
@@ -343,10 +348,12 @@ void OnPresent(
       mgsv::engine::level_of_detail::distance_scale.store(object_distance, std::memory_order_relaxed);
       // The physical sky reads the engine's sun, moon, weather and level scale
       // every frame, and the fog its exposure; the hooks go in the first time
-      // Sky or Fog is Enhanced.
+      // Sky, Fog or post-scene exposure needs them.
+      const bool post_scene_exposure_wanted = tone_map_renodx && reconstruction_enabled
+                                              && mgsv::engine::exposure::probe_enabled.load(std::memory_order_relaxed);
       static bool sky_state_tried = false;
       static bool sky_state_hooked = false;
-      if ((sky_enhanced || fog_volumetric) && !std::exchange(sky_state_tried, true)) {
+      if ((sky_enhanced || fog_volumetric || post_scene_exposure_wanted) && !std::exchange(sky_state_tried, true)) {
         sky_state_hooked = mgsv::engine::sky_state::Install();
       }
       if (const bool physical_sky = sky_state_hooked && d3d12_shaders && sky_enhanced;
@@ -354,6 +361,11 @@ void OnPresent(
         mgsv::atmosphere::sky::Destroy(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));  // NOLINT(performance-no-int-to-ptr)
       }
       mgsv::engine::sky_state::ambient_follows_sky.store(lighting_enabled, std::memory_order_release);
+      const bool exposure_active = post_scene_exposure_wanted && sky_state_hooked && mgsv::engine::exposure::IsInstalled();
+      if (mgsv::engine::exposure::enabled.exchange(exposure_active, std::memory_order_acq_rel) != exposure_active) {
+        mgsv::reconstruction::dispatch::ResetTemporalState("post-scene exposure mode changed");
+      }
+      exposure_record = mgsv::engine::exposure::Latest();
       mgsv::engine::motion_vectors::wanted.store(lighting_enabled || mgsv::reconstruction::state::IsEnabled(), std::memory_order_release);
       shadow_noise_frame = mgsv::lighting::shadows::noise_frame.fetch_add(1u, std::memory_order_relaxed) + 1u;
       sun_beam_share = mgsv::engine::sky_state::Get().beam_share;
@@ -367,6 +379,13 @@ void OnPresent(
     shader_injection.shadow_noise_frame = static_cast<float>(shadow_noise_frame & 31u);
     shader_injection.sun_beam_share = sun_beam_share;
     shader_injection.frame_generation = (mgsv::presentation::showing.load(std::memory_order_relaxed) ? 1.f : 0.f);
+    if (exposure_record.active && exposure_record.post_scale > 0.f) {
+      shader_injection.post_scene_exposure_scale = exposure_record.post_scale;
+      shader_injection.true_exposure = exposure_record.true_exposure;
+    } else {
+      shader_injection.post_scene_exposure_scale = 1.f;
+      shader_injection.true_exposure = 0.f;
+    }
   }
   (void)source_rect;
   (void)dest_rect;
@@ -397,6 +416,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::draw_2d::Detach();
   mgsv::engine::game_frame::Detach();
   mgsv::engine::frame_state::Detach();
+  mgsv::engine::exposure::Detach();
   mgsv::presentation::reflex::Stop();
   const mgsv::rendering::submission::ExecutionGuard execution_guard;
   mgsv::engine::views::Shutdown();
@@ -466,6 +486,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::fxaa::REQUIREMENT,
                  mgsv::engine::game_frame::REQUIREMENT,
                  mgsv::engine::frame_state::REQUIREMENT,
+                 mgsv::engine::exposure::REQUIREMENT,
                  mgsv::reconstruction::projection_jitter::REQUIREMENT,
                  mgsv::reconstruction::resolution::REQUIREMENT,
                  mgsv::engine::local_lights::REQUIREMENT,
@@ -562,6 +583,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::engine::draw_2d::Detach();
       mgsv::engine::game_frame::Detach();
       mgsv::engine::frame_state::Detach();
+      mgsv::engine::exposure::Detach();
       mgsv::engine::views::Shutdown();
       mgsv::engine::module_check::Detach();
       reshade::unregister_overlay(nullptr, mgsv::licenses::DrawLicenses);
@@ -620,6 +642,11 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           // Not a saved setting: 0 draws the game's UI into the image, as the game does.
           if (key == "UiLayer") {
             mgsv::presentation::output::ui_layer::enabled.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
+          // Not a saved setting: 0 keeps vanilla per-draw scene exposure for A/B checks.
+          if (key == "PostSceneExposure") {
+            mgsv::engine::exposure::probe_enabled.store(value >= 0.5f, std::memory_order_relaxed);
             return true;
           }
           if (key != "FxTemporalReconstructionMode") return false;

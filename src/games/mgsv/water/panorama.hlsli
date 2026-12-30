@@ -30,13 +30,23 @@ static const float2 SEA_SHADOW_TEXEL_UNITS = float2(2.4, 1.6);
 // it, so a texel follows the exposure and the time of day after it has left
 // the screen.
 float3 PanoramaLight() {
-  return max((g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz + g_psObject.m_localParam[1].xyz * saturate(g_psObject.m_localParam[0].y)) * g_psScene.m_exposure.z, 1e-3);
+#ifdef CUSTOM_POST_SCENE_EXPOSURE_SCALE
+  const float floor_light = 1e-3 / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
+#else
+  const float floor_light = 1e-3;
+#endif
+  return max((g_psLight.m_lightParams[0].xyz + g_psLight.m_lightParams[1].xyz + g_psObject.m_localParam[1].xyz * saturate(g_psObject.m_localParam[0].y)) * g_psScene.m_exposure.z, floor_light);
 }
 
 // PanoramaLight in an ocean draw's list, whose constants hold no ambient light
 // and keep the sun's or moon's color with the material.
 float3 SeaPanoramaLight(Texture2D<float4> level) {
-  return max(SkyLevelLight(level) + g_psMaterial.m_materials[7].xyz * saturate(g_psObject.m_localParam[0].y) * g_psScene.m_exposure.z, 1e-3);
+#ifdef CUSTOM_POST_SCENE_EXPOSURE_SCALE
+  const float floor_light = 1e-3 / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
+#else
+  const float floor_light = 1e-3;
+#endif
+  return max(SkyLevelLight(level) + g_psMaterial.m_materials[7].xyz * saturate(g_psObject.m_localParam[0].y) * g_psScene.m_exposure.z, floor_light);
 }
 
 // Where a point lies in the structures' shadow map: its place in texels, and how

@@ -38,6 +38,6 @@ RWTexture2D<float4> encoded_scene_output : register(u0);
     scene_alpha = lerp(lerp(a00, a10, fraction.x), lerp(a01, a11, fraction.x), fraction.y);
   }
   encoded_scene_output[pixel] = float4(
-      renodx::color::srgb::Encode(max(0.f.xxx, linear_color)),
+      renodx::color::srgb::Encode(max(0.f.xxx, linear_color * post_scene_exposure_scale)),
       scene_alpha);
 }

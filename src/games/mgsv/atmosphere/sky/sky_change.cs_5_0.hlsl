@@ -91,7 +91,7 @@ void main(uint3 id: SV_DispatchThreadID) {
     const float3 mie = scattered.rgb * scattered.a / max(scattered.r, 1.0e-4) * (sky_materials[0].x / sky_materials[0].xyz) * mie_phase;
     const float3 rayleigh = scattered.rgb * (0.0596831031 * (1.0 + light_cosine * light_cosine));
     const float3 overcast = 0.1 * (0.2 * mie + 0.8 * length(scattered.rgb));
-    game += max(0.0, lerp(rayleigh, overcast, cloudiness) + mie) * min(1000.0, m_exposure.z * sky_materials[3].w)
+    game += max(0.0, lerp(rayleigh, overcast, cloudiness) + mie) * min(65504.0, m_exposure.z * sky_materials[3].w)
             + SKY_FLOOR_COLOR * sky_materials[7].x * m_exposure.z;
   }
   physical *= SkyTint(sky_values, sky_materials);

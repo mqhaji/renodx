@@ -391,7 +391,9 @@ inline sl::DLSSOptions MakeOptions(resolution::Quality quality, uint32_t output_
   options.ultraPerformancePreset = preset;
   options.ultraQualityPreset = preset;
   options.colorBuffersHDR = sl::Boolean::eTrue;
-  options.useAutoExposure = sl::Boolean::eTrue;
+  options.useAutoExposure = sl::Boolean::eFalse;
+  options.preExposure = 1.f;
+  options.exposureScale = 1.f;
   return options;
 }
 
@@ -429,7 +431,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
       frame = resources.evaluated_frame + 1u;
     }
     resources.evaluated_frame = frame;
-    streamline::Check(streamline::host.set_constants(streamline::MakeConstants(inputs.camera, inputs.render_width, inputs.render_height, !resources.history_initialized), streamline::Frame(frame), sl::ViewportHandle(VIEWPORT)), "Give DLSS the camera");
+    streamline::Check(streamline::host.set_constants(streamline::MakeConstants(inputs.camera, inputs.render_width, inputs.render_height, evaluation.reset), streamline::Frame(frame), sl::ViewportHandle(VIEWPORT)), "Give DLSS the camera");
 
     dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     // Tags given to the evaluation hold only for it. The states are the ones
@@ -437,17 +439,20 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     sl::Resource color(sl::ResourceType::eTex2d, evaluation.color, static_cast<uint32_t>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
     sl::Resource motion(sl::ResourceType::eTex2d, evaluation.motion, static_cast<uint32_t>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
     sl::Resource depth(sl::ResourceType::eTex2d, evaluation.depth, static_cast<uint32_t>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+    sl::Resource exposure(sl::ResourceType::eTex2d, evaluation.exposure, static_cast<uint32_t>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
     sl::Resource output(sl::ResourceType::eTex2d, resources.linear_output.Get(), static_cast<uint32_t>(D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     const sl::Extent render = {.width = inputs.render_width, .height = inputs.render_height};
+    const sl::Extent exposure_extent = {.width = 1u, .height = 1u};
     const sl::ViewportHandle viewport(VIEWPORT);
-    const std::array<sl::ResourceTag, 4> tags = {
+    const std::array<sl::ResourceTag, 5> tags = {
         sl::ResourceTag(&color, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eValidUntilEvaluate, &render),
         sl::ResourceTag(&output, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eValidUntilEvaluate),
         sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilEvaluate, &render),
         sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilEvaluate, &render),
+        sl::ResourceTag(&exposure, sl::kBufferTypeExposure, sl::ResourceLifecycle::eValidUntilEvaluate, &exposure_extent),
     };
     // Streamline takes the list as nonconstant.
-    std::array<const sl::BaseStructure*, 5> evaluate_inputs = {&viewport, tags.data(), &tags[1], &tags[2], &tags[3]};
+    std::array<const sl::BaseStructure*, 6> evaluate_inputs = {&viewport, tags.data(), &tags[1], &tags[2], &tags[3], &tags[4]};
     // Streamline warns after a successful evaluation while VRAM is over budget.
     const auto evaluate = [&] {
       const sl::Result result = streamline::host.evaluate_feature(sl::kFeatureDLSS, streamline::Frame(frame), evaluate_inputs.data(), static_cast<uint32_t>(evaluate_inputs.size()), evaluation.commands);

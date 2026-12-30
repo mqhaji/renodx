@@ -193,7 +193,7 @@ ParticleOutput main(LiquidInput input) {
     }
     particle.rgb = particle.rgb * (1.0 - reflectance) + ReadSky(mirror, mirror_width) * (openness * reflectance) + reflected;
   } else {
-    particle.rgb += (cube * sun_light * reflection_scale.y + cube * cube) * fresnel * fresnel_shape.z * reflection_scale.x;
+    particle.rgb += (cube * sun_light * reflection_scale.y + cube * cube / CUSTOM_POST_SCENE_EXPOSURE_SCALE) * fresnel * fresnel_shape.z * reflection_scale.x;
   }
 
   return DrawParticle(particle, pixel, view_z, IsParticleAdditive(), true, true, true, LINEAR_LIGHT_NONE);

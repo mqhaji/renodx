@@ -72,7 +72,7 @@ float3 CalculateRainColor(float2 uv, float3 view_position, float occlusion) {
   float3 reflection = lerp(cube.rgb, cube.aaa, pattern * saturate(normal.y));
   reflection = saturate(reflection * reflection * cube_scale.x * cube_scale.z + cube_scale.y);
   const float grazing = 1.0 - abs(dot(eye, normal));
-  return saturate(reflection * (grazing * grazing + 0.25) * (amount * occlusion));
+  return saturate(reflection * (grazing * grazing + 0.25) * (amount * occlusion)) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 }
 #endif
 
@@ -120,7 +120,7 @@ void main(float4 position : SV_Position0,
   if (reflection_environment.a >= 0.0) reflection_environment *= transmission;
 
   // Alpha holds the square root of the luminance over 32.
-  color.a = dot(light, float3(0.2125, 0.7154, 0.0721)) * (1.0 / 32.0);
+  color.a = dot(light, float3(0.2125, 0.7154, 0.0721)) * CUSTOM_POST_SCENE_EXPOSURE_SCALE * (1.0 / 32.0);
   color.a *= rsqrt(max(color.a, 0.5 / 256.0));
 
   // Mod edit: under the RenoDX tone mapper, which runs later, the light stays

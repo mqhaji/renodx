@@ -107,7 +107,7 @@ void main(
     const float3 light = ComputeCharLight(renodx::color::srgb::Decode(color)) * GetFireExposure();
     color = renodx::color::srgb::Encode(light * fog.a + fog.rgb);
   } else {
-    color = color * fog.a + GammaCorrection(fog.rgb);
+    color = GammaCorrection(GammaDecode(color) / CUSTOM_POST_SCENE_EXPOSURE_SCALE) * fog.a + GammaCorrection(fog.rgb);
   }
 
   output = float4(color * alpha, alpha);

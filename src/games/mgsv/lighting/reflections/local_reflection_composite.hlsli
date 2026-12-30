@@ -49,12 +49,12 @@ void main(float4 position : SV_Position0, out float4 color : SV_Target0) {
   scene = renodx::color::srgb::Decode(max(scene, 0.0));
 #endif
 #ifdef REFLECTION_ADD_BUFFER
-  const float3 light = reflection.rgb * material.y * g_psObject.m_localParam[3].x;
+  const float3 light = (reflection.rgb / CUSTOM_POST_SCENE_EXPOSURE_SCALE) * material.y * g_psObject.m_localParam[3].x;
   const float share = reflection.a * material.y * g_psObject.m_localParam[3].x;
   scene = scene * (1 - share) + light * share;
 #else
   const float specular = inMaterialImage.Sample(g_samplerLinear_Wrap, uv).y;
-  scene += inRefMapImage.Sample(g_samplerLinear_Wrap, uv).rgb * specular;
+  scene += (inRefMapImage.Sample(g_samplerLinear_Wrap, uv).rgb / CUSTOM_POST_SCENE_EXPOSURE_SCALE) * specular;
 #endif
   color.rgb = GammaCorrection(scene);
 }

@@ -95,6 +95,10 @@ struct ShaderInjectData {
   float water_debug_view;     // 0 = Off, 1 = Reflections, 2 = Panorama, 3 = Caustics.
   float sun_beam_share;       // The share of the sun's or moon's light surfaces get (engine/sky_state.hpp), set once per Present.
   float water_caustics;       // 0 to 1.
+
+  // Post-scene exposure (engine/exposure.hpp), set once per Present.
+  float post_scene_exposure_scale;  // true_exposure / SCENE_SCALE; 1 while off.
+  float true_exposure;              // Unmodified viewport exposure while active, 0 while off.
 };
 
 #ifndef __cplusplus
@@ -164,6 +168,9 @@ cbuffer RenoDXSettings : register(b13) {
 #define CUSTOM_MGSV_INDIRECT_LIGHTING_DEBUG_VIEW shader_injection.indirect_lighting_debug_view
 #define CUSTOM_MGSV_DIFFUSE_RESOLUTION_DIVISOR   shader_injection.diffuse_resolution_divisor
 #define CUSTOM_MGSV_DIFFUSE_NOISE_FRAME          shader_injection.diffuse_noise_frame
+
+#define CUSTOM_POST_SCENE_EXPOSURE_SCALE (shader_injection.post_scene_exposure_scale > 0.0 ? shader_injection.post_scene_exposure_scale : 1.0)
+#define CUSTOM_TRUE_EXPOSURE(fallback)   (shader_injection.true_exposure > 0.0 ? shader_injection.true_exposure : (fallback))
 
 #include "../../shaders/renodx.hlsl"
 

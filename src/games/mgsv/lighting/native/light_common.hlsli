@@ -91,7 +91,7 @@ void NLightCalculate(float3 inNormal, float3 inLightDir, float4 inLightColor, fl
   float roughness = saturate(inRoughness * 1.428 - 0.3);
   float3 skyRefColor = lerp(skyRefRate.x, skyRefRate.y, roughness) * g_psLight.m_lightParams[3].xyz;
   float spcRate = ((1.0 - inRoughness) * 0.5) * fresnel * inSpecularIntensity;
-  outEnvSpecular = skyRefColor * spcRate * SPECULER_COLOR;
+  outEnvSpecular = (skyRefColor * spcRate * SPECULER_COLOR) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 #else
   outEnvSpecular = 0.0;
 #endif

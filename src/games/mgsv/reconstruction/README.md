@@ -140,7 +140,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 
 **FSR** is described in [its guide](fsr/README.md).
 
-**DLSS** runs through NVIDIA's Streamline. It needs `sl.interposer.dll`, `sl.common.dll` and `sl.dlss.dll` from `bin/x64` of the [Streamline SDK 2.14.16 release](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), and `nvngx_dlss.dll`, beside the game executable. The addon does not bundle them. It uses automatic exposure and no sharpening.
+**DLSS** runs through NVIDIA's Streamline. It needs `sl.interposer.dll`, `sl.common.dll` and `sl.dlss.dll` from `bin/x64` of the [Streamline SDK 2.14.16 release](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), and `nvngx_dlss.dll`, beside the game executable. The addon does not bundle them. It receives the shared 1x1 `R32_FLOAT` `exposure` texture (`true_exposure / SCENE_SCALE` when post-scene exposure is active, `1.0` otherwise) with automatic exposure off, pre-exposure `1.0`, and no sharpening.
 
 - One Streamline instance serves the upscaler (viewport 1) and DLSS Frame Generation (viewport 0) ([dlss/streamline.hpp](dlss/streamline.hpp)), with frame tokens from the engine's frame numbers. While frame generation holds no swap chain of Streamline's, the mod hands each Present to Streamline's bookkeeping itself.
 - Streamline makes the feature for its optimal render size and takes nothing larger, so the render size is that size rounded down to even.
@@ -160,7 +160,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 - **One insertion point in the engine instead of recognizing draws.** The former trigger watched for the first post draws and depended on bloom, depth of field or motion blur being on. A build that ran both found the same inputs and camera with every method.
 - **Our motion encoding, because rounding was visible.** Slow characters wobbled, clearest on the idle character of the title screen. The two causes were the 8-bit encoding and single-precision previous positions; both fixes are needed.
 - **No motion vectors for particles, rain or grass.** A prototype redrew every particle draw into the motion image. Upscaled and generated frames measured the same with and without it, in rain and with flies, and it cost far more than it could give back.
-- **No masks, pre-exposure or sharpening.** The scene is already exposed before post-processing, and rain and particles hold up without reactive masks, which stay an option for later.
+- **No reactive masks or sharpening; explicit exposure texture for post-scene exposure.** Both DLSS and FSR receive the shared 1x1 `R32_FLOAT` exposure texture (`true_exposure / SCENE_SCALE` while post-scene exposure is active, `1.0` otherwise) with automatic exposure off and pre-exposure `1.0`, and output encoding multiplies by that same factor once. FSR automatic exposure and `preExposure`-only were tested and dropped because the explicit exposure texture matched closer with less chroma shift. Rain and particles hold up without reactive masks, which stay an option for later.
 - **DLSS model F by default**, for speed. NVIDIA marks it as deprecated, so choose again when the DLLs are updated. The FSR version is AMD's choice.
 - **The D3D12 work does not overlap the game's.** Running the depth and stencil copies beside it needs an explicit D3D11 flush that costs more than the overlap gains.
 - **Dropped:** separate jitter scales, other motion signs and sampling with jitter off, which served only to find the two causes above.
@@ -168,7 +168,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 ## Limits
 
 - The camera test misses a cut to a nearby, similar view, and takes a very fast turn as a cut. The engine gives no cut signal.
-- Thin detail, transparency, rain, bright effects and newly exposed surfaces remain the hard cases. FSR gets no masks or exposure.
+- Thin detail, transparency, rain, bright effects and newly exposed surfaces remain the hard cases. FSR gets no reactive mask.
 - An occasional flash when rain starts was reported once and not reproduced. When it is investigated, track the writers that were really submitted.
 - FSR 4 has not been tested on AMD hardware.
 

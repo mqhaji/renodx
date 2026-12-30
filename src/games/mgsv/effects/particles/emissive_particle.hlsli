@@ -113,7 +113,7 @@ ParticleOutput main(ParticleInput input) {
       particle.rgb *= GetFireExposure();
     } else if (fire.w < 0.0) {
       // The vertex shader gave it a brightness of 1. The base color's x is the cd/m2.
-      particle.rgb *= abs(g_psObject.m_localParam[3].x) * g_psScene.m_exposure.z;
+      particle.rgb *= abs(g_psObject.m_localParam[3].x) * CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z);
     }
   }
   if (CUSTOM_ENHANCED_FIRE && !enhanced) particle.rgb = LimitBlueToBlackBody(particle.rgb);

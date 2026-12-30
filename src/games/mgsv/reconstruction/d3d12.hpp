@@ -28,6 +28,7 @@
 #include <embed/encode_reconstruction.h>
 #include <embed/prepare_reconstruction.h>
 
+#include "../engine/exposure.hpp"
 #include "../engine/post_filter.hpp"
 #include "../engine/river_scroll.hpp"
 #include "../rendering/d3d12_compute.hpp"
@@ -58,6 +59,7 @@ struct Runtime {
   InputTexture motion;
   InputTexture depth;
   InputTexture motion_debug;
+  Microsoft::WRL::ComPtr<ID3D12Resource> exposure;
   compute::Pipeline encode;
   std::array<compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
   UINT width = 0u;
@@ -66,6 +68,8 @@ struct Runtime {
   // preparations in a row saw none, counted to two.
   uint64_t river_scroll_updates = 0u;
   uint32_t river_scroll_pauses = 0u;
+  bool last_exposure_active = false;
+  bool has_exposure_history = false;
 };
 
 // Used only under the submission execution lock, including at Present and
@@ -200,8 +204,10 @@ struct Evaluation {
   ID3D12Resource* motion;
   ID3D12Resource* depth;
   ID3D12Resource* motion_debug;
+  ID3D12Resource* exposure;
   ID3D12Resource* output;
   D3D12_GPU_VIRTUAL_ADDRESS constants;
+  bool reset = false;
   // GPU timing of this recording, active only on a diagnostic request.
   rendering::d3d12_timing::Scope* timing;
 };
@@ -271,14 +277,39 @@ template <typename Record>
   if (analytical && runtime.motion_debug.texture == nullptr) {
     runtime.motion_debug = CreateInput(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height);
   }
+  if (runtime.exposure == nullptr) {
+    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC description = {
+        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        .Width = 1u,
+        .Height = 1u,
+        .DepthOrArraySize = 1u,
+        .MipLevels = 1u,
+        .Format = DXGI_FORMAT_R32_FLOAT,
+        .SampleDesc = {.Count = 1u},
+        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        .Flags = D3D12_RESOURCE_FLAG_NONE,
+    };
+    Check(bridge.device12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
+                                                   D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&runtime.exposure)),
+          "Create reconstruction exposure texture");
+  }
 
+  const auto exposure_record = engine::exposure::Find(inputs.camera.scene, inputs.camera.owner_generation);
+  const float post_scene_exposure_scale = ((exposure_record.active && exposure_record.post_scale > 0.f) ? exposure_record.post_scale : 1.f);
+  if (runtime.has_exposure_history && runtime.last_exposure_active != exposure_record.active) {
+    reset = true;
+  }
+  runtime.has_exposure_history = true;
+  runtime.last_exposure_active = exposure_record.active;
   const PrepareConstants constants = {
       .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
-      .camera_reprojection_valid = !reset && inputs.camera.camera_reprojection_valid ? 1.f : 0.f,
+      .camera_reprojection_valid = (!reset && inputs.camera.camera_reprojection_valid ? 1.f : 0.f),
       .analytical_taa = (analytical ? 1.f : 0.f),
       .render_size = {inputs.render_width, inputs.render_height},
       .reciprocal_render_size = {1.f / static_cast<float>(inputs.render_width), 1.f / static_cast<float>(inputs.render_height)},
       .current_to_previous_clip = inputs.camera.current_to_previous_clip,
+      .post_scene_exposure_scale = post_scene_exposure_scale,
   };
   // The preparation shader writes straight into the shared textures; there is
   // no extra copy.
@@ -339,6 +370,35 @@ template <typename Record>
       [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
         auto& frame = runtime.frames[dispatch.slot_index];
         frame.Reset(runtime.bridge->device12.Get());
+        const D3D12_GPU_VIRTUAL_ADDRESS constants_address = frame.Upload(&constants, sizeof(constants));
+        const UINT exposure_offset = (frame.upload_cursor + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1u);
+        if (exposure_offset + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT > compute::Frame::UPLOAD_BYTES) {
+          throw std::runtime_error("Compute upload arena exhausted");
+        }
+        std::memcpy(frame.mapped + exposure_offset, &post_scene_exposure_scale, sizeof(post_scene_exposure_scale));
+        frame.upload_cursor = exposure_offset + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+        compute::Transition(dispatch.commands, runtime.exposure.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        const D3D12_TEXTURE_COPY_LOCATION destination = {
+            .pResource = runtime.exposure.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            .SubresourceIndex = 0u,
+        };
+        const D3D12_TEXTURE_COPY_LOCATION source = {
+            .pResource = frame.upload.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {
+                .Offset = exposure_offset,
+                .Footprint = {
+                    .Format = DXGI_FORMAT_R32_FLOAT,
+                    .Width = 1u,
+                    .Height = 1u,
+                    .Depth = 1u,
+                    .RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT,
+                },
+            },
+        };
+        dispatch.commands->CopyTextureRegion(&destination, 0u, 0u, 0u, &source, nullptr);
+        compute::Transition(dispatch.commands, runtime.exposure.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         const Evaluation evaluation = {
             .device = runtime.bridge->device12.Get(),
             .commands = dispatch.commands,
@@ -346,9 +406,11 @@ template <typename Record>
             .color = dispatch.input,
             .motion = runtime.motion.shared.resource.Get(),
             .depth = runtime.depth.shared.resource.Get(),
-            .motion_debug = analytical ? runtime.motion_debug.shared.resource.Get() : nullptr,
+            .motion_debug = (analytical ? runtime.motion_debug.shared.resource.Get() : nullptr),
+            .exposure = runtime.exposure.Get(),
             .output = dispatch.output,
-            .constants = frame.Upload(&constants, sizeof(constants)),
+            .constants = constants_address,
+            .reset = reset,
             .timing = dispatch.timing,
         };
         for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug}) {
@@ -362,7 +424,7 @@ template <typename Record>
         dispatch.Mark(analytical ? "resolve and encode" : "encode");
         // Shared resources always return to COMMON before D3D11 resumes.
         compute::Transition(dispatch.commands, dispatch.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-        for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug}) {
+        for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug, evaluation.exposure}) {
           if (input != nullptr) {
             compute::Transition(dispatch.commands, input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
           }

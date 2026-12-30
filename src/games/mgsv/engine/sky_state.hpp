@@ -21,6 +21,7 @@
 
 #include "../../../utils/detour.hpp"
 #include "build.hpp"
+#include "exposure.hpp"
 #include "image.hpp"
 
 // What the physical sky takes from the engine. Each time the engine turns the
@@ -305,6 +306,11 @@ static void __fastcall HookFogParameters(void* viewport, void* fog, float light_
   hooks.originals.fog_parameters(viewport, fog, light_scale, external);
   float exposure;
   std::memcpy(&exposure, external + Value(Field::FOG_EXTERNAL_PARAMETERS_EXPOSURE), sizeof(exposure));
+  const auto scene_exposure = exposure::Latest();
+  if (scene_exposure.active && scene_exposure.post_scale > 0.f) {
+    exposure /= scene_exposure.post_scale;
+    std::memcpy(external + Value(Field::FOG_EXTERNAL_PARAMETERS_EXPOSURE), &exposure, sizeof(exposure));
+  }
   fog_exposure.store(exposure, std::memory_order_relaxed);
   calls_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
 }

@@ -210,7 +210,7 @@ void main(
   specular_intensity += (narrow_power * ONE_OVER_TWO_PI + ONE_OVER_PI) * pow(l_dot_r, narrow_power) * sunset_sunrise_strength * 0.25;
 
   float3 specular = sun_color * specular_intensity;
-  const float specular_mean = dot(specular, 0.333);
+  const float specular_mean = dot(specular, 0.333) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
   specular *= saturate(specular_mean * specular_mean);
   specular *= fresnel;
   specular *= specular_intensity_modifier;
@@ -225,13 +225,13 @@ void main(
   // side (the eye direction takes the sun's height for that).
   const float3 light_blue = float3(0.45f, 0.65f, 0.85f) * 0.3f;
   const float3 dark_blue = float3(0.2f, 0.35f, 0.65f) * 0.3f;
-  const float exposure_adaptation = max(0.35f, saturate(0.0001f / g_psScene.m_exposure.z));
+  const float exposure_adaptation = max(0.35f, saturate(0.0001f / CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z)));
   const float3 sun_factor = lerp(0.35f, normalize(sun_color), saturate(dot(normalize(float3(eye_direction.x, sun_direction.y, eye_direction.z)), sun_direction)));
   const float3 water_blue = lerp(light_blue, dark_blue, saturate(noise.x * 0.5));
   float3 ambient_color = water_blue;
   ambient_color *= exposure_adaptation;
   ambient_color *= sun_factor;
-  ambient_color = (float3(0.24, 0.5, 0.95) * 0.4) * ambient_color;
+  ambient_color = (float3(0.24, 0.5, 0.95) * 0.4) * ambient_color / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 
   // The sky's reflection is a color too: the dark blue, lighter where the
   // whitecap texture shows through within 2500 units, and stronger the
@@ -241,6 +241,7 @@ void main(
   sky_color *= exposure_adaptation;
   sky_color *= sun_factor;
   sky_color *= 3 + dot(float3(0, 1, 0), -eye_direction) * 5;
+  sky_color /= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 
   // The game's reflection of the scene: its depth a little up the screen,
   // shifted by the gradient. The water darkens by up to half where something
@@ -297,7 +298,7 @@ void main(
   // light, which the foam hides. The shadow takes a quarter of all but the
   // specular light.
   const float3 body = lerp(lerp(ambient_color * 1.85, sky_color, fresnel), 0, saturate(silhouette - 0.5));
-  float3 lit = ((scatter * sun_color) * (float3(0.25, 0.9, 0.45) * 0.035) + body + (sun_color * 0.15 + ambient_color + 0.05) * foam_intensity) * (shadow_rate * 0.25 + 0.75);
+  float3 lit = ((scatter * sun_color) * (float3(0.25, 0.9, 0.45) * 0.035) + body + (sun_color * 0.15 + ambient_color + 0.05 / CUSTOM_POST_SCENE_EXPOSURE_SCALE) * foam_intensity) * (shadow_rate * 0.25 + 0.75);
   lit = specular * saturate(1 - 12 * foam_intensity) + lit;
   if (follows_sky) {
     // The waves' slopes: the patch as far as the game shows it, and the copies.

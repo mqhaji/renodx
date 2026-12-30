@@ -92,6 +92,11 @@ struct EngineState {
   uint64_t frame_cut_generation = 0u;
   uint32_t shareable_targets_created = 0u;
   uint32_t fog_volume_cells = 0u;
+
+  // Appended post-scene exposure state.
+  bool post_scene_exposure_active = false;
+  float true_exposure = 0.f;
+  float scene_scale = 1.f;
 };
 
 enum class HandoffStage : uint8_t {

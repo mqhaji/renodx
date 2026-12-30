@@ -98,7 +98,7 @@ float3 Refraction(float2 screen_uv) {
   screen_uv.y = (screen_uv.y <= 0.0) ? abs(screen_uv.y) : screen_uv.y;
   const float3 scene = scene_copy.Sample(g_samplerLinear_Wrap, screen_uv).xyz;
   // The copy is float under the mod, and the cubic reads it too bright above 1.
-  return CUSTOM_MGSV_ENHANCED_WATER ? renodx::color::srgb::Decode(max(0.0, scene)) : DecodeIshiyama(scene);
+  return (CUSTOM_MGSV_ENHANCED_WATER || CUSTOM_POST_SCENE_EXPOSURE_SCALE != 1.0) ? renodx::color::srgb::Decode(max(0.0, scene)) : DecodeIshiyama(scene);
 }
 
 // NCalcCubeMap: the authored cube along the mirror direction, with Schlick's
@@ -115,8 +115,9 @@ float3 CubeReflection(float3 normal, float3 eye_direction, float3 sun_color, flo
   } else
 #endif
   {
-    color *= max(0.45f, saturate(1.0f / (g_psScene.m_exposure.z * 10000.0f)));
+    color *= max(0.45f, saturate(1.0f / (CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z) * 10000.0f)));
     // The exposed sun color pulled toward its blue channel.
+    sun_color *= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
     sun_color.r += (sun_color.b - sun_color.r) * 0.6;
     sun_color.g += (sun_color.b - sun_color.g) * 0.8;
     sun_color = max(sun_color, float3(0.2, 0.2, 0.3));
@@ -126,7 +127,7 @@ float3 CubeReflection(float3 normal, float3 eye_direction, float3 sun_color, flo
     color += color * OilColor(normal) * g_psMaterial.m_materials[3].w;
 #endif
   }
-  return color;
+  return color / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 }
 
 // NCalcLighting: the sun's diffuse and specular light. The specular term uses

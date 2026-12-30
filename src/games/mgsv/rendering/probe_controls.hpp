@@ -13,6 +13,7 @@
 
 #include "../../../utils/mutex.hpp"
 #include "../../../utils/settings.hpp"
+#include "../engine/exposure.hpp"
 #include "../engine/frame_state.hpp"
 #include "../engine/game_frame.hpp"
 #include "../engine/post_filter.hpp"
@@ -104,6 +105,7 @@ inline void UseProbe(bool attach) {
       const auto post = engine::post_filter::ReadCounts();
       const auto owner = engine::views::GetPresentationOwner();
       const auto frame_state = engine::frame_state::Get();
+      const auto exposure_record = engine::exposure::Latest();
       camera_state::CameraFrame camera = {};
       {
         const camera_state::PublicationWriterGuard guard;
@@ -184,6 +186,9 @@ inline void UseProbe(bool attach) {
           .frame_cut_generation = frame_state.cut_generation,
           .shareable_targets_created = engine::render_targets::shareable_targets_created.load(std::memory_order_acquire),
           .fog_volume_cells = engine::render_targets::fog_volume_cells.load(std::memory_order_acquire),
+          .post_scene_exposure_active = exposure_record.active,
+          .true_exposure = exposure_record.true_exposure,
+          .scene_scale = exposure_record.scene_scale,
       };
     };
     shared.data->read_dred = d3d12_dred::Read;

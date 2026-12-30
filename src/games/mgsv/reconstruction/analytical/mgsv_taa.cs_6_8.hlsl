@@ -21,6 +21,11 @@ groupshared float3 current_tile[100];
 RWTexture2D<float4> current_history_output : register(u0);
 RWTexture2D<float4> encoded_scene_output : register(u1);
 
+// Matches PrepareConstants.post_scene_exposure_scale (prepare_constants.hlsli).
+cbuffer ReconstructionPrepareConstants : register(b0) {
+  float post_scene_exposure_scale : packoffset(c6.x);
+};
+
 cbuffer TaaResolveConstants : register(b1) {
   float diagnostic_view;
   float velocity_visualization_range;
@@ -323,5 +328,6 @@ float ComputeHistoryBlend(float3 history_color, float3 clip_min, float3 clip_max
 
   const float3 linear_output = exact_raw_current ? raw_current.rgb : output_color;
   current_history_output[dispatch_thread_id.xy] = float4(max(0.f.xxx, linear_output), raw_current.a);
-  encoded_scene_output[dispatch_thread_id.xy] = float4(EncodeSceneColor(linear_output), raw_current.a);
+  const float exposure_scale = (diagnostic_view >= 2.5f ? 1.f : post_scene_exposure_scale);
+  encoded_scene_output[dispatch_thread_id.xy] = float4(EncodeSceneColor(linear_output * exposure_scale), raw_current.a);
 }

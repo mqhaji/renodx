@@ -55,10 +55,10 @@ ParticleOutput main(RaindropInput input) {
   const float3 spark_light = g_psMaterial.m_materials[6].xyz * g_psMaterial.m_materials[6].w * saturate(1.0 - dot(to_spark, to_spark) / (spark.w * spark.w));
   float3 diffuse = 1.0;
   float3 specular = spark_light * GetRaindropLightFactors(normal, normalize(world_position + eye_direction), eye_direction, params.y).y * params.z;
-  float3 near_lamps = GetPointLight(2, world_position, 0.01);
+  float3 near_lamps = GetPointLight(2, world_position, 0.01) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
   [unroll]
   for (int i = 0; i < 2; ++i) {
-    const float3 lamp_light = GetPointLight(i, world_position, 0.01);
+    const float3 lamp_light = GetPointLight(i, world_position, 0.01) * CUSTOM_POST_SCENE_EXPOSURE_SCALE;
     const float2 factors = GetRaindropLightFactors(normal, normalize(g_psLight.m_lightParams[2 + 2 * i].xyz - world_position), eye_direction, params.y);
     diffuse += lamp_light * factors.x;
     specular += lamp_light * factors.y * params.z;
@@ -67,6 +67,7 @@ ParticleOutput main(RaindropInput input) {
   // NAddThreeLights, NCalcOutputColorTppLiquid
   particle.rgb *= min(diffuse * params.x, 0.5) + min(specular, 1.0);
   near_lamps /= max(max(near_lamps.x, near_lamps.y), max(near_lamps.z, 0.001));
+  particle.rgb /= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 
   // NCalcCubemapColor
   const float3 fresnel_shape = g_psMaterial.m_materials[1].zyx;  // x: bias. y: power. z: scale.
@@ -86,7 +87,7 @@ ParticleOutput main(RaindropInput input) {
     }
     particle.rgb += drop_light * (DROP_COVER * particle.a);
   } else {
-    particle.rgb = (particle.rgb + cube * cube * fresnel * fresnel_shape.z * particle.a) * (1.0 + near_lamps);
+    particle.rgb = (particle.rgb + cube * cube / CUSTOM_POST_SCENE_EXPOSURE_SCALE * fresnel * fresnel_shape.z * particle.a) * (1.0 + near_lamps);
   }
 
   // NCalcInterrupt

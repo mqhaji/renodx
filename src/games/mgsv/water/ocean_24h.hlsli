@@ -133,7 +133,7 @@ void main(
   const float reflection_blend = saturate(details.z * 40.0);
   float3 sky_color = bright_sky;
   float3 reflection_color = bright_sky * reflection_blend + dark_sky * (1.0 - reflection_blend);
-  const float exposure_adaptation = max(0.35, saturate(0.0001 / g_psScene.m_exposure.z));
+  const float exposure_adaptation = max(0.35, saturate(0.0001 / CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z)));
   sky_color *= exposure_adaptation;
   reflection_color *= exposure_adaptation;
   const float toward_sun = saturate(dot(normalize(float3(eye.x, 0.0, eye.z)), sun_direction) + sun_direction.y);
@@ -167,6 +167,7 @@ void main(
 #else
   float3 color = water_color * 0.85;
 #endif
+  color /= CUSTOM_POST_SCENE_EXPOSURE_SCALE;
   color = color * fog.a + fog.rgb;
   color = GammaCorrection(ApplyTppTonemap(color, g_psMaterial.m_materials[4].xyz));
 
