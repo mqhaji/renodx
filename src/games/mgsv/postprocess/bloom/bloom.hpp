@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 #include <include/reshade.hpp>
@@ -53,6 +54,12 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
                         .parse = [](float value) { return value * 0.01f; },
                     },
                 });
+}
+
+inline std::atomic<bool> disabled = false;
+
+inline bool ShouldSkipNativeChain() {
+  return disabled.load(std::memory_order_acquire) || fft::active.load(std::memory_order_acquire);
 }
 
 // The images the bloom chain wrote on this command list. They restrict the
@@ -123,7 +130,7 @@ inline bool IsChainDraw(reshade::api::command_list* cmd_list, bool reduction) {
   UINT image_state_size = sizeof(image_state);
   if (FAILED(bloom_image->GetPrivateData(engine::render_targets::BLOOM_IMAGE_GUID, &image_state_size, &image_state))
       || image_state_size != sizeof(image_state)) return false;
-  if (image_state == engine::render_targets::BLOOM_IMAGE_NEW && !fft::active.load(std::memory_order_acquire)) {
+  if (image_state == engine::render_targets::BLOOM_IMAGE_NEW && !ShouldSkipNativeChain()) {
     // The chain writes only a working region. Clear the whole image the first
     // time the chain uses it, so the unwritten border stays black.
     constexpr std::array<float, 4> black = {};
@@ -142,7 +149,7 @@ inline bool OnChainDraw(reshade::api::command_list* cmd_list, bool reduction) {
   if (scope != nullptr) {
     scope->current_draw_in_chain = in_chain;
   }
-  return !(in_chain && fft::active.load(std::memory_order_acquire));
+  return !(in_chain && ShouldSkipNativeChain());
 }
 
 inline bool ShouldReplaceChainDraw(reshade::api::command_list* cmd_list) {
@@ -151,7 +158,7 @@ inline bool ShouldReplaceChainDraw(reshade::api::command_list* cmd_list) {
 }
 
 inline bool OnNativeLensFlareDraw(reshade::api::command_list* /*cmd_list*/) {
-  return !fft::ShouldSuppressNativeLensFlares();
+  return !disabled.load(std::memory_order_acquire) && !fft::ShouldSuppressNativeLensFlares();
 }
 
 // CopyRenderBuffer is a generic copy shader. When it copies a bloom image, the
@@ -159,7 +166,7 @@ inline bool OnNativeLensFlareDraw(reshade::api::command_list* /*cmd_list*/) {
 inline bool OnCopyRenderBufferDraw(reshade::api::command_list* cmd_list) {
   if (IsChainDraw(cmd_list, false)) {
     cmd_list->get_private_data<ChainScope>()->working = {};
-    return !fft::active.load(std::memory_order_acquire);
+    return !ShouldSkipNativeChain();
   }
   return true;
 }

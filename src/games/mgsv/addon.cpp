@@ -247,6 +247,7 @@ void OnPresent(
   bool reconstruction_enabled = false;
   bool tone_map_renodx = false;
   bool bloom_fft = false;
+  bool bloom_disabled = false;
   bool d3d12_shaders = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
@@ -267,6 +268,7 @@ void OnPresent(
     bloom_fft = tone_map_renodx && shader_injection.bloom_type >= 0.5f
                 && shader_injection.bloom_strength > 0.f && reconstruction_enabled
                 && shader_injection.d3d12_shaders_available >= 0.5f;
+    bloom_disabled = !renodx::utils::settings::IsPresetOff() && shader_injection.bloom_strength <= 0.f;
     fog_volumetric = shader_injection.fog_mode >= 0.5f;
     sky_enhanced = shader_injection.sky_mode >= 0.5f;
     // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
@@ -308,6 +310,7 @@ void OnPresent(
       // lighting noise phase, so they are kept only while enhanced lighting is on.
       mgsv::rendering::producer_records::enabled.store(lighting_enabled, std::memory_order_release);
       mgsv::postprocess::bloom::fft::active.store(bloom_fft, std::memory_order_release);
+      mgsv::postprocess::bloom::disabled.store(bloom_disabled, std::memory_order_release);
       mgsv::lighting::indirect_lighting_enhanced.store(lighting_enabled, std::memory_order_release);
       mgsv::materials::capture::SetEnabled(queue->get_immediate_command_list(), lighting_enabled);
       mgsv::atmosphere::sky::main_block_enabled.store(lighting_enabled, std::memory_order_release);

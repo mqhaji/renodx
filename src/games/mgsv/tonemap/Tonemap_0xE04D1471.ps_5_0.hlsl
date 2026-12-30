@@ -26,15 +26,18 @@ void main(
   } else {
     // The game's bloom blends toward white and expects SDR input, so with RenoDX tone mapping each channel is
     // compressed into SDR for the blend and expanded again after.
-    const float3 bloom = inBloom.Sample(g_samplerLinear_Clamp, bloom_uv + 2.f * g_psSystem.m_renderBuffer.zw).rgb;
     scene *= scene;
-    float3 scale = 1.f;
-    if (RENODX_TONE_MAP_TYPE != 0.f) {
-      const float3 compressed = ApplyAnchoredCInfinityShoulder(scene, 1.f, 0.5f, 2.f);
-      scale = renodx::math::DivideSafe(compressed, scene, 1.f);
-      scene = compressed;
+    [branch]
+    if (CUSTOM_BLOOM_STRENGTH != 0.f) {
+      const float3 bloom = inBloom.Sample(g_samplerLinear_Clamp, bloom_uv + 2.f * g_psSystem.m_renderBuffer.zw).rgb;
+      float3 scale = 1.f;
+      if (RENODX_TONE_MAP_TYPE != 0.f) {
+        const float3 compressed = ApplyAnchoredCInfinityShoulder(scene, 1.f, 0.5f, 2.f);
+        scale = renodx::math::DivideSafe(compressed, scene, 1.f);
+        scene = compressed;
+      }
+      scene = lerp(scene, lerp(scene, 1.f, min(0.5f, bloom)), CUSTOM_BLOOM_STRENGTH) / scale;
     }
-    scene = lerp(scene, lerp(scene, 1.f, min(0.5f, bloom)), CUSTOM_BLOOM_STRENGTH) / scale;
   }
 
   // Stays sRGB-encoded and untonemapped: GammaControl tone maps the finished image.

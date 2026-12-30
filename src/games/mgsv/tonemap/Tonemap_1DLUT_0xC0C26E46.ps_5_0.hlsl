@@ -24,9 +24,12 @@ void main(
     scene = BlendEnhancedBloom(scene, inBloom, inFftBloom, g_samplerLinear_Clamp, bloom_uv);
     scene *= scene;
   } else {
-    const float3 bloom = min(inBloom.Sample(g_samplerLinear_Clamp, bloom_uv + 2.0 * g_psSystem.m_renderBuffer.zw).rgb, 0.5);
     scene *= scene;
-    scene = lerp(scene, (scene + bloom) - (scene * bloom), CUSTOM_BLOOM_STRENGTH);
+    [branch]
+    if (CUSTOM_BLOOM_STRENGTH != 0.f) {
+      const float3 bloom = min(inBloom.Sample(g_samplerLinear_Clamp, bloom_uv + 2.0 * g_psSystem.m_renderBuffer.zw).rgb, 0.5);
+      scene = lerp(scene, (scene + bloom) - (scene * bloom), CUSTOM_BLOOM_STRENGTH);
+    }
   }
   scene = saturate(scene);
   scene *= rsqrt(max(scene, 0.5 / 256.0));
