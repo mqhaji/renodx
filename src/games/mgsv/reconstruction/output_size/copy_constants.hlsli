@@ -10,7 +10,7 @@ cbuffer CopyConstants : register(b0) {
   uint2 output_size;
   uint copy_reserved;
   float2 jitter_uv;
-  uint alignment_padding;
+  float post_scene_exposure_scale;
 }
 
 #endif  // SRC_GAMES_MGSV_RECONSTRUCTION_OUTPUT_SIZE_COPY_CONSTANTS_HLSLI_

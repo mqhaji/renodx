@@ -40,6 +40,7 @@
 #include <embed/post_system.h>
 #include <include/reshade.hpp>
 
+#include "../../engine/render_targets.hpp"
 #include "../../engine/views.hpp"
 #include "../../rendering/shared_texture.hpp"
 #include "../frame_inputs.hpp"
@@ -158,6 +159,7 @@ struct Surface {
   // Allocation alone does not make this texture a valid current input.
   uint64_t routed_frame = std::numeric_limits<uint64_t>::max();
   Role role = Role::DATA;
+  bool needs_bloom_clear = false;
   struct TargetView {
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> original;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> replacement;
@@ -516,7 +518,7 @@ struct Output {
   // Called on the immediate context after the game's commands before the cut
   // have run. Depth and stencil are rebuilt on every replay because they come
   // from this frame's GPU data, which CPU recording cannot fill in ahead of time.
-  bool PrepareDepth(ID3D11DeviceContext* context, float jitter_x, float jitter_y) const {
+  bool PrepareDepth(ID3D11DeviceContext* context, float jitter_x, float jitter_y, float post_exposure_scale = 1.f) const {
     if (!IsScaled()) return true;
     const ContextScope restore(context, empty_state.Get());
     if (restore.saved == nullptr) {
@@ -524,9 +526,10 @@ struct Output {
       return false;
     }
     // Layout of copy_constants.hlsli: integer input and output dimensions, an
-    // unused field, the two float jitter values as raw bits, and padding.
+    // unused field, the two float jitter values as raw bits, and post-scene exposure scale.
     const std::array<uint32_t, 8> values = {render_width, render_height, target.width, target.height,
-                                            0u, std::bit_cast<uint32_t>(jitter_x), std::bit_cast<uint32_t>(jitter_y), 0u};
+                                            0u, std::bit_cast<uint32_t>(jitter_x), std::bit_cast<uint32_t>(jitter_y),
+                                            std::bit_cast<uint32_t>(post_exposure_scale)};
     context->UpdateSubresource(copy_constants.Get(), 0u, nullptr, values.data(), 0u, 0u);
     if (geometry_depth_view != nullptr) {
       context->CSSetShader(pipelines->align_depth_shader.Get(), nullptr, 0u);
@@ -687,6 +690,12 @@ struct Output {
       if (FAILED(native_device->CreateTexture2D(&description, nullptr, &surface->texture))) {
         resolution::Fail("post-processing resource allocation failed");
         return nullptr;
+      }
+      uint8_t bloom_state = 0u;
+      UINT bloom_state_size = sizeof(bloom_state);
+      if (SUCCEEDED(original->GetPrivateData(engine::render_targets::BLOOM_IMAGE_GUID, &bloom_state_size, &bloom_state))
+          && bloom_state_size == sizeof(bloom_state)) {
+        surface->needs_bloom_clear = true;
       }
       surface->size_patch = GetSizePatch(level);
     } else {

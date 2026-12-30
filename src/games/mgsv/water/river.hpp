@@ -72,19 +72,6 @@ inline constexpr UINT FOG_RAIN_COVER_SLOT = 0u;
 inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 1> FOG_MATERIAL_RANGE = {{{.slot = 4u, .bytes = 80u}}};
 inline constexpr UINT FOG_RAIN_COVER_PLACE = 64u;
 
-// river_frame in river.hlsli: what a frame brings to the river draws. The rain
-// cover's place is copied in on the GPU, from the frame's fog draw. The
-// engine's latest scroll steps are counted only while the surface record is
-// kept, newest first.
-struct RiverFrame {
-  float step_count = 0.f;
-  float rain_strength = 0.f;
-  float seconds = 0.f;
-  float padding = 0.f;
-  std::array<float, 4> rain_cover_place = {};
-  std::array<engine::river_scroll::Step, engine::river_scroll::STEPS> steps = {};
-};
-
 // Keeps the rain cover map and its place from the presented main view's fog
 // draw. The game draws the map while it rains, from the camera of each frame,
 // and the fog early in the frame, before any water.
@@ -189,10 +176,12 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
       // Setting Water to Vanilla since the check above has released the state.
       if (!enhanced.load(std::memory_order_acquire)) return;
       if (state.river_frame == nullptr && !state.river_frame_failed) {
+        const RiverFrame initial_frame = BuildRiverFrame(state.rain_cover_material[0] != nullptr, list_state->record_output != nullptr);
+        const D3D11_SUBRESOURCE_DATA initial_data = {.pSysMem = &initial_frame};
         const D3D11_BUFFER_DESC frame_description = {.ByteWidth = sizeof(RiverFrame), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
         D3D11_SHADER_RESOURCE_VIEW_DESC frame_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
         frame_view.Buffer.NumElements = sizeof(RiverFrame) / (4u * sizeof(float));
-        if (FAILED(device->CreateBuffer(&frame_description, nullptr, &state.river_frame))
+        if (FAILED(device->CreateBuffer(&frame_description, &initial_data, &state.river_frame))
             || FAILED(device->CreateShaderResourceView(state.river_frame.Get(), &frame_view, &state.river_frame_input))) {
           state.river_frame.Reset();
           state.river_frame_input.Reset();
@@ -204,23 +193,9 @@ inline void OnRiverDraw(reshade::api::command_list* cmd_list, size_t shader, siz
       river_frame_input = state.river_frame_input;
       rain_cover_material = state.rain_cover_material[0];
     }
-    // The draws' offsets are this frame's, which the engine has updated by now.
+    // Live CPU fields are updated on the immediate context in water::OnPresent;
+    // only the GPU rain cover place is copied inside deferred command lists.
     if (river_frame != nullptr) {
-      RiverFrame uploaded;
-      {
-        const auto& history = engine::river_scroll::history;
-        const std::shared_lock lock(engine::river_scroll::history.mutex);
-        // Without the cover, rain would fall under roofs.
-        uploaded.rain_strength = rain_cover_material != nullptr ? history.rain_strength : 0.f;
-        uploaded.seconds = history.seconds;
-        if (list_state->record_output != nullptr) {
-          uploaded.step_count = static_cast<float>(std::min<uint64_t>(history.updates, uploaded.steps.size()));
-        }
-        for (size_t index = 0u; index < uploaded.steps.size(); ++index) {
-          uploaded.steps[index] = history.steps[(history.next + uploaded.steps.size() - 1u - index) % uploaded.steps.size()];
-        }
-      }
-      context->UpdateSubresource(river_frame.Get(), 0u, nullptr, &uploaded, 0u, 0u);
       if (rain_cover_material != nullptr) {
         const D3D11_BOX place = {.left = FOG_RAIN_COVER_PLACE, .top = 0u, .front = 0u, .right = FOG_RAIN_COVER_PLACE + sizeof(RiverFrame::rain_cover_place), .bottom = 1u, .back = 1u};
         context->CopySubresourceRegion(river_frame.Get(), 0u, offsetof(RiverFrame, rain_cover_place), 0u, 0u, rain_cover_material.Get(), 0u, &place);

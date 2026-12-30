@@ -20,6 +20,8 @@ RWTexture2D<float4> output_color : register(u0);
     samples[i].rgb = renodx::color::srgb::DecodeSafe(samples[i].rgb);
   }
   float4 result = lerp(lerp(samples[0], samples[1], weight.x), lerp(samples[2], samples[3], weight.x), weight.y);
+  result.rgb *= (post_scene_exposure_scale > 0.f ? post_scene_exposure_scale : 1.f);
+  result.rgb = min(result.rgb, 65504.f);
   result.rgb = renodx::color::srgb::EncodeSafe(result.rgb);
   output_color[thread_id.xy] = result;
 }

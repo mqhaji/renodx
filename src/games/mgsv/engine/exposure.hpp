@@ -47,9 +47,12 @@ struct Record {
   bool active = false;
 };
 
+using OnRecordCallback = void (*)(const Record&);
+
 // Host gate set once per Present; probe_enabled lets the probe A/B toggle it.
 inline std::atomic<bool> enabled = false;
 inline std::atomic<bool> probe_enabled = true;
+inline std::atomic<OnRecordCallback> on_record = nullptr;
 
 namespace internal {
 
@@ -117,6 +120,9 @@ static float* __fastcall HookGetExposureParam(void* viewport, float* result) {
     history.latest = record;
     history.records[history.next_index] = record;
     history.next_index = (history.next_index + 1u) % history.records.size();
+  }
+  if (const auto callback = on_record.load(std::memory_order_acquire); callback != nullptr) {
+    callback(record);
   }
   return returned;
 }

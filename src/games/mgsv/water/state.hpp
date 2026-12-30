@@ -18,9 +18,14 @@
 
 #include "../atmosphere/clouds/runtime.hpp"
 #include "../atmosphere/sky/environment.hpp"
+#include "../engine/exposure.hpp"
+#include "../engine/frame_state.hpp"
+#include "../engine/river_scroll.hpp"
+#include "../reconstruction/state.hpp"
 #include "../rendering/d3d11_resources.hpp"
 #include "../rendering/live_shaders.hpp"
 #include "../rendering/surface_record.hpp"
+#include "../shared.h"
 
 // What the water draws share: the inputs the mod adds to them, the images its
 // passes keep between them, and each command list's record. panorama.hpp keeps
@@ -126,6 +131,35 @@ struct __declspec(uuid("3D6E2A57-9C41-4B8E-A0F2-5B7C1E94D863")) ListState {
   AddedInputs ocean_inputs;
 };
 
+// river_frame in river.hlsli: what a frame brings to the river draws. The rain
+// cover's place is copied in on the GPU, from the frame's fog draw. The
+// engine's latest scroll steps are counted only while the surface record is
+// kept, newest first.
+struct RiverFrame {
+  float step_count = 0.f;
+  float rain_strength = 0.f;
+  float seconds = 0.f;
+  float padding = 0.f;
+  std::array<float, 4> rain_cover_place = {};
+  std::array<engine::river_scroll::Step, engine::river_scroll::STEPS> steps = {};
+};
+
+inline RiverFrame BuildRiverFrame(bool has_rain_cover, bool has_surface_record) {
+  RiverFrame uploaded;
+  const auto& history = engine::river_scroll::history;
+  const std::shared_lock lock(engine::river_scroll::history.mutex);
+  // Without the cover, rain would fall under roofs.
+  uploaded.rain_strength = (has_rain_cover ? history.rain_strength : 0.f);
+  uploaded.seconds = history.seconds;
+  if (has_surface_record) {
+    uploaded.step_count = static_cast<float>(std::min<uint64_t>(history.updates, uploaded.steps.size()));
+  }
+  for (size_t index = 0u; index < uploaded.steps.size(); ++index) {
+    uploaded.steps[index] = history.steps[(history.next + uploaded.steps.size() - 1u - index) % uploaded.steps.size()];
+  }
+  return uploaded;
+}
+
 // The inputs that the water draw in progress on this thread displaced.
 inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 // Whether that draw bound the surface record.
@@ -210,6 +244,53 @@ inline void OnWaterDrawn(reshade::api::command_list* cmd_list) {
     ID3D11UnorderedAccessView* const no_output = nullptr;
     context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, SURFACE_RECORD_SLOT, 1u, &no_output, nullptr);
     record_bound = false;
+  }
+}
+
+// Performs cut resets and live CPU-to-GPU buffer uploads on the immediate
+// context so replayed deferred command lists never bake resets or stale values.
+inline void OnPresent(ID3D11DeviceContext* immediate) {
+  if (immediate == nullptr || !enhanced.load(std::memory_order_acquire)) return;
+  const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
+  const auto exposure = engine::exposure::Latest();
+  PanoramaImage panorama;
+  PanoramaImage panorama_center;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> panorama_settings;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> river_frame;
+  bool has_rain_cover = false;
+  bool reset_panorama = false;
+  {
+    const std::unique_lock lock(state.mutex);
+    if (state.panorama.input != nullptr) {
+      reset_panorama = (state.panorama_cut_generation != cut_generation);
+      state.panorama_cut_generation = cut_generation;
+      panorama = state.panorama;
+      panorama_center = state.panorama_center;
+    }
+    panorama_settings = state.panorama_settings;
+    river_frame = state.river_frame;
+    has_rain_cover = (state.rain_cover_material[0] != nullptr);
+  }
+  if (reset_panorama && panorama.output != nullptr && panorama_center.output != nullptr) {
+    constexpr std::array<float, 4> cleared = {};
+    immediate->ClearUnorderedAccessViewFloat(panorama.output.Get(), cleared.data());
+    immediate->ClearUnorderedAccessViewFloat(panorama_center.output.Get(), cleared.data());
+    immediate->CopyResource(panorama.kept.Get(), panorama.updated.Get());
+    immediate->CopyResource(panorama_center.kept.Get(), panorama_center.updated.Get());
+  }
+  if (panorama_settings != nullptr) {
+    ShaderInjectData settings = {};
+    settings.post_scene_exposure_scale = ((exposure.active && exposure.post_scale > 0.f) ? exposure.post_scale : 1.f);
+    immediate->UpdateSubresource(panorama_settings.Get(), 0u, nullptr, &settings, 0u, 0u);
+  }
+  if (river_frame != nullptr) {
+    bool has_surface_record = false;
+    {
+      const std::shared_lock lock(rendering::surface_record::state.mutex);
+      has_surface_record = reconstruction::state::IsEnabled() && rendering::surface_record::state.image.output != nullptr;
+    }
+    const RiverFrame uploaded = BuildRiverFrame(has_rain_cover, has_surface_record);
+    immediate->UpdateSubresource(river_frame.Get(), 0u, nullptr, &uploaded, 0u, 0u);
   }
 }
 

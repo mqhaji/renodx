@@ -155,6 +155,18 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
     mgsv::engine::motion_vectors::Install(mgsv::reconstruction::scene_records::OnCameraVelocityRecorded);
     mgsv::engine::draw_2d::Install();
     mgsv::engine::frame_state::Install();
+    mgsv::engine::exposure::on_record.store(
+        +[](const mgsv::engine::exposure::Record& record) {
+          const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
+          if (record.active && record.post_scale > 0.f) {
+            shader_injection.post_scene_exposure_scale = record.post_scale;
+            shader_injection.true_exposure = record.true_exposure;
+          } else {
+            shader_injection.post_scene_exposure_scale = 1.f;
+            shader_injection.true_exposure = 0.f;
+          }
+        },
+        std::memory_order_release);
     mgsv::engine::exposure::Install();
     mgsv::presentation::reflex::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
     mgsv::engine::game_frame::Install(+[](mgsv::engine::game_frame::Stage stage, uint32_t frame) {
@@ -236,6 +248,7 @@ void OnPresent(
   uint32_t shadow_noise_frame = 0u;
   float sun_beam_share = 1.f;
   mgsv::engine::exposure::Record exposure_record = {};
+  bool exposure_active = false;
   {
     const std::shared_lock settings_lock(renodx::utils::mutex::global_mutex);
     // Enhanced indirect lighting needs the RenoDX tone mapper, NRD, Shader Model 6.8 and an
@@ -361,8 +374,9 @@ void OnPresent(
         mgsv::atmosphere::sky::Destroy(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));  // NOLINT(performance-no-int-to-ptr)
       }
       mgsv::engine::sky_state::ambient_follows_sky.store(lighting_enabled, std::memory_order_release);
-      const bool exposure_active = post_scene_exposure_wanted && sky_state_hooked && mgsv::engine::exposure::IsInstalled();
-      if (mgsv::engine::exposure::enabled.exchange(exposure_active, std::memory_order_acq_rel) != exposure_active) {
+      const bool exposure_wanted = post_scene_exposure_wanted && sky_state_hooked && mgsv::engine::exposure::IsInstalled();
+      exposure_active = exposure_wanted;
+      if (mgsv::engine::exposure::enabled.exchange(exposure_wanted, std::memory_order_acq_rel) != exposure_wanted) {
         mgsv::reconstruction::dispatch::ResetTemporalState("post-scene exposure mode changed");
       }
       exposure_record = mgsv::engine::exposure::Latest();
@@ -371,6 +385,7 @@ void OnPresent(
       sun_beam_share = mgsv::engine::sky_state::Get().beam_share;
       mgsv::engine::sky_state::forward_beam_share.store(sun_beam_share, std::memory_order_relaxed);
       mgsv::atmosphere::sky::UpdateForwardAmbientLight(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+      mgsv::water::OnPresent(reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native()));                            // NOLINT(performance-no-int-to-ptr)
       selected_present = true;
     }
   }
@@ -379,7 +394,7 @@ void OnPresent(
     shader_injection.shadow_noise_frame = static_cast<float>(shadow_noise_frame & 31u);
     shader_injection.sun_beam_share = sun_beam_share;
     shader_injection.frame_generation = (mgsv::presentation::showing.load(std::memory_order_relaxed) ? 1.f : 0.f);
-    if (exposure_record.active && exposure_record.post_scale > 0.f) {
+    if (exposure_active && exposure_record.active && exposure_record.post_scale > 0.f) {
       shader_injection.post_scene_exposure_scale = exposure_record.post_scale;
       shader_injection.true_exposure = exposure_record.true_exposure;
     } else {
@@ -416,6 +431,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::draw_2d::Detach();
   mgsv::engine::game_frame::Detach();
   mgsv::engine::frame_state::Detach();
+  mgsv::engine::exposure::on_record.store(nullptr, std::memory_order_release);
   mgsv::engine::exposure::Detach();
   mgsv::presentation::reflex::Stop();
   const mgsv::rendering::submission::ExecutionGuard execution_guard;

@@ -1065,8 +1065,16 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
     context->RSSetScissorRects(saved->scissor_count, scissors.data());
   }
   for (size_t i = 0u; i < mapped_targets.size(); ++i) {
+    bool clear_bloom = false;
+    if (mapped_targets[i].view != nullptr && mapped_targets[i].surface != nullptr) {
+      const std::unique_lock lock(saved->output->surface_mutex);
+      clear_bloom = std::exchange(mapped_targets[i].surface->needs_bloom_clear, false);
+    }
     if (pending_clears[i].has_value()) {
       context->ClearRenderTargetView(targets[i], pending_clears[i]->color.data());
+    } else if (clear_bloom) {
+      constexpr std::array<float, 4> black = {};
+      context->ClearRenderTargetView(targets[i], black.data());
     }
     if (create_targets && mapped_targets[i].view != nullptr && mapped_targets[i].surface != nullptr) {
       const auto& surface = mapped_targets[i].surface;

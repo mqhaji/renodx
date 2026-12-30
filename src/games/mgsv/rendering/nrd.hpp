@@ -254,56 +254,76 @@ struct Runtime {
       throw std::runtime_error("Cannot prepare NRD dispatches");
     }
     std::array<D3D12_RESOURCE_STATES, RESOURCE_COUNT> states = {};
-    D3D12_GPU_VIRTUAL_ADDRESS constant_address = 0u;
-    for (uint32_t index = 0u; index < count; ++index) {
-      const auto& dispatch = dispatches[index];
-      // When the probe asks, copy the SDK's generated constants (including its
-      // camera data) for inspection. Ordinary rendering passes an empty span.
-      const auto capture_size = std::min(constant_capture.size(), static_cast<size_t>(dispatch.constantBufferDataSize));
-      if (capture_size > captured_bytes) {
-        std::memcpy(constant_capture.data(), dispatch.constantBufferData, capture_size);
-        captured_bytes = static_cast<uint32_t>(capture_size);
-      }
-      const UINT first = frame->Allocate(dispatch.resourcesNum);
-      for (uint32_t binding = 0u; binding < dispatch.resourcesNum; ++binding) {
-        const auto& source = dispatch.resources[binding];
-        const auto type = static_cast<size_t>(source.type);
-        auto* resource = resources[type];
-        auto* state = &states[type];
-        if (source.type == nrd::ResourceType::PERMANENT_POOL || source.type == nrd::ResourceType::TRANSIENT_POOL) {
-          auto& pool = (source.type == nrd::ResourceType::PERMANENT_POOL ? permanent : transient);
-          if (source.indexInPool >= pool.size()) throw std::runtime_error("NRD pool index is out of range");
-          resource = pool[source.indexInPool].resource.Get();
-          state = &pool[source.indexInPool].state;
-        }
-        if (resource == nullptr) throw std::runtime_error("A required NRD resource is missing");
-        const bool writable = source.descriptorType == nrd::DescriptorType::STORAGE_TEXTURE;
-        const auto next = (writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        d3d12_compute::Transition(commands, resource, *state, next);
-        *state = next;
-        if (writable) {
-          const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = resource->GetDesc().Format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
-          device->CreateUnorderedAccessView(resource, nullptr, &view, frame->Cpu(first + binding));
-        } else {
-          const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = resource->GetDesc().Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1u}};
-          device->CreateShaderResourceView(resource, &view, frame->Cpu(first + binding));
-        }
-      }
-      pipelines[dispatch.pipelineIndex].Bind(commands, *frame, first);
-      if (dispatch.constantBufferDataSize != 0u) {
-        if (!dispatch.constantBufferDataMatchesPreviousDispatch || constant_address == 0u) {
-          constant_address = frame->Upload(dispatch.constantBufferData, dispatch.constantBufferDataSize);
-        }
-        commands->SetComputeRootConstantBufferView(1u, constant_address);
-      }
-      commands->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1u);
-      // The SDK names each of its dispatches.
-      if (timing != nullptr) {
-        timing->Mark(dispatch.name);
-      }
+    std::vector<D3D12_RESOURCE_STATES> saved_permanent_states;
+    saved_permanent_states.reserve(permanent.size());
+    for (const auto& texture : permanent) {
+      saved_permanent_states.push_back(texture.state);
     }
-    for (size_t index = 0u; index < resources.size(); ++index) {
-      if (resources[index] != nullptr) d3d12_compute::Transition(commands, resources[index], states[index], D3D12_RESOURCE_STATE_COMMON);
+    std::vector<D3D12_RESOURCE_STATES> saved_transient_states;
+    saved_transient_states.reserve(transient.size());
+    for (const auto& texture : transient) {
+      saved_transient_states.push_back(texture.state);
+    }
+    D3D12_GPU_VIRTUAL_ADDRESS constant_address = 0u;
+    try {
+      for (uint32_t index = 0u; index < count; ++index) {
+        const auto& dispatch = dispatches[index];
+        // When the probe asks, copy the SDK's generated constants (including its
+        // camera data) for inspection. Ordinary rendering passes an empty span.
+        const auto capture_size = std::min(constant_capture.size(), static_cast<size_t>(dispatch.constantBufferDataSize));
+        if (capture_size > captured_bytes) {
+          std::memcpy(constant_capture.data(), dispatch.constantBufferData, capture_size);
+          captured_bytes = static_cast<uint32_t>(capture_size);
+        }
+        const UINT first = frame->Allocate(dispatch.resourcesNum);
+        for (uint32_t binding = 0u; binding < dispatch.resourcesNum; ++binding) {
+          const auto& source = dispatch.resources[binding];
+          const auto type = static_cast<size_t>(source.type);
+          auto* resource = resources[type];
+          auto* state = &states[type];
+          if (source.type == nrd::ResourceType::PERMANENT_POOL || source.type == nrd::ResourceType::TRANSIENT_POOL) {
+            auto& pool = (source.type == nrd::ResourceType::PERMANENT_POOL ? permanent : transient);
+            if (source.indexInPool >= pool.size()) throw std::runtime_error("NRD pool index is out of range");
+            resource = pool[source.indexInPool].resource.Get();
+            state = &pool[source.indexInPool].state;
+          }
+          if (resource == nullptr) throw std::runtime_error("A required NRD resource is missing");
+          const bool writable = source.descriptorType == nrd::DescriptorType::STORAGE_TEXTURE;
+          const auto next = (writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          d3d12_compute::Transition(commands, resource, *state, next);
+          *state = next;
+          if (writable) {
+            const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = resource->GetDesc().Format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+            device->CreateUnorderedAccessView(resource, nullptr, &view, frame->Cpu(first + binding));
+          } else {
+            const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = resource->GetDesc().Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1u}};
+            device->CreateShaderResourceView(resource, &view, frame->Cpu(first + binding));
+          }
+        }
+        pipelines[dispatch.pipelineIndex].Bind(commands, *frame, first);
+        if (dispatch.constantBufferDataSize != 0u) {
+          if (!dispatch.constantBufferDataMatchesPreviousDispatch || constant_address == 0u) {
+            constant_address = frame->Upload(dispatch.constantBufferData, dispatch.constantBufferDataSize);
+          }
+          commands->SetComputeRootConstantBufferView(1u, constant_address);
+        }
+        commands->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1u);
+        // The SDK names each of its dispatches.
+        if (timing != nullptr) {
+          timing->Mark(dispatch.name);
+        }
+      }
+      for (size_t index = 0u; index < resources.size(); ++index) {
+        if (resources[index] != nullptr) d3d12_compute::Transition(commands, resources[index], states[index], D3D12_RESOURCE_STATE_COMMON);
+      }
+    } catch (...) {
+      for (size_t index = 0u; index < saved_permanent_states.size(); ++index) {
+        permanent[index].state = saved_permanent_states[index];
+      }
+      for (size_t index = 0u; index < saved_transient_states.size(); ++index) {
+        transient[index].state = saved_transient_states[index];
+      }
+      throw;
     }
     return captured_bytes;
   }

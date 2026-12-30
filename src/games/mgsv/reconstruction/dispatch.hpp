@@ -27,6 +27,7 @@
 #include <d3d11_1.h>
 #include <wrl/client.h>
 
+#include "../engine/exposure.hpp"
 #include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
 #include "../rendering/camera_state.hpp"
@@ -434,8 +435,10 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
             auto* context = reinterpret_cast<ID3D11DeviceContext*>(command_list->get_native());  // NOLINT(performance-no-int-to-ptr)
             // Every path below reads output-size depth, and the fill uses constants
             // this preparation writes, so it runs first.
+            const auto exposure_record = engine::exposure::Find(scene->inputs.camera.scene, scene->inputs.camera.owner_generation);
+            const float post_exposure_scale = ((exposure_record.active && exposure_record.post_scale > 0.f) ? exposure_record.post_scale : 1.f);
             const bool depth_ready = scene->post_output == nullptr
-                                     || scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y);
+                                     || scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y, post_exposure_scale);
             rendering::d3d12_timing::CpuSubmission::EndPart("output depth");
             const bool reconstructs = !scene->fill_only && execution.first
                                       && scene->temporal_generation == state::frame_state.temporal_generation

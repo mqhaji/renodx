@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <vector>
 
@@ -45,7 +46,6 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
   PanoramaImage panorama_center;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> panorama_shader;
   const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
-  bool reset_panorama = false;
   {
     const std::unique_lock lock(state.mutex);
     // Setting Water to Vanilla since the draw's check has released the state.
@@ -78,17 +78,23 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
         state.panorama = {};
         state.panorama_center = {};
         reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama; rivers reflect only what is on screen, and far platforms cast no shadow on the sea.");
+      } else {
+        state.panorama_cut_generation = cut_generation;
       }
     }
     if (state.panorama_settings == nullptr && !state.panorama_failed) {
       constexpr UINT bytes = static_cast<UINT>((sizeof(ShaderInjectData) + 15u) & ~15u);
+      alignas(16) std::array<uint8_t, bytes> initial_bytes = {};
+      ShaderInjectData initial_settings = {};
+      const auto exposure = engine::exposure::Latest();
+      initial_settings.post_scene_exposure_scale = ((exposure.active && exposure.post_scale > 0.f) ? exposure.post_scale : 1.f);
+      std::memcpy(initial_bytes.data(), &initial_settings, sizeof(initial_settings));
       const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      device->CreateBuffer(&settings_desc, nullptr, &state.panorama_settings);
+      const D3D11_SUBRESOURCE_DATA initial_data = {.pSysMem = initial_bytes.data()};
+      device->CreateBuffer(&settings_desc, &initial_data, &state.panorama_settings);
     }
     rendering::live_shaders::Update(device.Get(), "panorama", __panorama, &state.panorama_shader);
     if (state.panorama.input != nullptr) {
-      reset_panorama = (state.panorama_cut_generation != cut_generation);
-      state.panorama_cut_generation = cut_generation;
       panorama = state.panorama;
       panorama_center = state.panorama_center;
       panorama_shader = state.panorama_shader.shader;
@@ -114,22 +120,12 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
       }
     }
     if (panorama_settings != nullptr) {
-      ShaderInjectData settings = {};
-      settings.post_scene_exposure_scale = engine::exposure::Latest().post_scale;
-      context->UpdateSubresource(panorama_settings.Get(), 0u, nullptr, &settings, 0u, 0u);
       context->CSSetConstantBuffers(13u, 1u, panorama_settings.GetAddressOf());
     }
     // The engine draws its object motion image while temporal reconstruction is on (engine/motion_vectors.hpp).
     const auto object_motion = reconstruction::state::IsEnabled()
                                    ? engine::render_targets::ReadFrameImages()[static_cast<size_t>(engine::render_targets::FrameTarget::OBJECT_VELOCITY)].shader_view
                                    : Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>();
-    if (reset_panorama && panorama.output != nullptr && panorama_center.output != nullptr) {
-      const std::array<float, 4> cleared = {};
-      context->ClearUnorderedAccessViewFloat(panorama.output.Get(), cleared.data());
-      context->ClearUnorderedAccessViewFloat(panorama_center.output.Get(), cleared.data());
-      context->CopyResource(panorama.kept.Get(), panorama.updated.Get());
-      context->CopyResource(panorama_center.kept.Get(), panorama_center.updated.Get());
-    }
     const std::array<ID3D11ShaderResourceView*, 6> sources = {scene_copy, scene_depth, panorama.input.Get(), panorama_center.input.Get(), object_motion.Get(), sky_level};
     context->CSSetShader(panorama_shader.Get(), nullptr, 0u);
     context->CSSetShaderResources(0u, static_cast<UINT>(sources.size()), sources.data());
