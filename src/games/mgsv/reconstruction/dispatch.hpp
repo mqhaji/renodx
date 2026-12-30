@@ -154,6 +154,7 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
     // If a scene was skipped, start fresh history: the motion cannot span it.
     camera.camera_reprojection_valid = previous.valid
                                        && previous.owner_generation == camera.owner_generation
+                                       && previous.cut_generation == camera.cut_generation
                                        && previous.reservation + 1u == camera.reservation
                                        && previous.viewport_identity == camera.viewport_identity
                                        && previous.camera_identity == camera.camera_identity

@@ -16,6 +16,7 @@
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
+#include "../engine/frame_state.hpp"
 #include "../engine/render_targets.hpp"
 #include "../reconstruction/state.hpp"
 #include "../rendering/live_shaders.hpp"
@@ -41,6 +42,8 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
   PanoramaImage panorama;
   PanoramaImage panorama_center;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> panorama_shader;
+  const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
+  bool reset_panorama = false;
   {
     const std::unique_lock lock(state.mutex);
     // Setting Water to Vanilla since the draw's check has released the state.
@@ -77,6 +80,8 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
     }
     rendering::live_shaders::Update(device.Get(), "panorama", __panorama, &state.panorama_shader);
     if (state.panorama.input != nullptr) {
+      reset_panorama = (state.panorama_cut_generation != cut_generation);
+      state.panorama_cut_generation = cut_generation;
       panorama = state.panorama;
       panorama_center = state.panorama_center;
       panorama_shader = state.panorama_shader.shader;
@@ -100,6 +105,13 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
     const auto object_motion = reconstruction::state::IsEnabled()
                                    ? engine::render_targets::ReadFrameImages()[static_cast<size_t>(engine::render_targets::FrameTarget::OBJECT_VELOCITY)].shader_view
                                    : Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>();
+    if (reset_panorama && panorama.output != nullptr && panorama_center.output != nullptr) {
+      const std::array<float, 4> cleared = {};
+      context->ClearUnorderedAccessViewFloat(panorama.output.Get(), cleared.data());
+      context->ClearUnorderedAccessViewFloat(panorama_center.output.Get(), cleared.data());
+      context->CopyResource(panorama.kept.Get(), panorama.updated.Get());
+      context->CopyResource(panorama_center.kept.Get(), panorama_center.updated.Get());
+    }
     const std::array<ID3D11ShaderResourceView*, 6> sources = {scene_copy, scene_depth, panorama.input.Get(), panorama_center.input.Get(), object_motion.Get(), sky_level};
     context->CSSetShader(panorama_shader.Get(), nullptr, 0u);
     context->CSSetShaderResources(0u, static_cast<UINT>(sources.size()), sources.data());

@@ -309,7 +309,8 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
   const auto& previous = recorded_camera;
   const bool history_valid = history_constants != nullptr && camera_valid && previous.valid
                              && (camera.reservation == previous.reservation || camera.reservation == previous.reservation + 1u)
-                             && camera.reset_generation == previous.reset_generation && camera.owner_generation == previous.owner_generation
+                             && camera.reset_generation == previous.reset_generation && camera.cut_generation == previous.cut_generation
+                             && camera.owner_generation == previous.owner_generation
                              && camera.viewport_identity == previous.viewport_identity && camera.camera_identity == previous.camera_identity
                              && recorded_size == std::array<uint32_t, 2>{frame.width, frame.height};
   const bool same_sizes = block.render_size == std::array<uint32_t, 2>{frame.width, frame.height}
@@ -461,7 +462,8 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
       const bool denoise = block.denoiser_usable && camera_valid;
       const bool consecutive = denoise && last.valid && history_valid && camera.reservation == last.reservation + 1u
                                && previous.reservation == last.reservation && camera.owner_generation == last.owner_generation
-                               && camera.reset_generation == last.reset_generation && camera.viewport_identity == last.viewport_identity
+                               && camera.reset_generation == last.reset_generation && camera.cut_generation == last.cut_generation
+                               && camera.viewport_identity == last.viewport_identity
                                && camera.camera_identity == last.camera_identity;
       nrd::CommonSettings settings;
       Block::Constants pass_constants = {.flags = (consecutive ? 1u : 0u) | (denoise ? 0u : 2u)};

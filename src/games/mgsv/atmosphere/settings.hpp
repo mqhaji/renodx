@@ -28,7 +28,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Fog",
               .section = "Atmosphere",
-              .tooltip = "Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount. Restart the game after changing this.",
+              .tooltip = "Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount.",
               .labels = {"Vanilla", "Enhanced"},
           },
           new renodx::utils::settings::Setting{
@@ -38,7 +38,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .tint = 0xFF0000,
               .is_visible = [shader_injection] {
                 const uint32_t cells = engine::render_targets::fog_volume_cells.load(std::memory_order_acquire);
-                return cells != 0u && (shader_injection->fog_mode >= 0.5f) != (cells == engine::render_targets::ENHANCED_FOG_CELLS);
+                return cells != 0u && shader_injection->fog_mode >= 0.5f && cells != engine::render_targets::ENHANCED_FOG_CELLS;
               },
           },
           new renodx::utils::settings::Setting{

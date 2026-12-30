@@ -163,6 +163,7 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11SamplerState> less_linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap;
   uint32_t frame = 0u;
+  uint64_t history_cut_generation = 0u;
   bool history = false;
   // Whether the last frame's passes blended the local lights.
   bool local_history = false;

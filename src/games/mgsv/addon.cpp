@@ -56,6 +56,7 @@
 #include "effects/fire.hpp"
 #include "engine/build.hpp"
 #include "engine/draw_2d.hpp"
+#include "engine/frame_state.hpp"
 #include "engine/fxaa.hpp"
 #include "engine/game_frame.hpp"
 #include "engine/image.hpp"
@@ -152,8 +153,14 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
     mgsv::engine::fxaa::Install();
     mgsv::engine::motion_vectors::Install(mgsv::reconstruction::scene_records::OnCameraVelocityRecorded);
     mgsv::engine::draw_2d::Install();
+    mgsv::engine::frame_state::Install();
     mgsv::presentation::reflex::UseDevice(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
-    mgsv::engine::game_frame::Install(mgsv::presentation::reflex::OnStage);
+    mgsv::engine::game_frame::Install(+[](mgsv::engine::game_frame::Stage stage, uint32_t frame) {
+      if (stage == mgsv::engine::game_frame::Stage::BUILD) {
+        mgsv::engine::frame_state::Update();
+      }
+      mgsv::presentation::reflex::OnStage(stage, frame);
+    });
     mgsv::reconstruction::logging::Info("native view ownership ready for selected presentation");
   } else {
     mgsv::reconstruction::logging::Warn("native view ownership unavailable: ", mgsv::engine::views::installation_status);
@@ -279,7 +286,6 @@ void OnPresent(
       mgsv::atmosphere::sky::main_block_enabled.store(lighting_enabled, std::memory_order_release);
       // Leaving Enhanced fog releases the fog passes' images and the game's
       // images they kept, and clears the history.
-      mgsv::engine::render_targets::enlarge_fog_volume.store(fog_volumetric, std::memory_order_release);
       if (mgsv::atmosphere::fog::volumetric.exchange(fog_volumetric, std::memory_order_acq_rel) && !fog_volumetric) {
         mgsv::atmosphere::fog::Destroy();
       }
@@ -390,6 +396,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::engine::motion_vectors::Detach();
   mgsv::engine::draw_2d::Detach();
   mgsv::engine::game_frame::Detach();
+  mgsv::engine::frame_state::Detach();
   mgsv::presentation::reflex::Stop();
   const mgsv::rendering::submission::ExecutionGuard execution_guard;
   mgsv::engine::views::Shutdown();
@@ -458,6 +465,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
                  mgsv::engine::post_filter::REQUIREMENT,
                  mgsv::engine::fxaa::REQUIREMENT,
                  mgsv::engine::game_frame::REQUIREMENT,
+                 mgsv::engine::frame_state::REQUIREMENT,
                  mgsv::reconstruction::projection_jitter::REQUIREMENT,
                  mgsv::reconstruction::resolution::REQUIREMENT,
                  mgsv::engine::local_lights::REQUIREMENT,
@@ -553,6 +561,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       mgsv::engine::motion_vectors::Detach();
       mgsv::engine::draw_2d::Detach();
       mgsv::engine::game_frame::Detach();
+      mgsv::engine::frame_state::Detach();
       mgsv::engine::views::Shutdown();
       mgsv::engine::module_check::Detach();
       reshade::unregister_overlay(nullptr, mgsv::licenses::DrawLicenses);
@@ -574,8 +583,6 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
     mgsv::presentation::output::SyncOutputMode(&shader_injection, output_state);
     // The game creates its swap chain for the mode saved at startup.
     mgsv::presentation::startup_mode.store(static_cast<uint32_t>(presentation_settings.mode), std::memory_order_release);
-    // The engine creates the fog volume before the first Present.
-    mgsv::engine::render_targets::enlarge_fog_volume.store(shader_injection.fog_mode >= 0.5f, std::memory_order_release);
   }
 
   if (fdw_reason == DLL_PROCESS_ATTACH) {

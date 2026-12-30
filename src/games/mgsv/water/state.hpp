@@ -96,6 +96,7 @@ struct State {
   // position at its last update.
   PanoramaImage panorama;
   PanoramaImage panorama_center;
+  uint64_t panorama_cut_generation = 0u;
   rendering::live_shaders::ComputeShader panorama_shader;
   bool panorama_failed = false;
   // The structures' shadow on the sea, made from the panorama.
@@ -152,6 +153,7 @@ inline void Destroy() {
   state.rain_cover_material = {};
   state.panorama = {};
   state.panorama_center = {};
+  state.panorama_cut_generation = 0u;
   state.panorama_shader = {};
   state.panorama_failed = false;
   state.sea_shadow_input.Reset();

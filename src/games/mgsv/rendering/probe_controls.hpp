@@ -13,8 +13,10 @@
 
 #include "../../../utils/mutex.hpp"
 #include "../../../utils/settings.hpp"
+#include "../engine/frame_state.hpp"
 #include "../engine/game_frame.hpp"
 #include "../engine/post_filter.hpp"
+#include "../engine/render_targets.hpp"
 #include "../engine/sky_state.hpp"
 #include "../engine/views.hpp"
 #include "camera_state.hpp"
@@ -101,6 +103,7 @@ inline void UseProbe(bool attach) {
       const auto sky = engine::sky_state::Get();
       const auto post = engine::post_filter::ReadCounts();
       const auto owner = engine::views::GetPresentationOwner();
+      const auto frame_state = engine::frame_state::Get();
       camera_state::CameraFrame camera = {};
       {
         const camera_state::PublicationWriterGuard guard;
@@ -168,6 +171,19 @@ inline void UseProbe(bool attach) {
           .presentation_render_size = owner.render_size,
           .presentation_rectangle = owner.rectangle,
           .presentation_main_view = owner.main_view,
+          .frame_state_valid = frame_state.valid,
+          .frame_camera_cut = frame_state.camera_cut,
+          .frame_loading = frame_state.loading,
+          .frame_title_screen = frame_state.title_screen,
+          .frame_demo_camera = frame_state.demo_camera,
+          .frame_faded_out = frame_state.faded_out,
+          .frame_fade_state = frame_state.fade_state,
+          .frame_pause_mask = frame_state.pause_mask,
+          .frame_mission = frame_state.mission,
+          .frame_active_camera = frame_state.active_camera,
+          .frame_cut_generation = frame_state.cut_generation,
+          .shareable_targets_created = engine::render_targets::shareable_targets_created.load(std::memory_order_acquire),
+          .fog_volume_cells = engine::render_targets::fog_volume_cells.load(std::memory_order_acquire),
       };
     };
     shared.data->read_dred = d3d12_dred::Read;

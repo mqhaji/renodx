@@ -40,6 +40,7 @@ struct CameraFrame {
   Matrix4d current_view_projection = {};
   uint64_t publication_sequence = 0u;
   uint64_t reset_generation = 0u;
+  uint64_t cut_generation = 0u;
   uintptr_t viewport_identity = 0u;
   uintptr_t camera_identity = 0u;
   // The engine view build (engine::views::Owner) this camera belongs to:
@@ -80,6 +81,7 @@ inline std::atomic<uint64_t> reset_generation = 0u;
 inline std::atomic<uint64_t> published_sequence = 0u;
 inline std::atomic<bool> published_valid = false;
 inline std::atomic<uint64_t> published_reset_generation = 0u;
+inline std::atomic<uint64_t> published_cut_generation = 0u;
 inline std::atomic<uintptr_t> published_viewport_identity = 0u;
 inline std::atomic<uintptr_t> published_camera_identity = 0u;
 inline std::atomic<uint64_t> published_frame_token = 0u;
@@ -264,6 +266,7 @@ inline void Invalidate() {
 inline void PublishLocked(const CameraFrame& frame) {
   published_sequence.fetch_add(1u, std::memory_order_acq_rel);
   published_reset_generation.store(reset_generation.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  published_cut_generation.store(frame.cut_generation, std::memory_order_relaxed);
   published_viewport_identity.store(reinterpret_cast<uintptr_t>(staged_viewport), std::memory_order_relaxed);
   published_camera_identity.store(reinterpret_cast<uintptr_t>(staged_camera), std::memory_order_relaxed);
   published_frame_token.store(frame.frame_token, std::memory_order_relaxed);
@@ -317,6 +320,7 @@ inline CameraFrame Get() {
 
     result.publication_sequence = before;
     result.reset_generation = published_reset_generation.load(std::memory_order_relaxed);
+    result.cut_generation = published_cut_generation.load(std::memory_order_relaxed);
     result.viewport_identity = published_viewport_identity.load(std::memory_order_relaxed);
     result.camera_identity = published_camera_identity.load(std::memory_order_relaxed);
     result.frame_token = published_frame_token.load(std::memory_order_relaxed);

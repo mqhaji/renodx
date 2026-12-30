@@ -54,6 +54,7 @@ enum class Entry : uint8_t {
   RENDER_TARGET_CREATE_RESOURCE,
   RENDER_TARGET_RESTORE_WITH_RESIZE,
   RENDER_TARGET_MANAGER,
+  TEXTURE_2D_CREATE,
 
   // Motion vectors (engine/motion_vectors.hpp).
   DEFERRED_GEOMETRY_POST_EXEC,
@@ -193,6 +194,17 @@ enum class Entry : uint8_t {
   RENDER_BUILD_RENDERING_ALL,
   DG_KICK,
 
+  // Unified engine cut and frame state (engine/frame_state.hpp).
+  VIEWPORT_COMPUTE_PERSPECTIVE_PROJECTION,
+  CAMERA_SELECTOR_ACT,
+  CAMERA_SELECTOR_GET_LATEST_ACTIVE_CAMERA,
+  GAME_STATUS_CHECK,
+  GAME_STATUS_TABLE,
+  PAUSE_SYSTEM_GET,
+  PAUSE_SYSTEM,
+  PAUSE_SYSTEM_REBUILD,
+  FADE_IO_UPDATE,
+
   // Read only to verify structure fields; never hooked.
   SHADOW_CONSTANT_REGISTER_DUPLICATE,
   RENDER_INFO_RESIZE_SWAP_CHAIN,
@@ -255,6 +267,7 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::RENDER_TARGET_CREATE_RESOURCE, .name = "fox::gr::dg::RenderTargetManager::CreateResource", .rva = 0x242620u, .bytes = "48 8B C4 55 56 57 41 56 41 57 48 83 EC 40 48 C7 40 B8 FE FF FF FF 48 89 58 18 4C 8B F1 48 8B 35"},
     {.entry = Entry::RENDER_TARGET_RESTORE_WITH_RESIZE, .name = "fox::gr::dg::RenderTargetManager::RestoreHandleWithResize", .rva = 0x242AC0u, .bytes = "40 53 48 83 EC 60 4C 8B 0D"},
     {.entry = Entry::RENDER_TARGET_MANAGER, .name = "fox::gr::ResourceManagerBase<RenderTargetResource>::m_instance", .rva = 0x2B73428u},
+    {.entry = Entry::TEXTURE_2D_CREATE, .name = "gn::texture2d::Create", .rva = 0x19F5200u, .bytes = "48 89 5C 24 10 56 48 83 EC 20 48 8B DA 48 8B F1 E8 ?? ?? ?? ?? 4C 8B 10 4C 8D 4C 24 40 4C 8B C3 48 8B D6 48 8B C8 41 FF 52 28"},
 
     // Motion vectors (engine/motion_vectors.hpp).
     {.entry = Entry::DEFERRED_GEOMETRY_POST_EXEC, .name = "fox::gr::PluginDeferredGeometry::PostExec", .rva = 0x1C54D0u, .bytes = "48 8B C4 53 55 56 57 41 56 48 81 EC 40 01 00 00 48 C7 44 24 40 FE FF FF FF"},
@@ -380,6 +393,17 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::RENDER_BUILD_RENDERING_ALL, .name = "fox::gr::Render::BuildRenderingALL", .rva = 0x1BD390u, .bytes = "40 57 41 56 41 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 60"},
     {.entry = Entry::DG_KICK, .name = "fox::gr::dg::DgDx11::Kick", .rva = 0x24A2C0u, .bytes = "40 53 56 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 8B F1 B2 01 48 8B 89 E0 00 00 00"},
 
+    // Unified engine cut and frame state (engine/frame_state.hpp).
+    {.entry = Entry::VIEWPORT_COMPUTE_PERSPECTIVE_PROJECTION, .name = "fox::gr::Viewport::ComputePerspectiveProjection", .rva = 0x1B9490u, .bytes = "40 57 48 81 EC A0 00 00 00 48 8B F9 84 D2 74 70"},
+    {.entry = Entry::CAMERA_SELECTOR_ACT, .name = "fox::gk::CameraSelector::Act", .rva = 0x437B60u, .bytes = "48 8B C4 55 41 54 41 55 41 56 41 57 48 8D 68 A1 48 81 EC B0 00 00 00"},
+    {.entry = Entry::CAMERA_SELECTOR_GET_LATEST_ACTIVE_CAMERA, .name = "fox::gk::CameraSelector::GetLatestActiveCamera", .rva = 0x4389C0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 48 48 8B F9 48 8D 99 98 00 00 00"},
+    {.entry = Entry::GAME_STATUS_CHECK, .name = "tpp::gm::GameStatus::Check", .rva = 0x53EAD0u, .bytes = "0F B6 D1 33 C0 48 8D 0D ?? ?? ?? ?? 48 6B D2 78 38 04 0A 0F 95 C0 C3"},
+    {.entry = Entry::GAME_STATUS_TABLE, .name = "tpp::gm::GameStatus table", .rva = 0x2BD61E0u},
+    {.entry = Entry::PAUSE_SYSTEM_GET, .name = "TppPause system getter", .rva = 0xF1D80u, .bytes = "48 8D 05 ?? ?? ?? ?? C3"},
+    {.entry = Entry::PAUSE_SYSTEM, .name = "TppPause system", .rva = 0x2B65D40u},
+    {.entry = Entry::PAUSE_SYSTEM_REBUILD, .name = "TppPause mask rebuild", .rva = 0xF1DF0u, .bytes = "40 57 48 83 EC 30 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 48 48 8B F9 48 8D 59 10"},
+    {.entry = Entry::FADE_IO_UPDATE, .name = "fox::gk::FadeIo::Update", .rva = 0x457B60u, .bytes = "40 53 48 83 EC 50 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30 48 8B D9"},
+
     // Read only to verify structure fields; never hooked.
     {.entry = Entry::SHADOW_CONSTANT_REGISTER_DUPLICATE, .name = "fox::gr::dg::ShadowConstantRegister::Duplicate", .rva = 0x2C5790u, .bytes = "40 55 56 57 48 81 EC A0 00 00 00 48 C7 44 24 28 FE FF FF FF"},
     {.entry = Entry::RENDER_INFO_RESIZE_SWAP_CHAIN, .name = "fox::gr::dg::RenderInfoDx11::ResizeSwapChain", .rva = 0x24AD80u, .bytes = "40 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC B0 00 00 00"},
@@ -453,6 +477,8 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::FX_CONSTANT_SETUP_MATERIAL, .instruction = 0x765, .displacement = 1u, .length = 5u, .target = Entry::FX_SET_NODE_DATA},
     Reference{.source = Entry::FX_LIQUID_SETUP_MATERIAL, .instruction = 0x5A3, .displacement = 1u, .length = 5u, .target = Entry::FX_CREATE_TEXTURE_OBJECT},
     Reference{.source = Entry::FX_LIQUID_SETUP_MATERIAL, .instruction = 0x88A, .displacement = 1u, .length = 5u, .target = Entry::FX_MATERIAL_BIND_PARAMETER},
+    Reference{.source = Entry::GAME_STATUS_CHECK, .instruction = 5, .displacement = 3u, .length = 7u, .target = Entry::GAME_STATUS_TABLE},
+    Reference{.source = Entry::PAUSE_SYSTEM_GET, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::PAUSE_SYSTEM},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight
@@ -597,9 +623,18 @@ enum class Field : uint8_t {
   FOG_EXTERNAL_PARAMETERS_EXPOSURE,
 
   SCRIPT_VARS_LOCATION,
+  SCRIPT_VARS_MISSION,
+
+  // Unified engine cut and frame state (engine/frame_state.hpp).
+  CAMERA_FLAGS,
+  CAMERA_FLAG_CUT,
+  CAMERA_SELECTOR_ACTIVE_CAMERA,
+  GAME_STATUS_STRIDE,
+  PAUSE_SYSTEM_MASK,
 
   // fox::gk::FadeIo.
   FADE_IO_DRAW_OBJECT,
+  FADE_IO_STATE,
 
   // The data of an effect node, in its fox::fx::NodeSetupInfoBase.
   FX_SETUP_INFO_NODE,
@@ -754,9 +789,18 @@ inline constexpr std::array<FieldInfo, FIELD_COUNT> FIELDS = {{
 
     // tpp::gm::ScriptVars.
     {.field = Field::SCRIPT_VARS_LOCATION, .name = "tpp::gm::ScriptVars: 16-bit location code (TppDefine.LOCATION_ID)", .value = 0x10u, .source = Entry::SEND_LOCATION_AND_MISSION_CODE, .instruction = 0x1Bu, .position = 3u, .size = 1u},
+    {.field = Field::SCRIPT_VARS_MISSION, .name = "tpp::gm::ScriptVars: 16-bit mission code", .value = 0x12u, .source = Entry::SEND_LOCATION_AND_MISSION_CODE, .instruction = 0x17u, .position = 3u, .size = 1u},
+
+    // Unified engine cut and frame state (engine/frame_state.hpp).
+    {.field = Field::CAMERA_FLAGS, .name = "fox::gr::Camera: flags", .value = 0x100u, .source = Entry::VIEWPORT_COMPUTE_PERSPECTIVE_PROJECTION, .instruction = 0x685u, .position = 2u, .size = 4u},
+    {.field = Field::CAMERA_FLAG_CUT, .name = "fox::gr::Camera flags: one-frame cutscene cut bit", .value = 0x2u, .source = Entry::VIEWPORT_COMPUTE_PERSPECTIVE_PROJECTION, .instruction = 0x68Bu, .position = 2u, .size = 1u},
+    {.field = Field::CAMERA_SELECTOR_ACTIVE_CAMERA, .name = "fox::gk::CameraSelector: latest active camera", .value = 0x78u, .source = Entry::CAMERA_SELECTOR_GET_LATEST_ACTIVE_CAMERA, .instruction = 0x2Cu, .position = 3u, .size = 1u},
+    {.field = Field::GAME_STATUS_STRIDE, .name = "tpp::gm::GameStatus table: entry stride", .value = 0x78u, .source = Entry::GAME_STATUS_CHECK, .instruction = 0xCu, .position = 3u, .size = 1u},
+    {.field = Field::PAUSE_SYSTEM_MASK, .name = "TppPause system: active pause bitmask", .value = 0x8u, .source = Entry::PAUSE_SYSTEM_REBUILD, .instruction = 0x6Fu, .position = 2u, .size = 1u},
 
     // fox::gk::FadeIo.
     {.field = Field::FADE_IO_DRAW_OBJECT, .name = "fox::gk::FadeIo: the Draw2D object that draws the fade", .value = 0x38u, .source = Entry::FADE_IO_DESTRUCTOR, .instruction = 0x2Au, .position = 3u, .size = 1u},
+    {.field = Field::FADE_IO_STATE, .name = "fox::gk::FadeIo: screen fade state", .value = 0xB8u, .source = Entry::FADE_IO_UPDATE, .instruction = 0x1D0u, .position = 2u, .size = 4u},
 
     // fox::fx::NodeSetupInfoBase, the part of a node's set-up that holds its data.
     {.field = Field::FX_SETUP_INFO_NODE, .name = "effect node set-up: its fox::fx::NodeSetupInfoBase", .value = 0x20u, .source = Entry::FX_SELF_LIT_SETUP_MATERIAL, .instruction = 0x5A2u, .position = 3u, .size = 1u},

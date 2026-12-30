@@ -77,6 +77,21 @@ struct EngineState {
   std::array<uint32_t, 2> presentation_render_size = {};
   std::array<int32_t, 4> presentation_rectangle = {};
   bool presentation_main_view = false;
+
+  // Appended unified cut/frame state and render target counters.
+  bool frame_state_valid = false;
+  bool frame_camera_cut = false;
+  bool frame_loading = false;
+  bool frame_title_screen = false;
+  bool frame_demo_camera = false;
+  bool frame_faded_out = false;
+  uint8_t frame_fade_state = 0u;
+  uint32_t frame_pause_mask = 0u;
+  uint16_t frame_mission = 0u;
+  uint64_t frame_active_camera = 0u;
+  uint64_t frame_cut_generation = 0u;
+  uint32_t shareable_targets_created = 0u;
+  uint32_t fog_volume_cells = 0u;
 };
 
 enum class HandoffStage : uint8_t {

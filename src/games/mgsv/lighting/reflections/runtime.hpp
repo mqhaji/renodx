@@ -436,6 +436,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
   const bool previous_traced = scene.previous_valid
                                && runtime.previous_camera.reservation == scene.previous.reservation
                                && runtime.previous_camera.owner_generation == scene.previous.owner_generation
+                               && runtime.previous_camera.cut_generation == scene.camera.cut_generation
                                && runtime.previous_result.lock() == result;
   // Its scene record, environment and material response can be read when the
   // late pass recorded that frame too.

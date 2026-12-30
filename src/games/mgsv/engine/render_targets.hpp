@@ -48,6 +48,7 @@ inline constexpr std::array REQUIRED_ENTRIES = {
     engine::Entry::RENDER_TARGET_CREATE_RESOURCE,
     engine::Entry::RENDER_TARGET_RESTORE_WITH_RESIZE,
     engine::Entry::RENDER_TARGET_MANAGER,
+    engine::Entry::TEXTURE_2D_CREATE,
 };
 inline constexpr std::array REQUIRED_FIELDS = {
     Field::RENDER_TARGET_TEXTURE,
@@ -78,13 +79,18 @@ inline constexpr uint8_t SCENE_IMAGE = 1u;
 inline constexpr uint8_t SCENE_COPY = 2u;
 inline constexpr uint8_t EXPOSURE_SOURCE = 3u;
 
-// The fog volume's cells per slice side to side with Fog on Enhanced; Vanilla
-// keeps the game's 16. The size is chosen when the engine creates the volume,
-// from enlarge_fog_volume, which the addon keeps equal to the Fog setting.
+// The fog volume's cells per slice side to side. Created enlarged at startup
+// so switching Fog or Lighting does not require a restart, unless disabled via
+// RENODX_MGSV_ENLARGE_FOG_VOLUME=0 for comparisons.
 inline constexpr uint32_t ENHANCED_FOG_CELLS = 240u;
-inline std::atomic<bool> enlarge_fog_volume = false;
+inline std::atomic<bool> enlarge_fog_volume = true;
 // The cells per slice side to side of the volume the engine created; 0 before it exists.
 inline std::atomic<uint32_t> fog_volume_cells = 0u;
+// Whether eligible engine render targets are created with shared NT handles so
+// D3D12 can import them directly. Controlled at startup via RENODX_MGSV_SHAREABLE_TARGETS=0.
+inline std::atomic<bool> shareable_targets_enabled = true;
+// Number of engine targets created with shared NT handles (without keyed mutex).
+inline std::atomic<uint32_t> shareable_targets_created = 0u;
 
 // The engine targets temporal reconstruction and the sea read, in the order
 // ReadFrameImages returns them.
@@ -162,6 +168,19 @@ inline constexpr std::array<uint64_t, std::tuple_size_v<FrameImageArray>> FRAME_
     0xFE772C3902FDull,  // GBUFFER_MATERIAL: object motion.
     0x7D7461002EB9ull,  // TEMPORARY_OUTPUT: the engine's copy of scene color.
 };
+// Engine color targets created with D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE
+// so D3D12 can import them directly without per-frame D3D11 copies. Depth-stencil targets are excluded.
+inline constexpr std::array<uint64_t, 9> SHAREABLE_TARGETS = {
+    0x90EBFD910903ull,  // PRIMARY_COLOR_BUFFER.
+    0x7D7461002EB9ull,  // TEMPORARY_OUTPUT.
+    0x803A4617E25Dull,  // MotionBlurCameraVelocity's target.
+    0xFE772C3902FDull,  // GBUFFER_MATERIAL (object motion).
+    0x5C463FEFE090ull,  // GBUFFER_ALBEDO.
+    0x93F28386EBF0ull,  // GBUFFER_NORMAL.
+    0x1AF133D312A7ull,  // GBUFFER_SPECULAR.
+    0x9C90786CCCFDull,  // LIGHTACC_DIFFUSE.
+    0x40A26C3C74E5ull,  // LIGHTACC_SPECULAR.
+};
 // Each frame target's image, kept from the call that creates it until the
 // engine creates it again or the device ends.
 struct FrameImages {
@@ -210,6 +229,8 @@ static std::array<PrivateTarget, 3> private_targets = {{
 }};
 // The plugin whose constructor is running on this thread.
 static thread_local uint8_t constructing_plugin = 0u;
+// True while HookInitialize is creating a target listed in SHAREABLE_TARGETS.
+static thread_local bool creating_shareable_target = false;
 
 using Initialize = void(__fastcall*)(void* target, const Parameter* parameter, uint32_t texture_handle);
 using ReadTextureFormat = uint32_t(__fastcall*)(const Parameter* parameter);
@@ -218,6 +239,7 @@ using ConstructResources = void*(__fastcall*)(void* resources);
 using RestoreTemporaries = void(__fastcall*)(void* dg);
 using Create = uint32_t(__fastcall*)(const Parameter* parameter);
 using Resize = void(__fastcall*)(uint32_t handle, int32_t width, int32_t height);
+using CreateTexture2D = void*(__fastcall*)(const D3D11_TEXTURE2D_DESC* description, const D3D11_SUBRESOURCE_DATA* initial_data);
 
 struct HookState {
   std::shared_mutex mutex;
@@ -227,6 +249,7 @@ struct HookState {
   ConstructResources construct_motion_blur = nullptr;
   ConstructResources construct_depth_of_field = nullptr;
   RestoreTemporaries restore_temporaries = nullptr;
+  CreateTexture2D create_texture_2d = nullptr;
   // Engine functions and data these hooks use without replacing them.
   Create create = nullptr;
   Resize resize = nullptr;
@@ -238,6 +261,7 @@ static HookState hooks;
 static std::atomic<uint32_t> calls_in_flight = 0u;
 static std::atomic<bool> logged_format_mismatch = false;
 static std::atomic<bool> logged_fog_volume = false;
+static std::atomic<bool> logged_shareable_target = false;
 
 struct __declspec(uuid("5C0B5B0E-6E0B-4E2B-9E0A-7C1D3B6C2F41")) DeviceState {
   bool hooks_installed = false;
@@ -259,14 +283,19 @@ inline const FloatTarget* FindFloatTarget(uint64_t name) {
 
 inline void __fastcall HookInitialize(void* target, const Parameter* parameter, uint32_t texture_handle) {
   const CallScope scope;
-  const auto* float_target = FindFloatTarget(parameter->name);
-  const auto frame_target = std::ranges::find(FRAME_TARGETS, parameter->name & NAME_MASK);
-  const bool is_exposure_source = (parameter->name & NAME_MASK) == EXPOSURE_SOURCE_NAME;
+  const uint64_t target_name = parameter->name & NAME_MASK;
+  const auto* float_target = FindFloatTarget(target_name);
+  const auto frame_target = std::ranges::find(FRAME_TARGETS, target_name);
+  const bool is_exposure_source = target_name == EXPOSURE_SOURCE_NAME;
+  const bool is_shareable = shareable_targets_enabled.load(std::memory_order_acquire)
+                            && std::ranges::find(SHAREABLE_TARGETS, target_name) != SHAREABLE_TARGETS.end();
   // A private image already asks for the float code; it still gets its tags below.
   const bool is_float = float_target != nullptr && (parameter->format_code == BGRA8_CODE || parameter->format_code == FLOAT_CODE);
-  const bool is_fog_volume = (parameter->name & NAME_MASK) == FOG_VOLUME_NAME;
+  const bool is_fog_volume = target_name == FOG_VOLUME_NAME;
   const bool native_fog_volume = is_fog_volume && parameter->width == FOG_VOLUME_NATIVE_WIDTH && parameter->height == FOG_VOLUME_NATIVE_HEIGHT;
   const bool enlarges_fog_volume = !is_float && native_fog_volume && enlarge_fog_volume.load(std::memory_order_acquire);
+  const bool previous_shareable = creating_shareable_target;
+  creating_shareable_target = is_shareable;
   if (is_float) {
     // Callers reuse one parameter for several targets, and the manager compares
     // its stored copy when a name is created twice. Only this call sees the
@@ -283,6 +312,7 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
   } else {
     hooks.initialize(target, parameter, texture_handle);
   }
+  creating_shareable_target = previous_shareable;
   if (is_fog_volume) {
     fog_volume_cells.store((enlarges_fog_volume ? FOG_VOLUME_WIDTH : parameter->width) / 32u, std::memory_order_release);
   }
@@ -290,12 +320,12 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
     if (enlarges_fog_volume) {
       reshade::log::message(reshade::log::level::info, "MgsvTargets: fog volume created with 240 x 135 cells per slice.");
     } else if (native_fog_volume) {
-      reshade::log::message(reshade::log::level::info, "MgsvTargets: Fog is Vanilla; the fog volume keeps the game's 16 x 64 cells per slice.");
+      reshade::log::message(reshade::log::level::info, "MgsvTargets: fog volume enlargement disabled; keeping 16 x 64 cells per slice.");
     } else {
       reshade::log::message(reshade::log::level::warning, "MgsvTargets: the engine's fog volume is not the expected 512 x 256 image; it keeps its size.");
     }
   }
-  if (!is_float && frame_target == FRAME_TARGETS.end() && !is_exposure_source) return;
+  if (!is_float && frame_target == FRAME_TARGETS.end() && !is_exposure_source && !is_shareable) return;
 
   // RenderTargetDx11 keeps engine ("gn") texture and shader view objects, which
   // hold the D3D11 resource and view.
@@ -315,21 +345,66 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
   if (is_exposure_source) {
     resource->SetPrivateData(SCENE_ROLE_GUID, sizeof(EXPOSURE_SOURCE), &EXPOSURE_SOURCE);
   }
-  if (!is_float) return;
-  D3D11_TEXTURE2D_DESC description;
-  created->GetDesc(&description);
-  if (description.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
-    if (!logged_format_mismatch.exchange(true, std::memory_order_acq_rel)) {
-      reshade::log::message(reshade::log::level::error, "MgsvTargets: a float render target was created with another format.");
+  if (is_shareable || is_float) {
+    D3D11_TEXTURE2D_DESC description = {};
+    created->GetDesc(&description);
+    if (is_shareable
+        && (description.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) != 0u
+        && (description.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) == 0u) {
+      shareable_targets_created.fetch_add(1u, std::memory_order_relaxed);
+      if (!logged_shareable_target.exchange(true, std::memory_order_acq_rel)) {
+        reshade::log::message(reshade::log::level::info, "MgsvTargets: engine color targets created shareable with NT handles.");
+      }
     }
-    return;
+    if (!is_float) return;
+    if (description.Format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+      if (!logged_format_mismatch.exchange(true, std::memory_order_acq_rel)) {
+        reshade::log::message(reshade::log::level::error, "MgsvTargets: a float render target was created with another format.");
+      }
+      return;
+    }
+    if (float_target->scene_role != 0u) {
+      resource->SetPrivateData(SCENE_ROLE_GUID, sizeof(float_target->scene_role), &float_target->scene_role);
+    }
+    if (float_target->is_bloom_image) {
+      resource->SetPrivateData(BLOOM_IMAGE_GUID, sizeof(BLOOM_IMAGE_NEW), &BLOOM_IMAGE_NEW);
+    }
   }
-  if (float_target->scene_role != 0u) {
-    resource->SetPrivateData(SCENE_ROLE_GUID, sizeof(float_target->scene_role), &float_target->scene_role);
+}
+
+inline void* __fastcall HookCreateTexture2D(const D3D11_TEXTURE2D_DESC* description, const D3D11_SUBRESOURCE_DATA* initial_data) {
+  const CallScope scope;
+  if (creating_shareable_target && description != nullptr
+      && description->Usage == D3D11_USAGE_DEFAULT
+      && description->SampleDesc.Count == 1u
+      && description->ArraySize == 1u
+      && description->CPUAccessFlags == 0u
+      && (description->BindFlags & D3D11_BIND_DEPTH_STENCIL) == 0u
+      && (description->MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) == 0u) {
+    bool supported_format = false;
+    switch (description->Format) {
+      case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+      case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+      case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+      case DXGI_FORMAT_R10G10B10A2_UNORM:
+      case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        supported_format = true;
+        break;
+      default:
+        break;
+    }
+    if (supported_format) {
+      D3D11_TEXTURE2D_DESC shared = *description;
+      shared.MiscFlags |= D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+      if (void* created = hooks.create_texture_2d(&shared, initial_data); created != nullptr) return created;
+    }
   }
-  if (float_target->is_bloom_image) {
-    resource->SetPrivateData(BLOOM_IMAGE_GUID, sizeof(BLOOM_IMAGE_NEW), &BLOOM_IMAGE_NEW);
-  }
+  return hooks.create_texture_2d(description, initial_data);
 }
 
 inline uint32_t __fastcall HookReadTextureFormat(const Parameter* parameter) {
@@ -403,6 +478,7 @@ inline auto HookedFunctions() {
       renodx::utils::detour::Function(&hooks.construct_motion_blur, HookConstructResources<&HookState::construct_motion_blur, MOTION_BLUR>),
       renodx::utils::detour::Function(&hooks.construct_depth_of_field, HookConstructResources<&HookState::construct_depth_of_field, DEPTH_OF_FIELD>),
       renodx::utils::detour::Function(&hooks.restore_temporaries, HookRestoreTemporaries),
+      renodx::utils::detour::Function(&hooks.create_texture_2d, HookCreateTexture2D),
   };
 }
 
@@ -442,12 +518,22 @@ inline bool Install() {
   if (!engine::Verified(REQUIREMENT)) {
     return fail("MgsvTargets: the render target creation entries or structure fields did not verify; render targets stay 8-bit and HDR output will be wrong.");
   }
+  std::array<wchar_t, 8> env_value = {};
+  if (GetEnvironmentVariableW(L"RENODX_MGSV_SHAREABLE_TARGETS", env_value.data(), static_cast<DWORD>(env_value.size())) != 0u && env_value[0] == L'0') {
+    shareable_targets_enabled.store(false, std::memory_order_release);
+    reshade::log::message(reshade::log::level::info, "MgsvTargets: shareable engine render targets disabled by RENODX_MGSV_SHAREABLE_TARGETS=0.");
+  }
+  if (GetEnvironmentVariableW(L"RENODX_MGSV_ENLARGE_FOG_VOLUME", env_value.data(), static_cast<DWORD>(env_value.size())) != 0u && env_value[0] == L'0') {
+    enlarge_fog_volume.store(false, std::memory_order_release);
+    reshade::log::message(reshade::log::level::info, "MgsvTargets: enlarged fog volume disabled by RENODX_MGSV_ENLARGE_FOG_VOLUME=0.");
+  }
   internal::hooks.initialize = reinterpret_cast<internal::Initialize>(engine::Address(engine::Entry::RENDER_TARGET_INITIALIZE));
   internal::hooks.read_texture_format = reinterpret_cast<internal::ReadTextureFormat>(engine::Address(engine::Entry::GET_BUFFER_FORMAT_FROM_PARAMETER));
   internal::hooks.lookup = reinterpret_cast<internal::Lookup>(engine::Address(engine::Entry::RESIDENT_RESOURCE_GET_HANDLE));
   internal::hooks.construct_motion_blur = reinterpret_cast<internal::ConstructResources>(engine::Address(engine::Entry::MOTION_BLUR_WORK_BUFFER_CONSTRUCTOR));
   internal::hooks.construct_depth_of_field = reinterpret_cast<internal::ConstructResources>(engine::Address(engine::Entry::DEPTH_OF_FIELD_RESOURCES_CONSTRUCTOR));
   internal::hooks.restore_temporaries = reinterpret_cast<internal::RestoreTemporaries>(engine::Address(engine::Entry::RESTORE_TEMPORARY_RENDER_TARGET));
+  internal::hooks.create_texture_2d = reinterpret_cast<internal::CreateTexture2D>(engine::Address(engine::Entry::TEXTURE_2D_CREATE));
   internal::hooks.create = reinterpret_cast<internal::Create>(engine::Address(engine::Entry::RENDER_TARGET_CREATE_RESOURCE));
   internal::hooks.resize = reinterpret_cast<internal::Resize>(engine::Address(engine::Entry::RENDER_TARGET_RESTORE_WITH_RESIZE));
   internal::hooks.manager = reinterpret_cast<const uint8_t* const*>(engine::Address(engine::Entry::RENDER_TARGET_MANAGER));
@@ -492,6 +578,7 @@ inline bool Detach() {
     const std::unique_lock images_lock(internal::frame_images.mutex);
     internal::frame_images.images = {};
   }
+  shareable_targets_created.store(0u, std::memory_order_release);
   internal::hooks.registrations = 0u;
   return true;
 }

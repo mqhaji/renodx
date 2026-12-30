@@ -40,6 +40,7 @@
 
 #include "../../../utils/hash.hpp"
 #include "../engine/build.hpp"
+#include "../engine/frame_state.hpp"
 #include "../engine/image.hpp"
 #include "../engine/shader_names.hpp"
 #include "../rendering/camera_state.hpp"
@@ -596,6 +597,7 @@ inline void __fastcall HookSetViewMatrixState(const float* view_matrix) {
       .previous_jitter_uv_y = rendering::camera_state::committed_previous_jitter_uv[1],
       .device_to_view_depth = device_to_view_depth,
       .current_to_previous_clip = current_to_previous_clip,
+      .cut_generation = engine::frame_state::Get().cut_generation,
       .reservation = reservation,
       .inverse_view_projection = current_inverse_view_projection,
       .projection = rendering::camera_state::staged_projection,

@@ -23,6 +23,7 @@
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
+#include "../../engine/frame_state.hpp"
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../lighting/shadows/batch.hpp"
@@ -126,6 +127,7 @@ inline void Destroy() {
   state.linear_wrap.Reset();
   state.history = false;
   state.local_history = false;
+  state.history_cut_generation = 0u;
 }
 
 inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material) {
@@ -453,6 +455,11 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         reshade::log::message(reshade::log::level::info, "MgsvFog: the main view draws terrain; its shadows reach the fog.");
       }
     }
+    const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
+    if (state.history && state.history_cut_generation != cut_generation) {
+      state.history = false;
+      state.local_history = false;
+    }
     const PassConstants constants = {
         .frame = state.frame,
         .flags = (shadow_maps ? FLAG_SHADOW_MAPS : 0u)
@@ -557,6 +564,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     context->CopyResource(state.previous_scene.Get(), state.fog_constants[1].Get());
     rendering::d3d11_compute_state::Restore(immediate, saved);
     ++state.frame;
+    state.history_cut_generation = cut_generation;
     state.history = true;
     state.local_history = lights != nullptr;
     static std::atomic_flag reported = {};
