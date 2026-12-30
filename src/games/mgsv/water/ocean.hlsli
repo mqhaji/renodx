@@ -69,6 +69,9 @@ static const float4 OCEAN_WAVE_COPIES[OCEAN_COPIES] = {
   float4(0.857, 0.515, 0.37, 0.25),
   float4(0.766, -0.643, 0.17, 0.11),
 };
+// Share of unresolved slope variance allocated to the two ripple copies for
+// crisp Cox-Munk sun/moon glitter instead of a broad flat smear.
+static const float GLITTER_SHARE = 0.92;
 static const int OCEAN_DECK_MAP_TEXELS = 512;
 static const float OCEAN_DECK_CELL_METERS = 2.0;
 static const float2 OCEAN_FOOTPRINT_TAPS[4] = {
@@ -317,16 +320,16 @@ void main(
     float2 copies_slope = 0.0;
     float glint_hidden = unshown;
     float2 glint_slope = 0.0;
+    float glitter = 0.0;
     float2 crests = 0.0;
-    // Cap ripple glitter boost to physical ripple variance so mid-range copies never inflate >2x.
-    const float ripple_budget = sqrt(min(unshown, 2.0 * OCEAN_RIPPLE_VARIANCE) / OCEAN_WAVE_VARIANCE);
     [unroll]
     for (int index = 0; index < OCEAN_COPIES; ++index) {
       const float4 waves = OCEAN_WAVE_COPIES[index];
       const float copy_footprint = footprint / waves.z;
+      if (index == 1) glitter = sqrt(0.5 * GLITTER_SHARE * max(hidden, 0.0) / wave_variance);
       const float shown = saturate(2.0 - 2.0 * copy_footprint);
       const float amount = shown * waves.w * (index == 0 ? wave_strength * sqrt(1.0 - patch_share * patch_share) : 1.0);
-      const float glint_amount = (index == 0) ? amount : (shown * waves.w * ripple_budget);
+      const float glint_amount = (index == 0) ? amount : (shown * glitter);
       const bool needs_crests = (index == 0 && patch_share < 1.0 && shown > 0.0);
       [branch]
       if (amount > 0.0 || glint_amount > 0.0 || needs_crests) {
@@ -495,16 +498,22 @@ void main(
     }
 #endif
 
-    // Sun/moon glitter using the same visibility lean bias as sky reflection facets.
+    // Unbiased Cox-Munk sun/moon glitter with Tokuyoshi-Kaplanyan pixel-footprint
+    // slope variance so near-field ripples sparkle sharply without far-field aliasing.
     const float3 glint_facet = normalize(sun_direction - eye_direction);
     const float glint_rise = max(glint_facet.y, 0.01);
-    const float2 glint_offset = glint_facet.xz / glint_rise - patch_slope - glint_slope - lean_bias;
+    const float2 resolved_glint_slope = patch_slope + glint_slope;
+    const float2 glint_offset = glint_facet.xz / glint_rise - resolved_glint_slope;
+    const float2 glint_slope_dx = ddx(resolved_glint_slope);
+    const float2 glint_slope_dy = ddy(resolved_glint_slope);
+    const float glint_pixel_variance = min(0.125 * (dot(glint_slope_dx, glint_slope_dx) + dot(glint_slope_dy, glint_slope_dy)), 0.045);
+    const float glint_variance = max(glint_hidden + glint_pixel_variance, WATER_LEAST_VARIANCE);
     const float facing = dot(patch_slope, toward_eye) - rise;
     const float in_view = 0.5 * (facing + sqrt(facing * facing + TWO_OVER_PI * unshown)) * level_length;
     const float sun_level = max(length(sun_direction.xz), 1e-3);
     const float sun_masking = WaveMasking(max(sun_direction.y, 1e-3) / sun_level, total_variance);
     const float glint_passed = eye_masking / (eye_masking + sun_masking);
-    const float3 specular = sun_color * (sunlit * saturate(4.0 * day_and_night * day_and_night) * glint_passed * SunReflection(glint_rise, dot(glint_offset, glint_offset), max(glint_hidden, WATER_LEAST_VARIANCE), max(in_view, 1.0e-3), saturate(dot(glint_facet, sun_direction))));
+    const float3 specular = sun_color * (sunlit * saturate(4.0 * day_and_night * day_and_night) * glint_passed * SunReflection(glint_rise, dot(glint_offset, glint_offset), glint_variance, max(in_view, 1.0e-3), saturate(dot(glint_facet, sun_direction))));
 
     // Sunlight in the water, gated smoothly near the horizon.
     const float sun_above = smoothstep(-0.02, 0.02, sun_direction.y);
