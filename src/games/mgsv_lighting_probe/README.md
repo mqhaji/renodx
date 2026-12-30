@@ -32,7 +32,7 @@ An accepted request is not a finished one. Wait until `Status` reports the captu
 
 **Lua.** Useful calls: `TppPlayer.Warp{pos={x,y,z}, rotY=degrees}`, `WeatherManager.SetCurrentClock(h, m, s)`, `TppClock.Stop()`, `TppWeather.ForceRequestWeather(type, 0)`, `Player.RequestToSetTargetStance(PlayerStance.STAND)`, `Player.RequestToSetCameraRotation{rotX=-pitch, rotY=yaw, interpTime=0}` and `return vars.playerPosX`. The first use hooks `lua_pcall`, and the probe then stays loaded until the game exits.
 
-**Gamepad.** `'[{"ms":800,"left_trigger":255},{"ms":80,"left_trigger":255,"right_trigger":255}]'` aims and fires once. A step holds `buttons` (`XINPUT_GAMEPAD_*` bits), `left_trigger` and `right_trigger` (0 to 255), and `left_x`, `left_y`, `right_x` and `right_y` (-32768 to 32767) for `ms` milliseconds; what it leaves out is at rest. The controller stays connected until the game exits, and a real first controller does nothing meanwhile.
+**Gamepad.** `'[{"ms":800,"left_trigger":255},{"ms":80,"left_trigger":255,"right_trigger":255}]'` aims and fires once. A step holds `buttons` (`XINPUT_GAMEPAD_*` bits), `left_trigger` and `right_trigger` (0 to 255), and `left_x`, `left_y`, `right_x` and `right_y` (-32768 to 32767) for `ms` milliseconds; what it leaves out is at rest. Once a script finishes, calls pass through to a real connected first controller; if none is connected, it stays idle so the game does not pause for a disconnect.
 
 ## Shaders in the running game
 

@@ -16,9 +16,9 @@
 
 // A scripted controller for unattended tests: aiming, shooting and walking
 // without the window in front, the mouse or the keyboard. It answers the game's
-// XInput calls for the first controller from the first script on, which then
-// stays connected and at rest between scripts, because the game pauses when a
-// controller goes away.
+// XInput calls for the first controller while a script runs. Once the script
+// finishes, calls pass through to a connected first controller; if none is
+// connected, it stays idle so the game does not pause for a disconnect.
 namespace mgsv_probe::gamepad {
 
 using Json = nlohmann::json;
@@ -46,34 +46,41 @@ inline GetState original_get_state = nullptr;
 inline GetState original_get_state_ex = nullptr;
 inline GetCapabilities original_get_capabilities = nullptr;
 
-// The script's step at this moment, or a controller at rest.
-inline void ReadPad(XINPUT_STATE* result) {
+// Writes the active scripted step and returns true; returns false once idle.
+inline bool ReadActiveStep(XINPUT_STATE* result) {
   const std::lock_guard lock(state.mutex);
-  *result = {.dwPacketNumber = ++state.reads};
   auto elapsed = std::chrono::steady_clock::now() - state.start;
   for (const auto& step : state.steps) {
     if (elapsed < step.length) {
-      result->Gamepad = step.pad;
-      return;
+      *result = {.dwPacketNumber = ++state.reads, .Gamepad = step.pad};
+      return true;
     }
     elapsed -= step.length;
   }
+  return false;
 }
 
 inline DWORD WINAPI HookGetState(DWORD user, XINPUT_STATE* result) {
   if (user != 0u || result == nullptr) return original_get_state(user, result);
-  ReadPad(result);
+  if (ReadActiveStep(result)) return ERROR_SUCCESS;
+  if (original_get_state(user, result) == ERROR_SUCCESS) return ERROR_SUCCESS;
+  const std::lock_guard lock(state.mutex);
+  *result = {.dwPacketNumber = ++state.reads};
   return ERROR_SUCCESS;
 }
 
 inline DWORD WINAPI HookGetStateEx(DWORD user, XINPUT_STATE* result) {
   if (user != 0u || result == nullptr) return original_get_state_ex(user, result);
-  ReadPad(result);
+  if (ReadActiveStep(result)) return ERROR_SUCCESS;
+  if (original_get_state_ex(user, result) == ERROR_SUCCESS) return ERROR_SUCCESS;
+  const std::lock_guard lock(state.mutex);
+  *result = {.dwPacketNumber = ++state.reads};
   return ERROR_SUCCESS;
 }
 
 inline DWORD WINAPI HookGetCapabilities(DWORD user, DWORD flags, XINPUT_CAPABILITIES* result) {
   if (user != 0u || result == nullptr) return original_get_capabilities(user, flags, result);
+  if (original_get_capabilities(user, flags, result) == ERROR_SUCCESS) return ERROR_SUCCESS;
   *result = {
       .Type = XINPUT_DEVTYPE_GAMEPAD,
       .SubType = XINPUT_DEVSUBTYPE_GAMEPAD,
