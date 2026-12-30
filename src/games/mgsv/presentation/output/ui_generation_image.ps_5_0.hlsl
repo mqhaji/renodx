@@ -1,7 +1,7 @@
-// The UI as DLSS Frame Generation blends it
-// (presentation/output/ui_compose.hpp), made after ReShade's overlay, which
-// counts as UI: a color and an opacity such that color + (1 - opacity) x the
-// frame without the UI gives the presented frame on the swap chain's values.
+// The UI opacity as DLSS Frame Generation blends it (kBufferTypeUIAlpha,
+// presentation/output/ui_compose.hpp), made after ReShade's overlay, which
+// counts as UI. Streamline reconstructs UI.RGB = presented - (1 - opacity) x
+// the frame without the UI on the swap chain's values.
 #include "swap_chain_encoding.hlsli"
 
 Texture2D<float4> presented : register(t0);
@@ -9,7 +9,7 @@ Texture2D<float4> scene_image : register(t1);
 Texture2D<float4> ui_color : register(t2);
 Texture2D<float4> ui_share : register(t3);
 
-float4 main(float4 position: SV_Position) : SV_Target {
+float main(float4 position: SV_Position) : SV_Target {
   const int3 pixel = int3(int2(position.xy), 0);
   const float3 frame = presented.Load(pixel).rgb;
   const float3 scene = scene_image.Load(pixel).rgb;
@@ -34,5 +34,5 @@ float4 main(float4 position: SV_Position) : SV_Target {
     opacity = max(opacity, max(1.f / 255.f, 1.f - min(kept.r, min(kept.g, kept.b))));
   }
   opacity = saturate(opacity);
-  return float4(max(frame - (1.f - opacity) * scene, 0.f), opacity);
+  return opacity;
 }

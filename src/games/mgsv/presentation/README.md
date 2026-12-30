@@ -61,10 +61,10 @@ Every frame generation SDK generates and paces inside a D3D12 swap chain it crea
 The game's last pass, the [GammaControl port](output/GammaControl_0x1FF96E86.ps_5_0.hlsl), writes the encoded image without the UI, and the [UI layer's](output/ui_layer.hpp) color and transparency beside it. At Present, before ReShade draws its overlay, [`ui_compose.hpp`](output/ui_compose.hpp) runs ReShade's effects on that image, copies the result for the generator, and blends the UI over it on encoded values, as the game does. The path is the same with frame generation Off.
 
 - **AMD** takes both images, generates from the one without the UI, and puts the finished frame's UI on the generated frame.
-- **NVIDIA** also takes a UI image, made after ReShade's overlay, and puts it over each generated frame. It blends after the swap chain's encoding and the game before it, so the mod solves for a color and alpha that give the finished frame:
+- **NVIDIA** also takes a single-channel `R16_FLOAT` UI alpha image (`kBufferTypeUIAlpha`), made after ReShade's overlay, and puts the UI over each generated frame. It blends after the swap chain's encoding and the game before it, so the mod writes an alpha from which Streamline derives `color = presented - (1 - alpha) * image`:
   - Alpha is one minus the slope of the straight line through the UI over black and the UI over this frame's scene, so little of this frame's scene stays under semi-transparent UI.
   - Where the finished frame differs from the image without the UI, as under additive UI or the overlay, alpha is at least the smallest nonzero value, so NVIDIA still finds it, and it rises where the frame is darker than that allows.
-  - The color is then what `color + (1 - alpha) * image` needs to give the finished frame.
+  - Because `color` stays non-negative, Streamline recovers the same premultiplied UI color from the finished frame and HUD-less image without storing RGB in a second four-channel buffer.
 
 ### AMD FSR (`fsr.hpp`)
 

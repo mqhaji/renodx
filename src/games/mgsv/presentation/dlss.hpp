@@ -215,7 +215,7 @@ struct Generator {
         sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent),
         sl::ResourceTag(nullptr, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent),
         sl::ResourceTag(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent),
-        sl::ResourceTag(nullptr, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent),
+        sl::ResourceTag(nullptr, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eValidUntilPresent),
         sl::ResourceTag(nullptr, sl::kBufferTypeBackbuffer, sl::ResourceLifecycle::eValidUntilPresent),
     };
     return streamline::host.set_tag_for_frame(streamline::Frame(frame), sl::ViewportHandle(0u), tags.data(), static_cast<uint32_t>(tags.size()), nullptr);
@@ -243,7 +243,7 @@ struct Generator {
     dlss_g_options.mvecBufferFormat = static_cast<uint32_t>(wanted.motion);
     dlss_g_options.depthBufferFormat = static_cast<uint32_t>(wanted.depth);
     dlss_g_options.hudLessBufferFormat = static_cast<uint32_t>(wanted.color);
-    dlss_g_options.uiBufferFormat = static_cast<uint32_t>(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    dlss_g_options.uiBufferFormat = static_cast<uint32_t>(DXGI_FORMAT_R16_FLOAT);
     dlss_g_options.onErrorCallback = OnApiError;
     dlss_g_options.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     streamline::Check(set_options(sl::ViewportHandle(0u), dlss_g_options), "Set DLSS Frame Generation's options");
@@ -342,7 +342,7 @@ struct Generator {
             sl::ResourceTag(&depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &render),
             sl::ResourceTag(&motion, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &render),
             sl::ResourceTag(&image, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &display),
-            sl::ResourceTag(&ui_image, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent, &display),
+            sl::ResourceTag(&ui_image, sl::kBufferTypeUIAlpha, sl::ResourceLifecycle::eValidUntilPresent, &display),
         };
         streamline::Check(streamline::host.set_tag_for_frame(streamline::Frame(frame), sl::ViewportHandle(0u), tags.data(), static_cast<uint32_t>(tags.size()), nullptr), "Tag the frame's textures for Streamline");
         next.render_width = scene->width;

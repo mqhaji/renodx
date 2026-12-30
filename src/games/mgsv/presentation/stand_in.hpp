@@ -568,8 +568,8 @@ class StandIn final : public IDXGISwapChain4 {
     std::shared_ptr<rendering::SharedTexture> exported_ui;
     if (startup_mode.load(std::memory_order_acquire) == 2u) {
       D3D11_TEXTURE2D_DESC ui_description = frame_description;
-      // Four 16-bit channels: NVIDIA asks for more precision in alpha than 10:10:10:2 has.
-      ui_description.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+      // Single 16-bit alpha channel (kBufferTypeUIAlpha): NVIDIA asks for more precision in alpha than 10:10:10:2 has and reconstructs UI color from the back buffer and HUD-less image.
+      ui_description.Format = DXGI_FORMAT_R16_FLOAT;
       Check(device11->CreateTexture2D(&ui_description, nullptr, &created_ui), "Create the UI image");
       exported_ui = rendering::ExportTexture(created_ui.Get());
       if (exported_ui == nullptr) throw std::runtime_error("Export the UI image failed");
