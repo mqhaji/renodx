@@ -53,7 +53,7 @@ Looks that passed their checks but were left to be judged in play:
 Decisions later work needs:
 
 - **SHaRC** for stage 8, whose license has to be accepted first.
-- **A newer DLSS SDK** for Ray Reconstruction, which is a submodule change. Preset K is now the default upscaler model instead of deprecated Preset F.
+- **A newer DLSS SDK** for Ray Reconstruction, which is a submodule change. The upscaler's default model is chosen again with it: NVIDIA's guide marks Preset F, the mod's default, as deprecated.
 - **The red beacons** on roofs and chimneys. A real flashing one peaks at 32.5 cd (FAA type L-810(F)); the game's are a few glow sprites that pulse slowly at a fixed brightness on the screen and light nothing. Changing them would change their look, not fix a fault.
 - **A manual tool for light positions.** Some lamps are not where their fixtures are (a Mother Base floodlight's light sits about 0.35 units above its glass), so fog and soft shadows show the light beside the lamp.
 

@@ -18,7 +18,7 @@ SDK files and versions are in the [FSR guide](fsr/README.md), and the device, qu
 | Control | Behavior | Default |
 |---|---|---|
 | Temporal Reconstruction | Off (the game's FXAA), Analytical TAA, FSR, NVIDIA DLSS | FSR |
-| DLSS Model | Presets E, F and J to M, where the DLL supports them (Streamline no longer offers A to D). An unavailable one falls back to Preset K | K |
+| DLSS Model | Presets E, F and J to M, where the DLL supports them (Streamline no longer offers A to D). An unavailable one falls back to the DLL's default | F |
 | Upscaling Quality | Auto, Native, Quality, Balance, Performance, Ultra Performance; for FSR and DLSS on the supported executable | Auto |
 | TAA Clip Tightness | From broad history bounds to a tighter cross-shaped neighborhood | `0.50` |
 | TAA History Clip Strength | How strongly history is held to the current colors | `1.00` |
@@ -162,7 +162,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 - **Our motion encoding, because rounding was visible.** Slow characters wobbled, clearest on the idle character of the title screen. The two causes were the 8-bit encoding and single-precision previous positions; both fixes are needed.
 - **No motion vectors for particles, rain or grass.** A prototype redrew every particle draw into the motion image. Upscaled and generated frames measured the same with and without it, in rain and with flies, and it cost far more than it could give back.
 - **No reactive masks or sharpening; explicit exposure texture for post-scene exposure.** Both DLSS and FSR receive the shared 1x1 `R32_FLOAT` exposure texture (`true_exposure / SCENE_SCALE` while post-scene exposure is active, `1.0` otherwise) with automatic exposure off and pre-exposure `1.0`, and output encoding multiplies by that same factor once. FSR automatic exposure and `preExposure`-only were tested and dropped because the explicit exposure texture matched closer with less chroma shift. Rain and particles hold up without reactive masks, which stay an option for later.
-- **DLSS model K by default**, replacing deprecated Preset F. The FSR version is AMD's choice.
+- **DLSS model F by default**, for speed. NVIDIA marks it as deprecated, so choose again when the DLLs are updated; Preset K is avoided as the default because it dims peak HDR highlights compared to L and M. The FSR version is AMD's choice.
 - **The D3D12 work does not overlap the game's.** Running the depth and stencil copies beside it needs an explicit D3D11 flush that costs more than the overlap gains.
 - **Dropped:** separate jitter scales, other motion signs and sampling with jitter off, which served only to find the two causes above.
 
@@ -177,7 +177,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 
 Follow the [build notes](../README.md#build-and-deploy). These cover reconstruction; the [lighting guide](../lighting/indirect/README.md#build-and-gameplay-checks) covers its history and filtering.
 
-1. Fresh defaults are FSR, Auto and DLSS K. Presets do not change reconstruction, and Off restores FXAA and the projection without a shift.
+1. Fresh defaults are FSR, Auto and DLSS F. Presets do not change reconstruction, and Off restores FXAA and the projection without a shift.
 2. With TAA or FSR, and Frame Generation Off or on AMD FSR, Streamline is not loaded.
 3. Compare still detail, characters, hair, foliage, wires, camera motion, binoculars, cuts, menus, fog, rain, bright moving lights, skin, depth of field, motion blur and night vision. Tell wobble apart from ghost trails.
 4. Go through every method, quality and DLSS model, and start once with DLSS Auto saved. Cancel a switch, remove a DLL, resize the window, load a save.
