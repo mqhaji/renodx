@@ -239,7 +239,7 @@ struct Generator {
       }
       if (!wanted) return;
 
-      const auto lens = reconstruction::fsr::GetLens(scene->camera);
+      const auto lens = rendering::camera_state::GetLens(scene->camera);
       const auto step = history.Advance(scene->camera);
       if (step.restart != nullptr && views != 0u && ++logged_resets <= 64u) {
         reshade::log::message(reshade::log::level::info,

@@ -48,6 +48,7 @@
 #include "output/ui_compose.hpp"
 #include "pacing.hpp"
 #include "reflex.hpp"
+#include "xess.hpp"
 
 // Frame generation runs inside a D3D12 swap chain's Present, and a window takes
 // one flip swap chain. So the game does not get a DXGI swap chain: a hook on
@@ -241,6 +242,7 @@ class StandIn final : public IDXGISwapChain4 {
           // Each generator ignores the call while it has no swap chain.
           fsr_generator.Frame(device12.Get(), commands.Get(), output.Get(), scene, hud_less12.Get(), color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
           dlss_generator.Frame(output.Get(), submitted_frame, scene, hud_less12.Get(), ui12.Get());
+          xess_generator.Frame(output.Get(), submitted_frame, scene, hud_less12.Get());
           auto* const target = back_buffers[output->GetCurrentBackBufferIndex()].Get();
           rendering::d3d12_compute::Transition(commands.Get(), target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
           rendering::d3d12_compute::Transition(commands.Get(), frame12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -271,9 +273,11 @@ class StandIn final : public IDXGISwapChain4 {
     if (shown == nullptr) return S_OK;
     // Without vertical sync, tearing is what lets a variable refresh rate display follow the frames.
     const bool tear = sync_interval == 0u && (output_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0u;
-    const UINT present_interval = (dlss_generator.started && sync_interval > 1u ? 1u : sync_interval);
+    const UINT present_interval = ((dlss_generator.started || xess_generator.started) && sync_interval > 1u ? 1u : sync_interval);
     reflex::MarkPresent(sl::PCLMarker::ePresentStart, submitted_frame);
+    xess_generator.MarkPresent(XELL_PRESENT_START);
     const HRESULT result = shown->Present(present_interval, tear ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u);
+    xess_generator.MarkPresent(XELL_PRESENT_END);
     reflex::MarkPresent(sl::PCLMarker::ePresentEnd, submitted_frame);
     if (!shown_d3d12) return result;
     {
@@ -283,6 +287,7 @@ class StandIn final : public IDXGISwapChain4 {
         return S_OK;
       }
       dlss_generator.Presented(queue.Get());
+      xess_generator.Presented();
       // A generator reads the scene's textures and the frame without the UI
       // inside the swap chain's Present: AMD's on this queue, Streamline's
       // while it keeps this queue waiting. The next frame's D3D11 work draws
@@ -345,6 +350,7 @@ class StandIn final : public IDXGISwapChain4 {
       // A generator is made for one output size; the next scene starts it again.
       fsr_generator.Stop(output.Get());
       dlss_generator.Stop();
+      xess_generator.Stop();
       CreateFrame();
       // The game holds no reference to the output's buffers; only these did.
       back_buffers.clear();
@@ -566,7 +572,7 @@ class StandIn final : public IDXGISwapChain4 {
     if (exported_hud_less == nullptr) throw std::runtime_error("Export the frame without the UI failed");
     Microsoft::WRL::ComPtr<ID3D11Texture2D> created_ui;
     std::shared_ptr<rendering::SharedTexture> exported_ui;
-    if (startup_mode.load(std::memory_order_acquire) == 2u) {
+    if (startup_provider.load(std::memory_order_acquire) == Provider::NVIDIA_DLSS) {
       D3D11_TEXTURE2D_DESC ui_description = frame_description;
       // Single 16-bit alpha channel (kBufferTypeUIAlpha): NVIDIA asks for more precision in alpha than 10:10:10:2 has and reconstructs UI color from the back buffer and HUD-less image.
       ui_description.Format = DXGI_FORMAT_R16_FLOAT;
@@ -610,7 +616,7 @@ class StandIn final : public IDXGISwapChain4 {
         // A separate queue: a present never waits behind the frame's compute work.
         const D3D12_COMMAND_QUEUE_DESC queue_description = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
         Microsoft::WRL::ComPtr<ID3D12CommandQueue> created_queue;
-        if (startup_mode.load(std::memory_order_acquire) == 2u) {
+        if (startup_provider.load(std::memory_order_acquire) == Provider::NVIDIA_DLSS) {
           // Streamline has to see the creation of the queue its swap chain presents on.
           try {
             created_queue = dlss_generator.CreateQueue(device12.Get(), queue_description);
@@ -651,8 +657,10 @@ class StandIn final : public IDXGISwapChain4 {
       try {
         if (dlss_generator.started) {
           output = dlss_generator.CreateSwapChain(factory.Get(), description.OutputWindow, output_description);
-        } else if (startup_mode.load(std::memory_order_acquire) == 1u) {
+        } else if (startup_provider.load(std::memory_order_acquire) == Provider::AMD_FSR) {
           output = fsr_generator.CreateSwapChain(factory.Get(), queue.Get(), description.OutputWindow, output_description);
+        } else if (startup_provider.load(std::memory_order_acquire) == Provider::INTEL_XESS) {
+          output = xess_generator.CreateSwapChain(device12.Get(), factory.Get(), queue.Get(), description.OutputWindow, output_description);
         }
       } catch (const std::exception& error) {
         dlss_generator.Shutdown();
@@ -677,6 +685,8 @@ class StandIn final : public IDXGISwapChain4 {
       kind = "AMD's FSR";
     } else if (d3d12 && dlss_generator.started) {
       kind = "Streamline's";
+    } else if (d3d12 && xess_generator.started) {
+      kind = "Intel's XeSS";
     } else if (d3d12) {
       kind = "a D3D12";
     }
@@ -696,6 +706,7 @@ class StandIn final : public IDXGISwapChain4 {
       reshade::log::message(reshade::log::level::warning, (std::string("MgsvPresent: ") + error.what() + " while the output swap chain was released.").c_str());
     }
     dlss_generator.Stop();
+    xess_generator.Stop();
     back_buffers.clear();
     back_buffer11.Reset();
     frame12.Reset();
@@ -703,9 +714,10 @@ class StandIn final : public IDXGISwapChain4 {
     ui12.Reset();
     output.Reset();
     output_d3d12 = false;
-    // Frame generation releases Streamline after its swap chain and before the
-    // device.
+    // Frame generation releases Streamline and XeSS-FG/XeLL after the swap
+    // chain and before the device.
     dlss_generator.Shutdown();
+    xess_generator.Shutdown();
     // D3D11 destroys its flip swap chain only at a flush, and the window takes
     // another swap chain only after that.
     context11->Flush();
@@ -748,9 +760,10 @@ class StandIn final : public IDXGISwapChain4 {
   Microsoft::WRL::ComPtr<ID3D12Resource> ui12;
   // The queue's fence value after its last use of the textures D3D11 draws into.
   uint64_t last_use = renodx::utils::gpu_fence::NO_SIGNAL;
-  // The one `startup_mode` names gets the output swap chain; the other idles.
+  // The one `startup_provider` names gets the output swap chain; the others idle.
   fsr::Generator fsr_generator;
   dlss::Generator dlss_generator;
+  xess::Generator xess_generator;
 };
 
 struct Hook {
@@ -766,7 +779,7 @@ static HRESULT STDMETHODCALLTYPE HookCreateSwapChain(IDXGIFactory* factory, IUnk
   calls_in_flight.fetch_add(1u, std::memory_order_acq_rel);
   bool replaced = false;
   Microsoft::WRL::ComPtr<ID3D11Device> device11;
-  if (startup_mode.load(std::memory_order_acquire) != 0u && device != nullptr && description != nullptr && swapchain != nullptr
+  if (startup_provider.load(std::memory_order_acquire) != Provider::OFF && device != nullptr && description != nullptr && swapchain != nullptr
       && description->Windowed != FALSE && (description->BufferUsage & DXGI_USAGE_RENDER_TARGET_OUTPUT) != 0u
       && SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device11))) && !stand_in_exists.exchange(true, std::memory_order_acq_rel)) {
     try {
@@ -844,7 +857,7 @@ inline void Use(DWORD fdw_reason) {
   static bool registered = false;
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
-      if (startup_mode.load(std::memory_order_acquire) == 0u) return;
+      if (startup_provider.load(std::memory_order_acquire) == Provider::OFF) return;
       reshade::register_event<reshade::addon_event::init_device>(internal::OnInitDevice);
       registered = true;
       break;

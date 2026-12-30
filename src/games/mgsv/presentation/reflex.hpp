@@ -55,7 +55,7 @@ inline constexpr const char* NO_NVIDIA = "NVIDIA Reflex needs an NVIDIA GPU and 
 // Whether DLSS Frame Generation keeps Reflex on now, which grays the setting:
 // Streamline's generator needs it.
 inline bool KeptOn() {
-  return startup_mode.load(std::memory_order_acquire) == 2u && generate.load(std::memory_order_relaxed)
+  return startup_provider.load(std::memory_order_acquire) == Provider::NVIDIA_DLSS && generate.load(std::memory_order_relaxed)
          && unavailable_reason.load(std::memory_order_acquire) == nullptr;
 }
 
@@ -310,11 +310,12 @@ inline bool RanFor(uint32_t frame) {
 // Why the setting has no effect, for the menu; nullptr while it has.
 inline const char* UnavailableReason() {
   if (const char* reason = internal::failure.load(std::memory_order_acquire); reason != nullptr) return reason;
-  const uint32_t started = startup_mode.load(std::memory_order_acquire);
-  if (started == 1u) return "NVIDIA Reflex does not run with AMD FSR frame generation. Set Frame Generation to Off or NVIDIA DLSS, then restart the game.";
+  const Provider started = startup_provider.load(std::memory_order_acquire);
+  if (started == Provider::AMD_FSR) return "NVIDIA Reflex does not run with AMD FSR frame generation. Set Frame Generation to Off or NVIDIA DLSS, then restart the game.";
+  if (started == Provider::INTEL_XESS) return "NVIDIA Reflex does not run with Intel XeSS frame generation (Intel XeLL is used instead). Set Frame Generation to Off or NVIDIA DLSS, then restart the game.";
   if (!engine::game_frame::Installed()) return "NVIDIA Reflex needs the engine's frame hooks, which are not installed. Check ReShade.log for the reason.";
   const std::shared_lock lock(internal::state.mutex);
-  if (started == 2u && internal::state.backend != internal::Backend::STREAMLINE) return "NVIDIA Reflex runs through Streamline, which is not running. Check ReShade.log for the reason.";
+  if (started == Provider::NVIDIA_DLSS && internal::state.backend != internal::Backend::STREAMLINE) return "NVIDIA Reflex runs through Streamline, which is not running. Check ReShade.log for the reason.";
   if (!internal::state.low_latency_available) return "This GPU or driver does not run NVIDIA Reflex.";
   return nullptr;
 }
@@ -348,7 +349,7 @@ inline void MarkPresent(sl::PCLMarker marker, uint32_t frame) {
 // When the game presents through its D3D11 device, which happens when it
 // starts without frame generation. Repeated calls are harmless.
 inline void UseDevice(ID3D11Device* device) {
-  if (startup_mode.load(std::memory_order_acquire) != 0u) return;
+  if (startup_provider.load(std::memory_order_acquire) != Provider::OFF) return;
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.backend != internal::Backend::NONE) return;
   internal::state.backend = internal::Backend::NVAPI;

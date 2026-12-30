@@ -217,6 +217,27 @@ inline Pose GetPose(const CameraFrame& camera) {
   return pose;
 }
 
+// Camera clip distances and vertical field of view recovered from MGSV's
+// reverse-Z projection for reconstruction and frame generation SDKs.
+struct Lens {
+  float near_distance = 0.1f;
+  float far_distance = 4000.f;
+  float vertical_fov = 0.f;
+};
+
+inline Lens GetLens(const CameraFrame& camera) {
+  Lens lens = {.vertical_fov = 2.f * std::atan(std::abs(camera.device_to_view_depth[3]))};
+  const float depth_x = camera.device_to_view_depth[0];
+  const float depth_y = camera.device_to_view_depth[1];
+  const float near_distance = depth_y / (1.f - depth_x);
+  const float far_distance = -depth_y / depth_x;
+  if (std::isfinite(near_distance) && std::isfinite(far_distance) && near_distance > 0.f && far_distance > near_distance) {
+    lens.near_distance = near_distance;
+    lens.far_distance = far_distance;
+  }
+  return lens;
+}
+
 inline std::array<float, 16> ToRowMajorFloatArray(const Matrix4d& matrix) {
   std::array<float, 16> result = {};
   for (uint32_t row = 0u; row < 4u; ++row) {

@@ -47,7 +47,7 @@ struct ShaderInjectData {
   float frame_generation;  // Total frames presented per game frame: 1 while off, 2+ while frame generation runs.
 
   // Temporal Anti-Aliasing.
-  float reconstruction_mode;  // 0 = Off, 1 = Analytical TAA, 2 = FSR, 3 = NVIDIA DLSS.
+  float reconstruction_mode;  // 0 = Off, > 0 = Active temporal mode (2 = TAA, 3 = FSR, 4 = DLSS, 5 = XeSS).
 
   float swap_chain_output_preset;
 

@@ -47,6 +47,7 @@
 #include "presented_scene.hpp"
 #include "resolution.hpp"
 #include "state.hpp"
+#include "xess/runtime.hpp"
 
 namespace mgsv::reconstruction::dispatch {
 
@@ -76,10 +77,15 @@ inline bool IsForeignDevice(reshade::api::device* device) {
   return runtime_device != nullptr && runtime_device != device;
 }
 
-inline void ResetTemporalStateWithPublicationLocked(const char* reason) {
+inline void InvalidateAllHistories(const char* reason) {
   analytical::InvalidateHistory(reason);
   dlss::InvalidateHistory();
   fsr::InvalidateHistory();
+  xess::InvalidateHistory();
+}
+
+inline void ResetTemporalStateWithPublicationLocked(const char* reason) {
+  InvalidateAllHistories(reason);
   dx12::runtime.depth_history_valid = false;
   rendering::camera_state::InvalidateLocked();
   rendering::camera_state::ResetMatrixHistoryLocked();
@@ -97,6 +103,7 @@ inline void Destroy(reshade::api::device* device) {
   analytical::Destroy(device);
   dlss::Destroy(device);
   fsr::Destroy();
+  xess::Destroy();
   dx12::Destroy();
   rendering::d3d12_bridge::Destroy();
   output_size::Reset(true);
@@ -121,6 +128,9 @@ inline void ReleaseInactiveResources(reshade::api::device* device, state::Tempor
     if (!dlss::ReleaseFeatureResources()) {
       throw std::runtime_error("NVIDIA DLSS feature release failed");
     }
+  }
+  if (mode != state::TemporalMode::INTEL_XESS) {
+    xess::ReleaseContext();
   }
 }
 
@@ -226,9 +236,7 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
       dx12::probe_state.active_code = std::move(update.code);
       // Different inputs start fresh method history. The scene, camera sample
       // and resources are kept.
-      analytical::InvalidateHistory("probe reconstruction inputs changed");
-      dlss::InvalidateHistory();
-      fsr::InvalidateHistory();
+      InvalidateAllHistories("probe reconstruction inputs changed");
       {
         const std::unique_lock lock(dx12::probe_state.mutex);
         auto& status = dx12::probe_state.status;
@@ -256,9 +264,7 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
     }
   }
   if (!inputs.camera.camera_reprojection_valid) {
-    analytical::InvalidateHistory("scene history is not consecutive");
-    dlss::InvalidateHistory();
-    fsr::InvalidateHistory();
+    InvalidateAllHistories("scene history is not consecutive");
   }
   const auto previous_compute_state = mgsv::rendering::d3d11_compute_state::Capture(inputs.cmd_list);
   inputs.cmd_list->barrier(
@@ -276,6 +282,8 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
       case state::TemporalMode::ANALYTICAL_TAA: succeeded = analytical::Dispatch(inputs); break;
       case state::TemporalMode::AMD_FSR:        succeeded = fsr::Dispatch(inputs); break;
       case state::TemporalMode::NVIDIA_DLSS:    succeeded = dlss::Dispatch(inputs); break;
+      case state::TemporalMode::INTEL_XESS:     succeeded = xess::Dispatch(inputs); break;
+      case state::TemporalMode::AUTO:
       case state::TemporalMode::OFF:            break;
     }
   } catch (const std::exception& error) {
@@ -284,14 +292,13 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
       logging::Warn("D3D12 reconstruction failed: ", error.what());
     }
     // An SDK may have changed its internal state while recording the discarded
-    // work, so its history cannot be trusted. DLSS and FSR are turned off at
-    // the next Present instead of reusing it.
-    if (state::GetTemporalMode() == state::TemporalMode::NVIDIA_DLSS) {
-      dlss::QueueFatalFailure();
-    } else if (state::GetTemporalMode() == state::TemporalMode::AMD_FSR) {
-      // FSR then reports itself unavailable, and the next settings
-      // transition selects Off and shows the reason.
-      fsr::runtime_failed.store(true, std::memory_order_release);
+    // work, so its history cannot be trusted. Failed SDKs are disabled at the
+    // next Present instead of reusing stale history.
+    switch (state::GetTemporalMode()) {
+      case state::TemporalMode::NVIDIA_DLSS: dlss::QueueFatalFailure(); break;
+      case state::TemporalMode::AMD_FSR:     fsr::runtime_failed.store(true, std::memory_order_release); break;
+      case state::TemporalMode::INTEL_XESS:  xess::runtime_failed.store(true, std::memory_order_release); break;
+      default:                               break;
     }
     succeeded = false;
   }
@@ -303,9 +310,7 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
   if (!succeeded) {
     // An SDK evaluation may have changed its history before output validation
     // failed. Its next evaluation must start fresh history.
-    analytical::InvalidateHistory("reconstruction output was not installed");
-    dlss::InvalidateHistory();
-    fsr::InvalidateHistory();
+    InvalidateAllHistories("reconstruction output was not installed");
     return false;
   }
 
@@ -484,9 +489,7 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
             }
             if (scene->fill_only) {
               // The next reconstruction must not continue history across this scene.
-              analytical::InvalidateHistory("a scene was filled without reconstruction");
-              dlss::InvalidateHistory();
-              fsr::InvalidateHistory();
+              InvalidateAllHistories("a scene was filled without reconstruction");
             }
             if (scene->post_output != nullptr) {
               if (reconstructs) {

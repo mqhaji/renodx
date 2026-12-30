@@ -254,8 +254,7 @@ inline void OnBindTargets(reshade::api::command_list* command_list, uint32_t cou
 // renderer's draws, such as the UI, share the scene's targets.
 inline void Apply(reshade::api::command_list* command_list, CommandListData* data) {
   float bias = 0.f;
-  const auto mode = state::GetTemporalMode();
-  if ((mode == state::TemporalMode::AMD_FSR || mode == state::TemporalMode::NVIDIA_DLSS)
+  if (state::SupportsUpscaling(state::GetTemporalMode())
       && !resolution::failed.load(std::memory_order_acquire)) {
     bias = resolution::mip_bias.load(std::memory_order_acquire);
   }

@@ -13,15 +13,31 @@
 
 #include "../rendering/camera_state.hpp"
 
-// What the two frame generators (fsr.hpp and dlss.hpp) share: the settings they
-// read, the note for the menu when no frames are generated, and the rule for
-// when a generator's history starts again.
+// What the frame generators (fsr.hpp, dlss.hpp, and xess.hpp) share: the
+// settings they read, the note for the menu when no frames are generated, and
+// the rule for when a generator's history starts again.
 namespace mgsv::presentation {
 
-// FrameGenerationMode as it was at startup: 0 for none, 1 for AMD FSR, 2 for
-// NVIDIA DLSS. Set once, before the game creates its swap chain: the game keeps
-// the swap chain it was given, and that swap chain keeps its generator.
-inline std::atomic<uint32_t> startup_mode = 0u;
+enum class Provider : uint32_t {
+  OFF = 0u,
+  AMD_FSR = 1u,
+  NVIDIA_DLSS = 2u,
+  INTEL_XESS = 3u,
+};
+
+inline Provider NormalizeProvider(float value) {
+  switch (static_cast<uint32_t>(value)) {
+    case static_cast<uint32_t>(Provider::AMD_FSR):     return Provider::AMD_FSR;
+    case static_cast<uint32_t>(Provider::NVIDIA_DLSS): return Provider::NVIDIA_DLSS;
+    case static_cast<uint32_t>(Provider::INTEL_XESS):  return Provider::INTEL_XESS;
+    default:                                            return Provider::OFF;
+  }
+}
+
+// FrameGenerationMode as it was at startup. Set once, before the game creates
+// its swap chain: the game keeps the swap chain it was given, and that swap
+// chain keeps its generator.
+inline std::atomic<Provider> startup_provider = Provider::OFF;
 
 // Whether the settings ask for generated frames now, read at each Present.
 inline std::atomic<bool> generate = false;

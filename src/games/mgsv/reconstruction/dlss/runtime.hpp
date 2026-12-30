@@ -33,6 +33,7 @@
 #include "../d3d12.hpp"
 #include "../frame_inputs.hpp"
 #include "../logging.hpp"
+#include "../provider_utils.hpp"
 #include "../resolution.hpp"
 #include "model.hpp"
 #include "sdk/streamline/include/sl.h"
@@ -298,12 +299,8 @@ inline bool ProbeDevice(reshade::api::device* device) {
   resources.probed_device = native_device;
   resources.probe_complete = true;
 
-  const auto& directory = fsr::GetDllDirectory();
-  const bool installed = !directory.empty() && std::ranges::all_of(std::initializer_list<const wchar_t*>{L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"nvngx_dlss.dll"}, [&directory](const wchar_t* file) {
-    std::error_code error;
-    return std::filesystem::is_regular_file(directory / file, error);
-  });
-  if (!installed) {
+  const auto& directory = providers::GetDllDirectory();
+  if (!providers::HasRequiredDlls({L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"nvngx_dlss.dll"})) {
     availability.store(Availability::DLL_MISSING, std::memory_order_release);
     return false;
   }

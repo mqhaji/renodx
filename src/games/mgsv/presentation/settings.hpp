@@ -11,22 +11,20 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
-#include <initializer_list>
-#include <system_error>
 #include <utility>
 
 #include <deps/imgui/imgui.h>
 
 #include "../../../utils/settings.hpp"
-#include "../reconstruction/fsr/runtime.hpp"
+#include "../reconstruction/provider_utils.hpp"
 #include "../reconstruction/runtime.hpp"
 #include "../reconstruction/state.hpp"
 #include "dlss.hpp"
 #include "fsr.hpp"
 #include "generation.hpp"
 #include "reflex.hpp"
+#include "xess.hpp"
 
 // The Frame Generation and NVIDIA Reflex settings. The generator is stored
 // outside the presets and read at startup, because the game's swap chain is
@@ -43,33 +41,33 @@ struct Settings {
   renodx::utils::settings::Setting* mode_setting = nullptr;
 };
 
-// Why the selected mode (1 for AMD FSR, 2 for NVIDIA DLSS) generates no
-// frames, or nullptr.
-inline const char* UnavailableReason(uint32_t mode) {
-  const uint32_t started = startup_mode.load(std::memory_order_acquire);
-  if (started == 0u) return "Restart the game to start Frame Generation.";
-  if (mode != started) return "Restart the game to change the generator.";
-  static const std::array<bool, 2> INSTALLED = [] {
-    const auto installed = [](std::initializer_list<const wchar_t*> files) {
-      return std::ranges::all_of(files, [](const wchar_t* file) {
-        std::error_code error;
-        return std::filesystem::is_regular_file(reconstruction::fsr::GetDllDirectory() / file, error);
-      });
-    };
-    return std::array<bool, 2>{
-        installed({L"amd_fidelityfx_framegeneration_dx12.dll"}),
-        installed({L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss_g.dll", L"sl.reflex.dll", L"sl.pcl.dll", L"nvngx_dlssg.dll"}),
-    };
-  }();
-  if (!INSTALLED[mode - 1u]) {
-    return (mode == 1u
-                ? "Add amd_fidelityfx_framegeneration_dx12.dll from AMD's FSR SDK beside mgsvtpp.exe, then restart the game."
-                : "Add sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll and nvngx_dlssg.dll from NVIDIA's Streamline SDK beside mgsvtpp.exe, then restart the game.");
+// Why the selected provider generates no frames, or nullptr.
+inline const char* UnavailableReason(Provider provider) {
+  const Provider started = startup_provider.load(std::memory_order_acquire);
+  if (started == Provider::OFF) return "Restart the game to start Frame Generation.";
+  if (provider != started) return "Restart the game to change the generator.";
+  static const std::array<bool, 3> INSTALLED = {
+      reconstruction::providers::HasRequiredDlls({L"amd_fidelityfx_framegeneration_dx12.dll"}),
+      reconstruction::providers::HasRequiredDlls({L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss_g.dll", L"sl.reflex.dll", L"sl.pcl.dll", L"nvngx_dlssg.dll"}),
+      reconstruction::providers::HasRequiredDlls({L"libxess_fg.dll", L"libxell.dll"}),
+  };
+  const auto index = static_cast<size_t>(provider) - 1u;
+  if (index < INSTALLED.size() && !INSTALLED[index]) {
+    switch (provider) {
+      case Provider::AMD_FSR:
+        return "Add amd_fidelityfx_framegeneration_dx12.dll from AMD's FSR SDK beside mgsvtpp.exe, then restart the game.";
+      case Provider::NVIDIA_DLSS:
+        return "Add sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll and nvngx_dlssg.dll from NVIDIA's Streamline SDK beside mgsvtpp.exe, then restart the game.";
+      case Provider::INTEL_XESS:
+        return "Add libxess_fg.dll and libxell.dll from Intel's XeSS SDK beside mgsvtpp.exe, then restart the game.";
+      default:
+        break;
+    }
   }
   if (const char* reason = unavailable_reason.load(std::memory_order_acquire); reason != nullptr) return reason;
   // DLSS Frame Generation generates only while Reflex runs.
-  if (const char* reason = reflex::UnavailableReason(); mode == 2u && reason != nullptr) return reason;
-  if (!reconstruction::state::IsEnabled()) return "Frame Generation needs the scene's motion: select TAA, FSR or DLSS under Temporal Anti-Aliasing.";
+  if (const char* reason = reflex::UnavailableReason(); provider == Provider::NVIDIA_DLSS && reason != nullptr) return reason;
+  if (!reconstruction::state::IsEnabled()) return "Frame Generation needs the scene's motion: select Auto, TAA, FSR, DLSS or XeSS under Temporal Anti-Aliasing.";
   return nullptr;
 }
 
@@ -120,8 +118,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .default_value = 0.f,
       .label = "Frame Generation",
       .section = "Frame Generation",
-      .tooltip = "Shows generated frames between the game's frames. Starting it or changing the generator takes a restart of the game; after that it can be turned off and on while the game runs. NVIDIA DLSS also turns on NVIDIA Reflex, which shortens the time from input to display.",
-      .labels = {"Off", "AMD FSR", "NVIDIA DLSS"},
+      .tooltip = "Shows generated frames between the game's frames. Starting it or changing the generator takes a restart of the game; after that it can be turned off and on while the game runs. NVIDIA DLSS uses NVIDIA Reflex and Intel XeSS uses Intel XeLL to keep latency low.",
+      .labels = {"Off", "AMD FSR", "NVIDIA DLSS", "Intel XeSS"},
       .is_visible = [] { return false; },
   };
   auto* frames = new Setting{
@@ -131,7 +129,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
       .default_value = 0.f,
       .label = "Generated Frames",
       .section = "Frame Generation",
-      .tooltip = "How many frames DLSS shows for each of the game's. The GPU and its driver set the highest value; a setting above it gives that one.",
+      .tooltip = "How many frames DLSS or XeSS shows for each of the game's. The GPU and its driver set the highest value; a setting above it gives that one.",
       .labels = {"2x", "3x", "4x", "5x", "6x"},
       .is_visible = [] { return false; },
   };
@@ -184,17 +182,22 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
           .section = "Frame Generation",
           .on_draw = [settings_state] {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 0.2f, 0.2f, 1.f));
-            ImGui::TextWrapped("%s", UnavailableReason(static_cast<uint32_t>(settings_state->mode)));
+            ImGui::TextWrapped("%s", UnavailableReason(NormalizeProvider(settings_state->mode)));
             ImGui::PopStyleColor();
             return false; },
-          .is_visible = [settings_state] { return settings_state->mode != 0.f && UnavailableReason(static_cast<uint32_t>(settings_state->mode)) != nullptr; },
+          .is_visible = [settings_state] {
+            const Provider provider = NormalizeProvider(settings_state->mode);
+            return provider != Provider::OFF && UnavailableReason(provider) != nullptr; },
       },
       dlss_mode,
-      Dropdown(dlss_mode, [settings_state] { return settings_state->mode == 2.f; }),
+      Dropdown(dlss_mode, [settings_state] { return NormalizeProvider(settings_state->mode) == Provider::NVIDIA_DLSS; }),
       frames,
-      Dropdown(frames, [settings_state] { return settings_state->mode == 2.f && settings_state->dlss_mode != 2.f; }),
+      Dropdown(frames, [settings_state] {
+        const Provider provider = NormalizeProvider(settings_state->mode);
+        return (provider == Provider::NVIDIA_DLSS && settings_state->dlss_mode != 2.f)
+               || provider == Provider::INTEL_XESS; }),
       debug_view,
-      Dropdown(debug_view, [settings_state] { return settings_state->mode == 1.f && startup_mode.load(std::memory_order_acquire) == 1u; }),
+      Dropdown(debug_view, [settings_state] { return NormalizeProvider(settings_state->mode) == Provider::AMD_FSR && startup_provider.load(std::memory_order_acquire) == Provider::AMD_FSR; }),
       reflex_mode,
       reflex_dropdown,
       new Setting{
@@ -210,7 +213,8 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
           // Not when the Frame Generation note already says it.
           .is_visible = [settings_state] {
             const char* reason = reflex::UnavailableReason();
-            return reason != nullptr && reason != reflex::NO_NVIDIA && (settings_state->mode == 0.f || reason != UnavailableReason(static_cast<uint32_t>(settings_state->mode))); },
+            const Provider provider = NormalizeProvider(settings_state->mode);
+            return reason != nullptr && reason != reflex::NO_NVIDIA && (provider == Provider::OFF || reason != UnavailableReason(provider)); },
       },
   };
   // Outside the presets, and drawn above the preset selector.
@@ -223,8 +227,11 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, Settings
 
 // Called at each Present with the settings as they are now.
 inline void ApplySettings(const Settings& settings_state) {
-  generate.store(settings_state.mode != 0.f && static_cast<uint32_t>(settings_state.mode) == startup_mode.load(std::memory_order_relaxed), std::memory_order_relaxed);
-  dlss::generated_frames.store(static_cast<uint32_t>(settings_state.frames) + 1u, std::memory_order_relaxed);
+  const Provider selected = NormalizeProvider(settings_state.mode);
+  generate.store(selected != Provider::OFF && selected == startup_provider.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  const uint32_t requested_frames = static_cast<uint32_t>(settings_state.frames) + 1u;
+  dlss::generated_frames.store(requested_frames, std::memory_order_relaxed);
+  xess::generated_frames.store(requested_frames, std::memory_order_relaxed);
   dlss::generation_mode.store(static_cast<sl::DLSSGMode>(std::min(static_cast<uint32_t>(settings_state.dlss_mode), 2u) + 1u), std::memory_order_relaxed);
   reflex::wanted.store(static_cast<uint32_t>(settings_state.reflex), std::memory_order_relaxed);
   static constexpr std::array<uint32_t, 5> DEBUG_VIEWS = {0u, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_TEAR_LINES, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_RESET_INDICATORS, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_PACING_LINES, FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_VIEW};

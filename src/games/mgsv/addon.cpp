@@ -101,6 +101,7 @@
 #include "presentation/reflex.hpp"
 #include "presentation/settings.hpp"
 #include "presentation/stand_in.hpp"
+#include "presentation/xess.hpp"
 #include "reconstruction/d3d12.hpp"
 #include "reconstruction/dispatch.hpp"
 #include "reconstruction/input_capture.hpp"
@@ -108,6 +109,7 @@
 #include "reconstruction/output_size/resources.hpp"
 #include "reconstruction/output_size/runtime.hpp"
 #include "reconstruction/projection_jitter.hpp"
+#include "reconstruction/provider_utils.hpp"
 #include "reconstruction/resolution.hpp"
 #include "reconstruction/runtime.hpp"
 #include "reconstruction/scene_records.hpp"
@@ -174,6 +176,7 @@ void UpdateNativePresentation(reshade::api::swapchain* swapchain) {
         mgsv::engine::frame_state::Update();
       }
       mgsv::presentation::reflex::OnStage(stage, frame);
+      mgsv::presentation::xess::OnStage(stage, frame);
     });
     mgsv::reconstruction::logging::Info("native view ownership ready for selected presentation");
   } else {
@@ -187,6 +190,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   // from the start. Loading a library is not allowed during DllMain.
   const bool nrd_available = mgsv::rendering::denoising::LibraryAvailable();
   if (auto* device = swapchain->get_device(); device->get_api() == reshade::api::device_api::d3d11) {
+    mgsv::reconstruction::providers::DetectVendor(device);
     mgsv::rendering::d3d12_bridge::CheckShaderSupport(reinterpret_cast<ID3D11Device*>(device->get_native()));  // NOLINT(performance-no-int-to-ptr)
   }
   {
@@ -629,7 +633,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   if (fdw_reason == DLL_PROCESS_ATTACH) {
     mgsv::presentation::output::SyncOutputMode(&shader_injection, output_state);
     // The game creates its swap chain for the mode saved at startup.
-    mgsv::presentation::startup_mode.store(static_cast<uint32_t>(presentation_settings.mode), std::memory_order_release);
+    mgsv::presentation::startup_provider.store(mgsv::presentation::NormalizeProvider(presentation_settings.mode), std::memory_order_release);
   }
 
   if (fdw_reason == DLL_PROCESS_ATTACH) {
@@ -679,7 +683,17 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
             mgsv::presentation::dlss::show_only_interpolated.store(value >= 0.5f, std::memory_order_relaxed);
             return true;
           }
-          if (key != "FxTemporalReconstructionMode") return false;
+          // Not a saved setting: 1 shows only XeSS-FG interpolated frames.
+          if (key == "XefgShowOnlyInterpolated") {
+            mgsv::presentation::xess::show_only_interpolated.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
+          // Not a saved setting: 1 enables XeSS-FG UI composition, 0 uses UI interpolation.
+          if (key == "XefgUiComposition") {
+            mgsv::presentation::xess::ui_composition_enabled.store(value >= 0.5f, std::memory_order_relaxed);
+            return true;
+          }
+          if (key != "AntiAliasingMode") return false;
           const auto mode = reconstruction::state::NormalizeTemporalMode(value);
           const auto* option = reconstruction::transitions::FindTemporalModeOption(mode);
           if (option == nullptr || (option->unavailable_reason != nullptr && option->unavailable_reason() != nullptr)

@@ -1,13 +1,13 @@
 # Frame generation
 
-**Frame Generation** shows generated frames between the game's. AMD FSR Frame Generation runs through AMD's signed DLLs, and NVIDIA DLSS Frame Generation through NVIDIA's Streamline DLLs, one per session. The section also holds NVIDIA Reflex, which works without frame generation too.
+**Frame Generation** shows generated frames between the game's. AMD FSR Frame Generation runs through AMD's signed DLLs, NVIDIA DLSS Frame Generation through NVIDIA's Streamline DLLs, and Intel XeSS Frame Generation through Intel's XeSS-FG and XeLL DLLs, one per session. The section also holds NVIDIA Reflex, which works without frame generation too.
 
 ## Constraints
 
 - **Off at startup means the game's presentation.** The mod then installs no presentation hook.
 - **No GPU rules of the mod's own.** Whether frames are generated, and how many, is what Streamline and NVIDIA's DLLs report.
 - **No UI in the image the generator reads.** UI is what the 2D renderer draws into the finished image after the tone map: menus, the HUD, the iDroid, subtitles and binoculars, splash screens and the loading icon. A hook on that renderer (`engine/draw_2d.hpp`) gives each draw its object, so nothing else counts as UI. Screen fades, camera filters (damage, sleep, reflex, grenade shock) and weather on the lens are scene, even when drawn after the tone map. ReShade's effects are scene, and its overlay is UI.
-- **One history.** Both providers share the camera history (`generation.hpp`) and restart at the same [camera cuts](../reconstruction/README.md#how-a-scene-is-reconstructed) as the upscalers.
+- **One history.** All three providers share the camera history (`generation.hpp`) and restart at the same [camera cuts](../reconstruction/README.md#how-a-scene-is-reconstructed) as the upscalers.
 - **One Streamline.** The DLSS upscaler and DLSS Frame Generation share one instance (`reconstruction/dlss/streamline.hpp`) and the engine's frame numbers. The headers under `reconstruction/dlss/sdk/streamline` stay as released.
 - **Lighting histories count the game's frames**, not the presented ones: the lighting never runs on a generated frame.
 - **HDR10 and borderless.** HDR output is HDR10, since two providers refuse scRGB. Frame generation is supported in the borderless mode; the windowed modes only need to work.
@@ -23,13 +23,15 @@
 
 Take them from `bin/x64` of the [Streamline SDK 2.14.16 release](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), not from `bin/x64/development`. The upscaler [needs two more](../reconstruction/README.md#methods). NVIDIA asks for a GeForce RTX 40-series GPU or newer (50-series for more than one generated frame), Windows 10 version 2004 or newer, and hardware-accelerated GPU scheduling turned on in Windows' graphics settings.
 
+**Intel XeSS** needs `libxess_fg.dll` and `libxell.dll` from Intel's [XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) beside `mgsvtpp.exe` (dynamically loaded; minimal D3D12 headers and `license.txt` live in `reconstruction/xess/sdk/`). Works on Intel GPUs and non-Intel GPUs supporting Shader Model 6.4 (non-Intel GPUs support 2x / 1 generated frame).
+
 Select the provider and restart the game. A red note under the setting says what is missing, and `ReShade.log` records failures under `MgsvPresent`.
 
 ## Settings
 
 | Control | Key | Values | Default |
 |---|---|---|---|
-| Frame Generation | `FrameGenerationMode` | Off (0), AMD FSR (1), NVIDIA DLSS (2) | Off |
+| Frame Generation | `FrameGenerationMode` | Off (0), AMD FSR (1), NVIDIA DLSS (2), Intel XeSS (3) | Off |
 | DLSS Mode | `FrameGenerationDlssMode` | Fixed, Auto, Dynamic | Fixed |
 | Generated Frames | `FrameGenerationFrames` | 2x, 3x, 4x, 5x, 6x | 2x |
 | NVIDIA Reflex Low Latency | `FrameGenerationReflex` | Off, On, On + Boost | On |
@@ -43,7 +45,7 @@ These are saved outside the presets, so Preset Off and Reset All leave them as t
 - **NVIDIA Reflex** holds each frame's start until the GPU needs the frame, so less time passes between input and display. On + Boost also asks the driver to keep the GPU's clocks high. The control is hidden on other GPUs and grayed where the driver does not run Reflex.
   - Without frame generation it runs through NVAPI on the game's D3D11 device.
   - After a start with NVIDIA DLSS it runs through Streamline. While frames are generated `Off` is disabled, while `On` and `On + Boost` remain selectable because the generator requires Reflex active.
-  - It does not run after a start with AMD FSR, and a red note says so.
+  - It does not run after a start with AMD FSR or Intel XeSS (which uses Intel XeLL instead), and a red note says so.
 - **Debug View** draws AMD's marks, after a start with AMD FSR. Inputs shows what the generator reads and builds.
 
 ## How it works
@@ -66,6 +68,8 @@ The game's last pass, the [GammaControl port](output/GammaControl_0x1FF96E86.ps_
   - Where the finished frame differs from the image without the UI, as under additive UI or the overlay, alpha is at least the smallest nonzero value, so NVIDIA still finds it, and it rises where the frame is darker than that allows.
   - Because `color` stays non-negative, Streamline recovers the same premultiplied UI color from the finished frame and HUD-less image without storing RGB in a second four-channel buffer.
 
+- **Intel XeSS** uses `XEFG_SWAPCHAIN_UI_MODE_AUTO` with UI composition enabled (`XEFG_SWAPCHAIN_UI_COMPOSITION_STATE_ENABLED`) and passes the clean HUD-less buffer, keeping thin reticles (such as the binoculars crosshair) and HUD text sharp during fast pans.
+
 ### AMD FSR (`fsr.hpp`)
 
 AMD's contexts take one call at a time, so one mutex covers a whole Present, resize or release. A resize destroys the generator, after AMD's swap chain has finished the frames it holds, and the next scene creates one for the new size. The DLLs stay loaded until the process ends.
@@ -73,6 +77,10 @@ AMD's contexts take one call at a time, so one mutex covers a whole Present, res
 ### NVIDIA DLSS (`dlss.hpp`)
 
 Streamline starts when the stand-in creates its output. The presentation queue and swap chain are created through Streamline's objects, and every other call goes to D3D12's and DXGI's, as its manual hooking asks. Before the first `SetOptions`, the generator queries `numFramesToGenerateMax`, `bIsDynamicMFGSupported` and `minWidthOrHeight`. Generation pauses while the engine reports `loading` or `faded_out` (retaining resources), guards duplicate per-frame `set_constants` calls, and registers a non-blocking `onErrorCallback` to report async Present API errors. At each Present the mod gives Streamline the camera, each matrix transposed to its row-vector layout, and tags depth, motion and the image without the UI. Nothing is copied: Streamline reads the textures inside Present, and the queue waits on its fence before the D3D11 device may draw into them again. It shuts down after its swap chain is released, unless the upscaler still uses it; `sl.interposer.dll` stays loaded until the process ends.
+
+### Intel XeSS (`xess.hpp`)
+
+Dynamically loads `libxell.dll` and `libxess_fg.dll`. Creates XeLL first (enabling low-latency sleep and feeding all six required markers from `engine/game_frame.hpp` and `StandIn::Present`), creates XeSS-FG with inverted depth and connects XeLL, then wraps the swap chain with `xefgSwapChainD3D12InitFromSwapChainDesc`. Each Present passes row-major un-mirrored view/projection matrices, jitter, render-space motion scale, depth, motion vectors, and HUD-less color. Teardown releases the proxy swap chain and back buffers, destroys XeSS-FG first, and destroys XeLL second.
 
 ### Reflex (`reflex.hpp`)
 

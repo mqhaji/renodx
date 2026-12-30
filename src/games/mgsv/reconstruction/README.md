@@ -1,8 +1,8 @@
 # Temporal reconstruction
 
-Temporal reconstruction combines samples of several frames to smooth edges and recover detail. A small camera jitter changes which part of each pixel is sampled. Analytical TAA works at native resolution; FSR and NVIDIA DLSS also work from a lower render resolution. It runs before every post pass, so bloom, depth of field, motion blur, grading and UI work at output resolution on the reconstructed image. The post-processing passes the mod changes for that, depth of field and motion blur, are described here too.
+Temporal reconstruction combines samples of several frames to smooth edges and recover detail. A small camera jitter changes which part of each pixel is sampled. Analytical TAA works at native resolution; AMD FSR, NVIDIA DLSS and Intel XeSS also work from a lower render resolution. It runs before every post pass, so bloom, depth of field, motion blur, grading and UI work at output resolution on the reconstructed image. The post-processing passes the mod changes for that, depth of field and motion blur, are described here too.
 
-SDK files and versions are in the [FSR guide](fsr/README.md), and the device, queue and submission that all methods share are in the [architecture page](../docs/ARCHITECTURE.md#d3d12-bridge).
+SDK files and versions are in the [FSR guide](fsr/README.md), `dlss/sdk/streamline/`, and `xess/sdk/`, and the device, queue and submission that all methods share are in the [architecture page](../docs/ARCHITECTURE.md#d3d12-bridge).
 
 ## Constraints
 
@@ -17,19 +17,23 @@ SDK files and versions are in the [FSR guide](fsr/README.md), and the device, qu
 
 | Control | Behavior | Default |
 |---|---|---|
-| Temporal Reconstruction | Off (the game's FXAA), Analytical TAA, FSR, NVIDIA DLSS | FSR |
+| Temporal Reconstruction (`AntiAliasingMode`) | Off (the game's FXAA), Auto (Intel → XeSS, AMD → FSR, NVIDIA → DLSS), Analytical TAA, AMD FSR, NVIDIA DLSS, Intel XeSS | Auto |
 | DLSS Model | Presets E, F and J to M, where the DLL supports them (Streamline no longer offers A to D). An unavailable one falls back to the DLL's default | F |
-| Upscaling Quality | Auto, Native, Quality, Balance, Performance, Ultra Performance; for FSR and DLSS on the supported executable | Auto |
+| Upscaling Quality | Auto, Native, Quality, Balance, Performance, Ultra Performance; for FSR, DLSS and XeSS on the supported executable | Auto |
 | TAA Clip Tightness | From broad history bounds to a tighter cross-shaped neighborhood | `0.50` |
 | TAA History Clip Strength | How strongly history is held to the current colors | `1.00` |
 | TAA Current Frame Blend | The largest share of the current frame | `0.15` |
 | TAA Diagnostic View, Velocity View Range | Views of motion and color that do not change the calculation | Temporal Resolve, `8 px` |
 
-The TAA controls are in Temporal Anti-Aliasing (Advanced), collapsed by default. No setting is converted automatically.
+The TAA controls are in Temporal Anti-Aliasing (Advanced), collapsed by default. Renaming the key to `AntiAliasingMode` intentionally resets older `FxTemporalReconstructionMode` selections so adding `Auto` below `Off` does not shift previously chosen methods.
 
-**Auto** follows NVIDIA's [UI guidelines](https://github.com/NVIDIA/DLSS/blob/main/doc/RTX%20UI%20Developer%20Guidelines.pdf) by total output pixels, so ultrawide displays are included: Native below 1920x1080, Quality through 2560x1440, Performance through 3840x2160, Ultra Performance above. It does not measure the frame rate.
+**Auto (method).** Picks `NVIDIA DLSS` on NVIDIA, `AMD FSR` on AMD, and `Intel XeSS` on Intel, falling back across the remaining available SDKs and then `Analytical TAA` / `Off` when DLLs are missing or fail. `Auto` checks sidecar DLLs on disk without initializing Streamline unless DLSS is chosen.
 
-**Sizes.** DLSS queries its SDK for each quality's input size. FSR renders about 2/3, 1/1.7, 1/2 or 1/3 of each axis from Quality to Ultra Performance, rounded to even sizes. Both use `ceil(8 * (output width / render width)^2)` jitter phases, at least eight.
+**Auto (quality)** follows NVIDIA's [UI guidelines](https://github.com/NVIDIA/DLSS/blob/main/doc/RTX%20UI%20Developer%20Guidelines.pdf) by total output pixels, so ultrawide displays are included: Native below 1920x1080, Quality through 2560x1440, Performance through 3840x2160, Ultra Performance above. It does not measure the frame rate.
+
+**Sizes.** DLSS and XeSS query their SDKs for each quality's input size (rounded to even dimensions, since MGSV's render targets and camera checks require even sizes). FSR renders about 2/3, 1/1.7, 1/2 or 1/3 of each axis from Quality to Ultra Performance, rounded to even sizes. All three use `ceil(8 * (output width / render width)^2)` jitter phases, at least eight.
+
+**Intel XeSS (`xess/runtime.hpp`).** Requires `libxess.dll` from Intel's [XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) beside `mgsvtpp.exe` (dynamically loaded; minimal D3D12 headers and `license.txt` live in `reconstruction/xess/sdk/`). Uses inverted depth, linear HDR input, unjittered low-res motion vectors scaled to render pixels, and `post_scene_exposure_scale`.
 
 **The output size is the size the game asks to render at**, which follows its resolution setting, not the window. In the borderless mode the window stays at desktop size, and the game's last pass scales the result to fit it, centered and with its aspect ratio kept.
 
@@ -37,7 +41,7 @@ The TAA controls are in Temporal Anti-Aliasing (Advanced), collapsed by default.
 
 ### Texture detail
 
-FSR and DLSS add `log2(render width / output width) - 1` to the mip level of a surface's textures, the amount both SDKs' guides ask for. Native therefore adds -1. Off and TAA keep the game's bias. [mip_bias.hpp](mip_bias.hpp) decides what gets it:
+FSR, DLSS and XeSS add `log2(render width / output width) - 1` to the mip level of a surface's textures, the amount the SDK guides ask for. Native therefore adds -1. Off and TAA keep the game's bias. [mip_bias.hpp](mip_bias.hpp) decides what gets it:
 
 - **Samplers.** Each pixel shader is scanned once, at creation. Only samplers used at automatic levels alone get the bias. A level the shader chooses can stand for roughness or blur width, and Direct3D applies sampler bias even to `SampleLevel`, so a sampler that serves both kinds keeps the game's bias, as do unknown shaders. Reads of level 0 do not count as chosen, because a negative bias leaves them there. The terrain shaders, listed by name, compute the automatic level themselves, so theirs takes the bias.
 - **Draws.** Those into color with a depth buffer of the render size, except the 2D renderer's. Shadow maps, depth-of-field sprites, the sky's reflection map and textures composed at run time are not reconstructed, and the UI is drawn at output size; a bias there only sharpens or aliases them.
@@ -77,7 +81,8 @@ Changes of size, method or a relevant setting restart accumulation, not the game
 | [output_size/](output_size/runtime.hpp) | Post-processing at output size |
 | `GBufferVelocity_*`, `GBufferMaskedVelocity_*`, `MotionBlurCameraVelocity_*`, `postprocess/motion_blur/` | Precise motion, and the motion blur passes that read it |
 | [depth_of_field.hpp](../postprocess/depth_of_field/depth_of_field.hpp) | Steady edges of the far blur |
-| [analytical/](analytical/mgsv_taa.cs_6_8.hlsl), [dlss/](dlss/runtime.hpp), [fsr/](fsr/README.md) | One method each, with its private history |
+| [provider_utils.hpp](provider_utils.hpp) | Shared GPU vendor detection, DLL directory lookup and sidecar file checks |
+| [analytical/](analytical/mgsv_taa.cs_6_8.hlsl), [dlss/](dlss/runtime.hpp), [fsr/](fsr/README.md), [xess/](xess/runtime.hpp) | One method each, with its private history |
 
 [motion_vectors.hpp](../engine/motion_vectors.hpp) keeps the engine drawing motion vectors while reconstruction or enhanced indirect lighting is on, so neither depends on the game's motion blur setting.
 

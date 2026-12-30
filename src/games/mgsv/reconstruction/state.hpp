@@ -29,22 +29,33 @@
 
 namespace mgsv::reconstruction::state {
 
-// Saved in settings. Add new methods at the end and never reorder, so saved
-// values keep their meaning.
+// Saved in settings under AntiAliasingMode. AUTO resolves to the GPU vendor's
+// preferred temporal backend (Intel -> XeSS, AMD -> FSR, NVIDIA -> DLSS).
 enum class TemporalMode : std::uint8_t {
   OFF = 0u,
-  ANALYTICAL_TAA = 1u,
-  AMD_FSR = 2u,
-  NVIDIA_DLSS = 3u,
+  AUTO = 1u,
+  ANALYTICAL_TAA = 2u,
+  AMD_FSR = 3u,
+  NVIDIA_DLSS = 4u,
+  INTEL_XESS = 5u,
 };
 
-inline constexpr TemporalMode DEFAULT_TEMPORAL_MODE = TemporalMode::AMD_FSR;
+inline constexpr TemporalMode DEFAULT_TEMPORAL_MODE = TemporalMode::AUTO;
 
 inline TemporalMode NormalizeTemporalMode(float value) {
-  if (value == static_cast<float>(TemporalMode::OFF)) return TemporalMode::OFF;
-  if (value == static_cast<float>(TemporalMode::ANALYTICAL_TAA)) return TemporalMode::ANALYTICAL_TAA;
-  if (value == static_cast<float>(TemporalMode::NVIDIA_DLSS)) return TemporalMode::NVIDIA_DLSS;
-  return TemporalMode::AMD_FSR;
+  switch (static_cast<uint32_t>(value)) {
+    case static_cast<uint32_t>(TemporalMode::OFF):            return TemporalMode::OFF;
+    case static_cast<uint32_t>(TemporalMode::AUTO):           return TemporalMode::AUTO;
+    case static_cast<uint32_t>(TemporalMode::ANALYTICAL_TAA): return TemporalMode::ANALYTICAL_TAA;
+    case static_cast<uint32_t>(TemporalMode::AMD_FSR):        return TemporalMode::AMD_FSR;
+    case static_cast<uint32_t>(TemporalMode::NVIDIA_DLSS):    return TemporalMode::NVIDIA_DLSS;
+    case static_cast<uint32_t>(TemporalMode::INTEL_XESS):     return TemporalMode::INTEL_XESS;
+    default:                                                  return DEFAULT_TEMPORAL_MODE;
+  }
+}
+
+inline constexpr bool SupportsUpscaling(TemporalMode mode) {
+  return mode == TemporalMode::AMD_FSR || mode == TemporalMode::NVIDIA_DLSS || mode == TemporalMode::INTEL_XESS;
 }
 
 inline constexpr float DEFAULT_DIAGNOSTIC_VIEW = 0.f;

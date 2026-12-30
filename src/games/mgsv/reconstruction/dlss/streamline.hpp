@@ -27,7 +27,7 @@
 #include <include/reshade.hpp>
 
 #include "../../rendering/camera_state.hpp"
-#include "../fsr/runtime.hpp"
+#include "../provider_utils.hpp"
 #include "sdk/streamline/include/sl.h"
 
 static_assert(SL_VERSION_MAJOR == 2 && SL_VERSION_MINOR == 14 && SL_VERSION_PATCH == 16);
@@ -121,7 +121,7 @@ inline void Acquire(ID3D12Device* device, bool frame_generation) {
     ++host.users;
     return;
   }
-  host.directory = fsr::GetDllDirectory();
+  host.directory = providers::GetDllDirectory();
   host.plugin_directory = host.directory.c_str();
   if (host.module == nullptr) {
     host.module = LoadLibraryExW((host.directory / L"sl.interposer.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -277,7 +277,7 @@ inline sl::Constants MakeConstants(const rendering::camera_state::CameraFrame& c
   if (!rendering::camera_state::Invert(view_to_clip, clip_to_view)) throw std::runtime_error("the camera's projection has no inverse");
   // Without a camera before this one the record holds no matrix.
   const bool reprojects = camera.camera_reprojection_valid && rendering::camera_state::Invert(clip_to_previous, previous_to_clip);
-  const auto lens = fsr::GetLens(camera);
+  const auto lens = rendering::camera_state::GetLens(camera);
   const auto pose = rendering::camera_state::GetPose(camera);
   sl::Constants constants;
   constants.cameraViewToClip = transposed(view_to_clip);

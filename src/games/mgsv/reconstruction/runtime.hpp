@@ -38,8 +38,10 @@
 #include "logging.hpp"
 #include "mip_bias.hpp"
 #include "projection_jitter.hpp"
+#include "provider_utils.hpp"
 #include "resolution.hpp"
 #include "state.hpp"
+#include "xess/runtime.hpp"
 
 namespace mgsv::reconstruction::settings {
 
@@ -94,6 +96,10 @@ inline constexpr std::array TEMPORAL_MODE_OPTIONS = {
         .label = "Off (Vanilla FXAA)",
     },
     TemporalModeOption{
+        .mode = state::TemporalMode::AUTO,
+        .label = "Auto",
+    },
+    TemporalModeOption{
         .mode = state::TemporalMode::ANALYTICAL_TAA,
         .label = "Analytical TAA",
         .unavailable_reason = []() -> const char* {
@@ -104,7 +110,7 @@ inline constexpr std::array TEMPORAL_MODE_OPTIONS = {
     },
     TemporalModeOption{
         .mode = state::TemporalMode::AMD_FSR,
-        .label = "FSR",
+        .label = "AMD FSR",
         .unavailable_reason = fsr::UnavailableReason,
     },
     TemporalModeOption{
@@ -112,7 +118,53 @@ inline constexpr std::array TEMPORAL_MODE_OPTIONS = {
         .label = "NVIDIA DLSS",
         .unavailable_reason = dlss::UnavailableReason,
     },
+    TemporalModeOption{
+        .mode = state::TemporalMode::INTEL_XESS,
+        .label = "Intel XeSS",
+        .unavailable_reason = xess::UnavailableReason,
+    },
 };
+
+inline state::TemporalMode ResolveAutoMode() {
+  const auto can_use = [](state::TemporalMode candidate) {
+    switch (candidate) {
+      case state::TemporalMode::NVIDIA_DLSS:
+        return dlss::UnavailableReason() == nullptr
+               && providers::HasRequiredDlls({L"sl.interposer.dll", L"sl.common.dll", L"sl.dlss.dll", L"nvngx_dlss.dll"});
+      case state::TemporalMode::AMD_FSR:
+        return fsr::UnavailableReason() == nullptr;
+      case state::TemporalMode::INTEL_XESS:
+        return xess::UnavailableReason() == nullptr;
+      case state::TemporalMode::ANALYTICAL_TAA:
+        return rendering::d3d12_bridge::shader_support.load(std::memory_order_acquire) != rendering::d3d12_bridge::ShaderSupport::UNSUPPORTED;
+      default:
+        return false;
+    }
+  };
+  std::array<state::TemporalMode, 4> preference = {};
+  size_t count = 0u;
+  switch (providers::GetVendor()) {
+    case providers::GpuVendor::NVIDIA:
+      preference = {state::TemporalMode::NVIDIA_DLSS, state::TemporalMode::AMD_FSR, state::TemporalMode::INTEL_XESS, state::TemporalMode::ANALYTICAL_TAA};
+      count = 4u;
+      break;
+    case providers::GpuVendor::AMD:
+      preference = {state::TemporalMode::AMD_FSR, state::TemporalMode::INTEL_XESS, state::TemporalMode::ANALYTICAL_TAA, state::TemporalMode::OFF};
+      count = 3u;
+      break;
+    case providers::GpuVendor::INTEL:
+      preference = {state::TemporalMode::INTEL_XESS, state::TemporalMode::AMD_FSR, state::TemporalMode::ANALYTICAL_TAA, state::TemporalMode::OFF};
+      count = 3u;
+      break;
+    case providers::GpuVendor::UNKNOWN:
+    default:
+      return state::TemporalMode::OFF;
+  }
+  for (size_t index = 0u; index < count; ++index) {
+    if (can_use(preference[index])) return preference[index];
+  }
+  return state::TemporalMode::OFF;
+}
 
 inline const TemporalModeOption* FindTemporalModeOption(state::TemporalMode mode) {
   const auto found = std::ranges::find_if(
@@ -153,7 +205,10 @@ inline void TransitionTemporalMode(
   const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
   // A snapshot taken before a newer user choice must not revive its request.
   if (!force_reset && settings_state.temporal_mode_setting != nullptr && settings_state.temporal_mode_setting->GetValue() != value) return;
-  auto mode = state::NormalizeTemporalMode(value);
+  const auto requested = state::NormalizeTemporalMode(value);
+  const bool is_auto = requested == state::TemporalMode::AUTO;
+  if (is_auto && providers::GetVendor() == providers::GpuVendor::UNKNOWN) return;
+  auto mode = (is_auto ? ResolveAutoMode() : requested);
   const bool requested_dlss = mode == state::TemporalMode::NVIDIA_DLSS;
   const bool activation_pending = requested_dlss && dlss::ActivationPending();
   const auto* option = FindTemporalModeOption(mode);
@@ -176,7 +231,7 @@ inline void TransitionTemporalMode(
     option = FindTemporalModeOption(mode);
   }
 
-  if (unavailable_reason != nullptr && settings_state.temporal_mode_setting != nullptr) {
+  if (!is_auto && unavailable_reason != nullptr && settings_state.temporal_mode_setting != nullptr) {
     settings_state.temporal_mode_setting->Set(static_cast<float>(state::TemporalMode::OFF))->Write();
   }
 
@@ -389,6 +444,7 @@ inline void OnPresent(
     // Concurrent first Presents must not bind reconstruction to a different input device.
     if (!rendering::inputs::IsSelectedDevice(device)) return;
     if (!dispatch::BindRuntimeDevice(device)) return;
+    providers::DetectVendor(device);
     dlss::CheckAdapter(device);
   }
   if (swapchain != nullptr) {
@@ -396,14 +452,24 @@ inline void OnPresent(
   }
   if (dlss::ConsumeFatalFailure()
       && state::GetTemporalMode() == state::TemporalMode::NVIDIA_DLSS) {
-    settings::UpdateSetting(
-        active_settings->temporal_mode_setting,
-        static_cast<float>(state::TemporalMode::OFF));
-    transitions::TransitionTemporalMode(
-        *active_settings,
-        static_cast<float>(state::TemporalMode::OFF),
-        "DLSS runtime failure",
-        true);
+    const bool keep_auto = active_settings->temporal_mode_setting != nullptr
+                           && state::NormalizeTemporalMode(active_settings->temporal_mode_setting->GetValue()) == state::TemporalMode::AUTO;
+    if (!keep_auto) {
+      settings::UpdateSetting(
+          active_settings->temporal_mode_setting,
+          static_cast<float>(state::TemporalMode::OFF));
+      transitions::TransitionTemporalMode(
+          *active_settings,
+          static_cast<float>(state::TemporalMode::OFF),
+          "DLSS runtime failure",
+          true);
+    } else {
+      transitions::TransitionTemporalMode(
+          *active_settings,
+          static_cast<float>(state::TemporalMode::AUTO),
+          "DLSS runtime failure; falling back",
+          true);
+    }
   }
   transitions::ApplySettingsSnapshot(*active_settings);
   if (dispatch::submission_failure_pending.exchange(false, std::memory_order_acq_rel)
@@ -503,6 +569,19 @@ inline void OnPresent(
       }
     } else {
       plan = resolution::MakePlan(plan.output, mode, resolution::Quality::NATIVE_AA);
+    }
+  }
+  if (plan.IsScaled() && mode == state::TemporalMode::INTEL_XESS) {
+    if (previous_plan.output == plan.output && previous_plan.quality == plan.quality && previous_plan.mode == mode) {
+      plan.render = previous_plan.render;
+    } else {
+      resolution::Size optimal;
+      if (xess::QueryOptimalRenderSize(reinterpret_cast<ID3D11Device*>(device->get_native()), plan.quality, plan.output, &optimal)) {  // NOLINT(performance-no-int-to-ptr)
+        plan.render = optimal;
+      } else {
+        resolution::Fail("Intel XeSS did not provide a supported render size");
+        plan = resolution::MakePlan(plan.output, mode, resolution::Quality::NATIVE_AA);
+      }
     }
   }
   uint64_t size_generation = 0u;

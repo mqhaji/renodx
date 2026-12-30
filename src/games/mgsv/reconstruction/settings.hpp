@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -13,6 +14,7 @@
 #include "../shared.h"
 #include "dlss/runtime.hpp"
 #include "logging.hpp"
+#include "provider_utils.hpp"
 #include "runtime.hpp"
 #include "state.hpp"
 
@@ -30,15 +32,15 @@ inline void AppendSettings(
   // Settings already created hold pointers into this state; never create them twice.
   if (settings_state->temporal_mode_setting != nullptr || settings_state->dlss_model_setting != nullptr) return;
   if (std::ranges::any_of(*registry, [](auto* setting) {
-        return setting->key == "FxTemporalReconstructionMode";
+        return setting->key == "AntiAliasingMode";
       })) return;
 
   settings_state->temporal_mode_setting = new renodx::utils::settings::Setting{
-      .key = "FxTemporalReconstructionMode",
+      .key = "AntiAliasingMode",
       .binding = &shader_injection->reconstruction_mode,
       .value_type = renodx::utils::settings::SettingValueType::INTEGER,
       .default_value = static_cast<float>(state::DEFAULT_TEMPORAL_MODE),
-      .label = "Temporal Reconstruction Mode",
+      .label = "Anti-Aliasing / Upscaling",
       .section = "Temporal Anti-Aliasing",
       .max = static_cast<float>(transitions::TEMPORAL_MODE_OPTIONS.size()) - 1.f,
       // The shader binding holds the active method, not the requested one, so
@@ -90,16 +92,31 @@ inline void AppendSettings(
             const auto current_mode = state::NormalizeTemporalMode(settings_state->temporal_mode_setting->GetValue());
             const auto* current_option = transitions::FindTemporalModeOption(current_mode);
             const char* preview = (current_option == nullptr ? "Unknown" : current_option->label);
-            if (current_mode == state::TemporalMode::NVIDIA_DLSS && dlss::ActivationPending()) {
+            std::string auto_preview;
+            if (current_mode == state::TemporalMode::AUTO) {
+              const auto resolved = (providers::GetVendor() == providers::GpuVendor::UNKNOWN
+                                         ? state::TemporalMode::AUTO
+                                         : transitions::ResolveAutoMode());
+              if (resolved == state::TemporalMode::NVIDIA_DLSS && dlss::ActivationPending()) {
+                auto_preview = "Auto (NVIDIA DLSS - initializing)";
+              } else if (resolved != state::TemporalMode::AUTO) {
+                const auto* resolved_option = transitions::FindTemporalModeOption(resolved);
+                if (resolved_option != nullptr) {
+                  auto_preview = std::string("Auto (") + resolved_option->label + ")";
+                }
+              }
+              if (!auto_preview.empty()) {
+                preview = auto_preview.c_str();
+              }
+            } else if (current_mode == state::TemporalMode::NVIDIA_DLSS && dlss::ActivationPending()) {
               preview = "NVIDIA DLSS (initializing)";
             }
             const bool combo_open = ImGui::BeginCombo("Temporal Reconstruction", preview);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
               ImGui::SetTooltip(
-                  "Selects vanilla FXAA, analytical TAA, FSR, or NVIDIA DLSS. FSR uses AMD's DLLs and selects the newest compatible implementation. "
-                  "Changing modes resets temporal state. The first DLSS selection checks the DLL and driver "
-                  "and installs its runtime hooks. The current method stays active until DLSS is ready. "
-                  "NVIDIA vendor eligibility alone does not guarantee DLSS support.");
+                  "Selects vanilla FXAA, Auto (Intel -> XeSS, AMD -> FSR, NVIDIA -> DLSS), Analytical TAA, AMD FSR, "
+                  "NVIDIA DLSS, or Intel XeSS. Changing modes resets temporal state. The first DLSS selection checks "
+                  "the DLL and driver and installs its runtime hooks. The current method stays active until DLSS is ready.");
             }
             if (!combo_open) return false;
 
@@ -213,9 +230,8 @@ inline void AppendSettings(
             ImGui::EndCombo();
             return changed; },
           .is_visible = [] {
-            const auto mode = state::GetTemporalMode();
             return resolution::installed.load(std::memory_order_acquire)
-                   && (mode == state::TemporalMode::AMD_FSR || mode == state::TemporalMode::NVIDIA_DLSS); },
+                   && state::SupportsUpscaling(state::GetTemporalMode()); },
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
@@ -229,9 +245,8 @@ inline void AppendSettings(
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) { ImGui::SetTooltip("The ReShade log contains the reason the upscale path could not run."); }
             return false; },
           .is_visible = [] {
-            const auto mode = state::GetTemporalMode();
             return resolution::failed.load(std::memory_order_acquire)
-                   && (mode == state::TemporalMode::AMD_FSR || mode == state::TemporalMode::NVIDIA_DLSS); },
+                   && state::SupportsUpscaling(state::GetTemporalMode()); },
       },
 #if ENABLE_TAA_MOTION_JITTER_DIAGNOSTICS
       new renodx::utils::settings::Setting{

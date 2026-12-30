@@ -17,6 +17,7 @@
 #include <wrl/client.h>
 
 #include "../d3d12.hpp"
+#include "../provider_utils.hpp"
 #include "sdk/api/include/dx12/ffx_api_dx12.h"
 #include "sdk/upscalers/include/ffx_upscale.h"
 
@@ -29,28 +30,14 @@ namespace mgsv::reconstruction::fsr {
 // A failed runtime stays unavailable until restart instead of retrying every frame.
 static std::atomic<bool> runtime_failed = false;
 
-// The menu checks files without loading the SDK. Only selecting FSR loads AMD's
-// code; DLSS and TAA do not pay its initialization or memory cost.
-inline const std::filesystem::path& GetDllDirectory() {
-  static const std::filesystem::path DIRECTORY = [] {
-    std::array<wchar_t, 32768> executable = {};
-    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    if (length == 0u || length == executable.size()) return std::filesystem::path{};
-    return std::filesystem::path(executable.data()).parent_path();
-  }();
-  return DIRECTORY;
-}
-
 inline const char* UnavailableReason() {
   if (runtime_failed.load(std::memory_order_acquire)) return "FSR could not run. Check ReShade.log for the reason, then restart the game.";
   static const char* const REASON = []() -> const char* {
-    const auto& directory = GetDllDirectory();
-    if (directory.empty()) return "Could not locate the game folder for FSR.";
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(directory / L"amd_fidelityfx_loader_dx12.dll", error)) {
+    if (providers::GetDllDirectory().empty()) return "Could not locate the game folder for FSR.";
+    if (!providers::HasRequiredDlls({L"amd_fidelityfx_loader_dx12.dll"})) {
       return "Add amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll beside mgsvtpp.exe, then restart the game.";
     }
-    if (!std::filesystem::is_regular_file(directory / L"amd_fidelityfx_upscaler_dx12.dll", error)) {
+    if (!providers::HasRequiredDlls({L"amd_fidelityfx_upscaler_dx12.dll"})) {
       return "amd_fidelityfx_upscaler_dx12.dll is missing. Place it beside mgsvtpp.exe, then restart the game.";
     }
     return nullptr;
@@ -85,13 +72,13 @@ struct Library {
       // Load the effect ourselves before the loader finds it. This gives us a
       // balanced LoadLibrary/FreeLibrary pair instead of a process-long load
       // owned by the loader, which has no public unload operation.
-      effect = LoadLibraryExW((GetDllDirectory() / effect_file).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+      effect = LoadLibraryExW((providers::GetDllDirectory() / effect_file).c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
       if (effect == nullptr) {
         throw std::runtime_error("Load " + std::filesystem::path(effect_file).string() + ": Windows error " + std::to_string(GetLastError()));
       }
     }
     if (module == nullptr) {
-      module = LoadLibraryExW((GetDllDirectory() / L"amd_fidelityfx_loader_dx12.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+      module = LoadLibraryExW((providers::GetDllDirectory() / L"amd_fidelityfx_loader_dx12.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
       if (module == nullptr) {
         throw std::runtime_error("Load AMD FSR loader: Windows error " + std::to_string(GetLastError()));
       }
@@ -169,27 +156,6 @@ inline void InvalidateHistory() {
   resources.initialized = false;
 }
 
-// The camera distances and vertical field of view AMD's dispatches take,
-// recovered from MGSV's reverse-Z projection.
-struct Lens {
-  float near_distance = 0.1f;
-  float far_distance = 4000.f;
-  float vertical_fov = 0.f;
-};
-
-inline Lens GetLens(const rendering::camera_state::CameraFrame& camera) {
-  Lens lens = {.vertical_fov = 2.f * std::atan(std::abs(camera.device_to_view_depth[3]))};
-  const float depth_x = camera.device_to_view_depth[0];
-  const float depth_y = camera.device_to_view_depth[1];
-  const float near_distance = depth_y / (1.f - depth_x);
-  const float far_distance = -depth_y / depth_x;
-  if (std::isfinite(near_distance) && std::isfinite(far_distance) && near_distance > 0.f && far_distance > near_distance) {
-    lens.near_distance = near_distance;
-    lens.far_distance = far_distance;
-  }
-  return lens;
-}
-
 // Runs once per reconstructed scene. Loads the DLLs on first use, then records
 // FSR and the shared encoder into the scene's single D3D12 submission.
 inline bool Dispatch(const ValidatedFrameInputs& inputs) {
@@ -234,7 +200,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     const float frame_ms = (reset ? 1000.f / 60.f : std::clamp(std::chrono::duration<float, std::milli>(now - resources.previous_dispatch_time).count(), 1.f, 1000.f));
     resources.previous_dispatch_time = now;
 
-    const auto lens = GetLens(inputs.camera);
+    const auto lens = rendering::camera_state::GetLens(inputs.camera);
 
     // Preparation already supplied linear HDR, unjittered UV motion, and depth
     // in shared textures. The DLL records on our existing list and queue.

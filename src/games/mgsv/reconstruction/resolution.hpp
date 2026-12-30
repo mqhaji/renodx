@@ -68,8 +68,7 @@ struct Plan {
   bool operator==(const Plan&) const = default;
   [[nodiscard]] bool IsScaled() const { return render.width != 0u && output.width != 0u && render != output; }
   [[nodiscard]] float MipBias(Size actual) const {
-    if ((mode != state::TemporalMode::AMD_FSR && mode != state::TemporalMode::NVIDIA_DLSS)
-        || actual.width == 0u || output.width == 0u) return 0.f;
+    if (!state::SupportsUpscaling(mode) || actual.width == 0u || output.width == 0u) return 0.f;
     return std::log2(static_cast<float>(actual.width) / static_cast<float>(output.width)) - 1.f;
   }
   [[nodiscard]] uint32_t JitterPhaseCount(Size actual) const {
@@ -115,8 +114,7 @@ inline Size ReadActual() {
 
 inline Plan MakePlan(Size output, state::TemporalMode mode, Quality selected) {
   Plan result = {.render = output, .output = output, .mode = mode};
-  if ((mode != state::TemporalMode::AMD_FSR && mode != state::TemporalMode::NVIDIA_DLSS)
-      || selected == Quality::NATIVE_AA || output.width == 0u || output.height == 0u) return result;
+  if (!state::SupportsUpscaling(mode) || selected == Quality::NATIVE_AA || output.width == 0u || output.height == 0u) return result;
   if (selected == Quality::AUTO) {
     // NVIDIA's UI guidelines choose a preset by total output pixels, not frame rate.
     // Resolve it here so backend queries and resource caches receive a concrete mode.
