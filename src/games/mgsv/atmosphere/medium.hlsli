@@ -65,19 +65,25 @@ float FogMediumThickness(float4 materials[8], float near, float far, float eye_h
          * (abs(high - low) > 1.0e-3 ? (exp(-low) - exp(-high)) / (high - low) : exp(-0.5 * (low + high)));
 }
 
-// Single-scattering albedo for the unified physical medium: conservative (1.0)
-// for air, water droplets and clouds, smoothly transitioning to a lightly tinted
-// dust albedo in dense fog and sandstorms based on the optical visibility range
-// derived from the fog's density coefficient and distance exponent.
-float3 AtmosphereMediumDustAlbedo(float4 fog_materials[8]) {
+// Normalized optical density proxy (0 for clear air through rain, ~0.88 in
+// dense fog, 1.0 in sandstorms) derived continuously from the fog's density
+// coefficient and distance exponent with no per-weather branches.
+float AtmosphereMediumDensity(float4 fog_materials[8]) {
   const float d0 = max(fog_materials[0].x, 1e-8);
   const float power = max(fog_materials[1].w, 0.25);
   const float far_range = pow(min(5.0 / d0, 1.0e8), 1.0 / power);
-  const float dust_weight = saturate(log2(2500.0 / max(far_range, 1.0)) / log2(2500.0 / 400.0));
+  return saturate(log2(2500.0 / max(far_range, 1.0)) / log2(2500.0 / 400.0));
+}
+
+// Single-scattering albedo for the unified physical medium: conservative (1.0)
+// for air, water droplets and clouds, smoothly applying a power-law dust hue
+// (matching SkyTint, so orange-yellow sand does not shift toward pink) in
+// optically dense fog and sandstorms.
+float3 AtmosphereMediumDustAlbedo(float4 fog_materials[8], float density) {
   const float3 mie_raw = max(fog_materials[2].xyz, 0.0);
   const float mie_max = max(mie_raw.r, max(mie_raw.g, mie_raw.b));
-  const float3 mie_hue = mie_max > 1e-6 ? mie_raw / mie_max : 1.0;
-  return lerp(1.0, 0.92 * lerp(1.0, mie_hue, 0.75), dust_weight);
+  const float3 mie_hue = mie_max > 1e-6 ? max(mie_raw / mie_max, 1e-4) : 1.0;
+  return pow(mie_hue, 0.75 * density);
 }
 
 // Unified physical medium source lit by the physical sky mean, ground bounce,
@@ -96,7 +102,8 @@ FogSource AtmospherePhysicalFogSource(
     float sharpness,
     float exposure) {
   const float d0 = max(fog_materials[0].x, 1e-12);
-  const float3 omega = AtmosphereMediumDustAlbedo(fog_materials);
+  const float density = AtmosphereMediumDensity(fog_materials);
+  const float3 omega = AtmosphereMediumDustAlbedo(fog_materials, density);
   const float cosine = dot(toward_beam, view_dir);
   const float forward_lobe = 0.0795774683 * (1.0 - sharpness * sharpness) / ((1.0 - sharpness * cosine) * (1.0 - sharpness * cosine));
   const float mie_phase = 0.0795774683 * fog_materials[0].y + (1.0 - fog_materials[0].y) * forward_lobe;
@@ -107,7 +114,13 @@ FogSource AtmospherePhysicalFogSource(
 
   const float3 tint = SkyTint(sky_values, sky_materials);
   const float3 sky_mean = min((sky_values.Load(SKY_VALUES_MEAN).rgb + SKY_FLOOR_COLOR * sky_materials[7].x) * exposure, 65504.0) * tint;
-  const float3 s_amb = omega * (0.55 * sky_mean + 0.45 * ground_radiance);
+  // SKY_VALUES_MEAN is cosine-weighted (7/9 of zenith under the CIE overcast
+  // deck); 3/7 converts it to the half-sphere solid-angle mean matching
+  // DECK_AIR_LIGHT in sky_view.cs_6_8.hlsl. Optically dense media also lift
+  // the downward hemisphere toward scattered sky light.
+  const float3 sky_half = (3.0 / 7.0) * sky_mean;
+  const float3 downward = lerp(ground_radiance, sky_half, 0.65 * density);
+  const float3 s_amb = omega * (sky_half + 0.5 * downward);
 
   FogSource source;
   source.sunlit = s1;

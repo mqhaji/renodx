@@ -150,8 +150,13 @@ inline Microsoft::WRL::ComPtr<Outputs> CreateOutputs(ID3D11Device* device, const
   return outputs;
 }
 
+inline constexpr GUID SCENE_WITHOUT_UI_GUID = {0x7e4d1f2a, 0x9c3b, 0x4a5e, {0x8b, 0x1d, 0x6f, 0x2c, 0x4a, 0x9e, 0x3b, 0x11}};
+
 inline void Attach(ID3D11Resource* back_buffer, Outputs* outputs) {
   if (FAILED(back_buffer->SetPrivateDataInterface(__uuidof(Outputs), outputs))) throw std::runtime_error("attach the UI outputs to the back buffer");
+  if (outputs != nullptr && outputs->scene != nullptr) {
+    back_buffer->SetPrivateDataInterface(SCENE_WITHOUT_UI_GUID, outputs->scene.Get());
+  }
 }
 
 inline Microsoft::WRL::ComPtr<Outputs> Find(ID3D11Resource* back_buffer) {
@@ -300,7 +305,9 @@ inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/)
   } catch (const std::exception& error) {
     // Without the textures the UI layer is not used, and the UI draws into the image.
     for (uint32_t index = 0u; index < swapchain->get_back_buffer_count(); ++index) {
-      reinterpret_cast<ID3D11Resource*>(swapchain->get_back_buffer(index).handle)->SetPrivateDataInterface(__uuidof(Outputs), nullptr);  // NOLINT(performance-no-int-to-ptr)
+      auto* resource = reinterpret_cast<ID3D11Resource*>(swapchain->get_back_buffer(index).handle);  // NOLINT(performance-no-int-to-ptr)
+      resource->SetPrivateDataInterface(__uuidof(Outputs), nullptr);
+      resource->SetPrivateDataInterface(SCENE_WITHOUT_UI_GUID, nullptr);
     }
     state->back_buffers.clear();
     Log(reshade::log::level::error, std::string("the UI cannot be blended at Present, so it draws into the image and ReShade's effects apply over it: ") + error.what());
@@ -309,6 +316,12 @@ inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool /*resize*/)
 
 inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool /*resize*/) {
   if (swapchain->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    for (uint32_t index = 0u; index < swapchain->get_back_buffer_count(); ++index) {
+      auto* resource = reinterpret_cast<ID3D11Resource*>(swapchain->get_back_buffer(index).handle);  // NOLINT(performance-no-int-to-ptr)
+      if (resource != nullptr) {
+        resource->SetPrivateDataInterface(SCENE_WITHOUT_UI_GUID, nullptr);
+      }
+    }
     swapchain->destroy_private_data<SwapchainState>();
   }
 }
