@@ -115,7 +115,6 @@ inline void Destroy() {
   state.previous_scene.Reset();
   state.pass_constants.Reset();
   state.visibility_shader = {};
-  state.history_shader = {};
   state.volume_shader = {};
   state.terrain_heights_shader = {};
   state.light_bins_shader = {};
@@ -294,9 +293,8 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       std::span<const uint8_t> embedded;
       rendering::live_shaders::ComputeShader* shader;
     };
-    const std::array<Source, 7> sources = {{
+    const std::array<Source, 6> sources = {{
         {.name = "fog_visibility", .embedded = __fog_visibility, .shader = &state.visibility_shader},
-        {.name = "fog_history", .embedded = __fog_history, .shader = &state.history_shader},
         {.name = "fog_volume", .embedded = __fog_volume, .shader = &state.volume_shader},
         {.name = "fog_terrain_heights", .embedded = __fog_terrain_heights, .shader = &state.terrain_heights_shader},
         {.name = "fog_light_bins", .embedded = __fog_light_bins, .shader = &state.light_bins_shader},
@@ -556,19 +554,13 @@ inline void Apply(reshade::api::command_list* cmd_list) {
            state.spot_shadow_records_input.Get(), state.spot_shadows.input.Get()},
           {state.local_estimate.output.Get()}, description.Width, description.Height);
     }
-    // A thread group per block of 8 x 8 cells and run of 8 slices: the
-    // blocks of a slice side by side, the runs along x.
-    run(state.history_shader.shader.Get(),
-        {nullptr, nullptr, state.visibility[1u - result].input.Get(), state.estimate.input.Get(), nullptr,
-         lights != nullptr ? state.local_estimate.input.Get() : nullptr, lights != nullptr ? state.local_light[1u - result].input.Get() : nullptr},
-        {nullptr, state.visibility[result].output.Get(), lights != nullptr ? state.local_light[result].output.Get() : nullptr},
-        (((description.Width / 32u) + HISTORY_BLOCK_CELLS - 1u) / HISTORY_BLOCK_CELLS) * HISTORY_BLOCK_CELLS * (128u / HISTORY_SLICES),
-        (((description.Height / 4u) + HISTORY_BLOCK_CELLS - 1u) / HISTORY_BLOCK_CELLS) * HISTORY_BLOCK_CELLS);
-    // One thread per screen column: 32 x 4 tiles of them make the volume.
+    // One thread per screen column: fused temporal history blend and front-to-back integration.
     run(state.volume_shader.shader.Get(),
-        {nullptr, nullptr, state.visibility[result].input.Get(), state.estimate.input.Get(), state.rain_cover.Get(), nullptr,
-         lights != nullptr ? state.local_light[result].input.Get() : nullptr, nullptr, nullptr, sky_tables[3].Get(), sky_level.Get()},
-        {state.volume_output.Get()}, description.Width / 32u, description.Height / 4u);
+        {nullptr, nullptr, state.visibility[1u - result].input.Get(), state.estimate.input.Get(), state.rain_cover.Get(),
+         lights != nullptr ? state.local_estimate.input.Get() : nullptr, lights != nullptr ? state.local_light[1u - result].input.Get() : nullptr,
+         nullptr, nullptr, sky_tables[3].Get(), sky_level.Get()},
+        {state.volume_output.Get(), state.visibility[result].output.Get(), lights != nullptr ? state.local_light[result].output.Get() : nullptr},
+        description.Width / 32u, description.Height / 4u);
     // The particle ports' copy of this frame's visibility.
     Microsoft::WRL::ComPtr<ID3D11Resource> visibility;
     state.visibility[result].input->GetResource(&visibility);

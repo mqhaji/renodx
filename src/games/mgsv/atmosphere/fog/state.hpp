@@ -58,10 +58,6 @@ inline constexpr UINT TERRAIN_TEXELS = 256u;
 inline constexpr UINT BIN_CELLS = 8u;
 inline constexpr UINT BIN_SLICES = 4u;
 inline constexpr UINT BIN_LIGHTS = 12u;
-// The history pass's thread group, as in fog_history.cs_5_0.hlsl: a block of
-// cells this many a side, taken through this many slices.
-inline constexpr UINT HISTORY_BLOCK_CELLS = 8u;
-inline constexpr UINT HISTORY_SLICES = 8u;
 
 // The passes' constants (FogPass in fog_medium.hlsli).
 struct PassConstants {
@@ -153,7 +149,6 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11Buffer> previous_scene;
   Microsoft::WRL::ComPtr<ID3D11Buffer> pass_constants;
   rendering::live_shaders::ComputeShader visibility_shader;
-  rendering::live_shaders::ComputeShader history_shader;
   rendering::live_shaders::ComputeShader volume_shader;
   rendering::live_shaders::ComputeShader terrain_heights_shader;
   rendering::live_shaders::ComputeShader light_bins_shader;

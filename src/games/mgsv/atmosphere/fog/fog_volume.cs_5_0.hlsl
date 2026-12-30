@@ -1,55 +1,98 @@
 // SPDX-License-Identifier: MIT
 
-// Fills the fog volume: for each screen column, the light scattered toward the
-// camera (RGB, divided by the scene's fog scale) and the transmittance (alpha)
-// from the camera to each of the 128 slices.
-//
-// The fog is the game's (VolFog_TppVolFog, VS 0x13EEB68B and PS 0x99BEE81F):
-// daylight scattering along the view ray, with that draw's constants. The
-// game's shader gives every cell the light of an unshadowed path. This pass
-// adds the light slab by slab from the camera outward. Where the sun does not
-// reach a cell, the slab loses the share of its sun light that comes straight
-// from the sun (FogDirectShare), so fog in shadow is darker and shafts form:
-// deep ones in clear weather, faint ones in fog and rain, where most of the
-// light arrives scattered. With every cell lit, and the corrections
-// described below switched off or out of reach, the two agree to half-float
-// rounding, except that the game clamps the stored light to 1 and this pass
-// does not: at a low sun the far haze toward it goes past 1 and the game's
-// clamp flattened it. Every reader multiplies the stored light by the scale
-// it was divided by, or reads only the transmittance.
-//
-// How much of each cell the sun reaches, and the local lights' light in it,
-// are the history pass's blends over time (fog_history.cs_5_0.hlsl). Only
-// these two are carried over time; the sun's color and direction are applied
-// fresh, so they never trail. Each slab's optical thickness, with the
-// corrections for height and unevenness, comes from the visibility pass.
-//
-// Local lights (spots and point lights) add their light to the same slabs
-// (fog_local_lights.cs_5_0.hlsl). The game's fog has no such term.
+// Fills the fog volume with temporal froxel blending fused into the front-to-
+// back column integration: for each screen column, blends each slice's sun
+// visibility, sky visibility, and local-light estimate with the previous
+// frame's history (clamped to the 27-cell neighborhood), writes the updated
+// history, and integrates scattered light (RGB, divided by the scene's fog
+// scale) and transmittance (alpha) across all 128 slices.
 
 #include "./fog_volume.hlsli"
+
+// The fog draw's scene constants of the previous execution.
+cbuffer PreviousFogDrawScene : register(b9) {
+  FogScene previous_scene;
+}
 
 cbuffer SkyDrawMaterial : register(b11) {
   float4 sky_materials[8];
 }
 
-Texture2D<float2> visibility : register(t2);
+Texture2D<float2> history : register(t2);
 Texture2D<float4> estimate : register(t3);
 Texture2D<float4> rain_cover : register(t4);
-Texture2D<float4> cell_local_light : register(t6);
+Texture2D<float4> local_estimate : register(t5);
+Texture2D<float4> local_history : register(t6);
 Texture2D<float4> sky_values : register(t9);
 Texture2D<float4> sky_level : register(t10);
 SamplerState linear_clamp : register(s0);
 RWTexture2D<float4> volume : register(u0);
+RWTexture2D<float2> visibility_output : register(u1);
+RWTexture2D<float4> local_light_output : register(u2);
 
-[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
-  uint width, height;
-  volume.GetDimensions(width, height);
-  const uint2 cells = uint2(width, height) / uint2(FOG_TILES);
-  if (id.x >= cells.x || id.y >= cells.y) return;
+static const float NEW_WEIGHT = 0.05;
 
-  // 1. The column's ray.
-  const float2 clip = FogClip((float2(id.xy) + 0.5) / float2(cells));
+// One slice's estimates in the 8x8 block and the ring of cells around it: the
+// local lights' light in RGB, the sun's visibility in alpha, and the sky's
+// visibility (x) with slab optical thickness (y) separately.
+groupshared float4 estimates[100];
+groupshared float2 sky_and_thickness[100];
+
+struct EstimateRange {
+  float4 least;
+  float4 greatest;
+  float sky_least;
+  float sky_greatest;
+};
+
+// Reads a slice's estimates around the block, then returns their range over
+// the cell and its eight neighbors in that slice. Every thread of the group
+// must call it at the same time.
+EstimateRange RangeAround(uint slice, uint2 cells, uint2 block, uint2 thread, uint thread_index) {
+  GroupMemoryBarrierWithGroupSync();
+  for (uint entry = thread_index; entry < 100u; entry += 64u) {
+    const uint2 texel = uint2(slice % uint(FOG_TILES.x), slice / uint(FOG_TILES.x)) * cells
+                        + uint2(clamp(int2(block) + int2(entry % 10u, entry / 10u) - 1, 0, int2(cells) - 1));
+    const float4 cell_estimate = estimate[texel];
+    float4 value = float4(0.0, 0.0, 0.0, cell_estimate.x);
+    if ((fog_flags & FOG_FLAG_LOCAL_LIGHTS) != 0u) {
+      value.rgb = local_estimate[texel].rgb;
+    }
+    estimates[entry] = value;
+    sky_and_thickness[entry] = float2(cell_estimate.z, cell_estimate.y);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const uint center = thread.y * 10u + thread.x;
+  EstimateRange range = {
+      estimates[center],
+      estimates[center],
+      sky_and_thickness[center].x,
+      sky_and_thickness[center].x,
+  };
+  [unroll]
+  for (uint around = 1u; around < 9u; ++around) {
+    const uint entry_index = (thread.y + around / 3u) * 10u + thread.x + around % 3u;
+    const float4 value = estimates[entry_index];
+    const float sky_value = sky_and_thickness[entry_index].x;
+    range.least = min(range.least, value);
+    range.greatest = max(range.greatest, value);
+    range.sky_least = min(range.sky_least, sky_value);
+    range.sky_greatest = max(range.sky_greatest, sky_value);
+  }
+  return range;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread_index : SV_GroupIndex) {
+  const uint2 cells = uint2(fog_cells_x, fog_cells_y);
+  const uint2 block = group.xy * 8u;
+  const uint2 cell = block + thread.xy;
+  const bool inside = all(cell < cells);
+  const uint2 clamped_cell = min(cell, cells - 1u);
+
+  // 1. The column's ray. Do not return early for !inside threads because
+  // RangeAround synchronizes the whole thread group with barriers.
+  const float2 clip = FogClip((float2(clamped_cell) + 0.5) / float2(cells));
   const float3 ray = FogViewPosition(clip, 1.0);
   const float3 world_view = normalize(mul(float4(ray, 0.0), fog_scene.m_view).xyz);
   const float sharpness = FogLobeSharpness(rain_cover, linear_clamp);
@@ -84,55 +127,95 @@ RWTexture2D<float4> volume : register(u0);
                             FogLightsMatch(fog_object.m_localParam[1].xyz, normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz)));
   }
 
-  // 3. Front to back. With the source constant over a slab, the light it adds
-  // is the source over the scattering coefficient times the drop in
-  // transmittance across it.
+  // 3. Front to back across all 128 slices, blending temporal history and
+  // integrating scattered light in one pass.
   const bool local_lights = (fog_flags & FOG_FLAG_LOCAL_LIGHTS) != 0u;
+  const bool has_history = (fog_flags & FOG_FLAG_HISTORY) != 0u;
+  const bool has_local_history = local_lights && (fog_flags & FOG_FLAG_LOCAL_HISTORY) != 0u;
+  const float exposure_ratio = fog_scene.m_exposure.z / max(previous_scene.m_exposure.z, 1.0e-30);
+  const float debug_scale = max(fog_scene.m_fogParam[1].y * max(fog_post_exposure_scale, 1e-6), 1e-6);
   float3 light = 0.0;
-  float3 local_light = 0.0;
+  float3 accumulated_local = 0.0;
   float3 reached = 1.0;
   float reached_alpha = 1.0;
   float optical_distance = 0.0;
-  // Four slices at a time, so their reads are issued together.
-  [loop] for (uint first = 0u; first < uint(FOG_SLICES); first += 4u) {
-    [unroll] for (uint slice = first; slice < first + 4u; ++slice) {
-      const uint2 texel = uint2(slice % uint(FOG_TILES.x), slice / uint(FOG_TILES.x)) * cells + id.xy;
-      const float2 vis = visibility[texel];
-      float3 local_source = 0.0;
-      if (local_lights) {
-        local_source = cell_local_light[texel].rgb;
+
+  EstimateRange range_here = RangeAround(0u, cells, block, thread.xy, thread_index);
+  EstimateRange range_before = range_here;
+  for (uint slice = 0u; slice < uint(FOG_SLICES); ++slice) {
+    // Capture this cell's own estimates before RangeAround overwrites groupshared memory.
+    const uint own_index = (thread.y + 1u) * 10u + thread.x + 1u;
+    const float4 own = estimates[own_index];
+    const float2 own_st = sky_and_thickness[own_index];
+    EstimateRange range_after = range_here;
+    if (slice + 1u < uint(FOG_SLICES)) {
+      range_after = RangeAround(slice + 1u, cells, block, thread.xy, thread_index);
+    }
+    float lit = own.a;
+    float sky_lit = own_st.x;
+    float3 local_source = own.rgb;
+    if (inside && has_history) {
+      const float far_depth = FogSliceDepth(float(slice));
+      const float near_depth = slice == 0u ? 0.0 : FogSliceDepth(float(slice) - 1.0);
+      const float3 world = mul(float4(FogViewPosition(clip, slice == 0u ? 0.5 : sqrt(near_depth * far_depth)), 1.0), fog_scene.m_view).xyz;
+      const float3 view = mul((float3x3)previous_scene.m_view, world - previous_scene.m_view[3].xyz);
+      const float2 fraction = view.xy / (max(view.z, 1.0e-4) * previous_scene.m_projectionParam.xy * FOG_CLIP_SCALE) * 0.5 + 0.5;
+      const float coordinate = max(FOG_SLICES * previous_scene.m_fogParam[1].x * log2(max(view.z, 1.0e-4)) + 0.5, 0.0);
+      if (view.z > 0.0 && all(fraction >= 0.0) && all(fraction <= 1.0) && coordinate <= FOG_SLICES - 1.0) {
+        const float lower = floor(coordinate);
+        const float upper = min(lower + 1.0, FOG_SLICES - 1.0);
+        const float2 in_tile = clamp(fraction, 0.5 / float2(cells), 1.0 - 0.5 / float2(cells));
+        const float2 lower_uv = (float2(lower % FOG_TILES.x, floor(lower / FOG_TILES.x)) + in_tile) / FOG_TILES;
+        const float2 upper_uv = (float2(upper % FOG_TILES.x, floor(upper / FOG_TILES.x)) + in_tile) / FOG_TILES;
+        const float4 least = min(range_before.least, min(range_here.least, range_after.least));
+        const float4 greatest = max(range_before.greatest, max(range_here.greatest, range_after.greatest));
+        const float sky_least = min(range_before.sky_least, min(range_here.sky_least, range_after.sky_least));
+        const float sky_greatest = max(range_before.sky_greatest, max(range_here.sky_greatest, range_after.sky_greatest));
+        const float2 previous = lerp(history.SampleLevel(linear_clamp, lower_uv, 0.0), history.SampleLevel(linear_clamp, upper_uv, 0.0), coordinate - lower);
+        lit = lerp(clamp(previous.x, least.a, greatest.a), lit, NEW_WEIGHT);
+        sky_lit = lerp(clamp(previous.y, sky_least, sky_greatest), sky_lit, NEW_WEIGHT);
+        if (has_local_history) {
+          const float3 previous_source = lerp(local_history.SampleLevel(linear_clamp, lower_uv, 0.0).rgb, local_history.SampleLevel(linear_clamp, upper_uv, 0.0).rgb, coordinate - lower)
+                                         * exposure_ratio;
+          local_source = lerp(clamp(previous_source, least.rgb, greatest.rgb), local_source, NEW_WEIGHT);
+        }
       }
-      optical_distance += estimate[texel].y;
+    }
+    if (inside) {
+      const uint2 texel = uint2(slice % uint(FOG_TILES.x), slice / uint(FOG_TILES.x)) * cells + cell;
+      visibility_output[texel] = float2(lit, sky_lit);
+      if (local_lights) {
+        local_light_output[texel] = float4(local_source, 0.0);
+      }
+      optical_distance += own_st.y;
       const float transmittance = exp(-optical_distance * fog_materials[0].x);
       if (physical) {
         // Interim near-field indoor-haze clamp: caps sky visibility by the
         // fog-to-scene exposure ratio inside rooms while leaving rain_cover
         // masking intact (min) and fading back to full physical sky past 25-100m.
         const float cell_adaptation = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, FogSliceDepth(float(slice) + 0.5)));
-        const float sky_vis = min(vis.y, cell_adaptation);
+        const float sky_vis = min(sky_lit, cell_adaptation);
         const float slab = reached_alpha - transmittance;
-        light += (source.sunlit * vis.x + source.skylit * sky_vis) * slab;
-        local_light += local_source * fog_local_lights / max(fog_materials[0].x, 1.0e-6) * slab;
+        light += (source.sunlit * lit + source.skylit * sky_vis) * slab;
+        accumulated_local += local_source * fog_local_lights / max(fog_materials[0].x, 1.0e-6) * slab;
         reached_alpha = transmittance;
       } else {
         const float3 passed = exp(-source.scattering * optical_distance);
-        light += (source.sunlit * lerp(1.0, vis.x, direct) + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
-        local_light += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * (reached - passed);
+        light += (source.sunlit * lerp(1.0, lit, direct) + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
+        accumulated_local += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * (reached - passed);
         reached = passed;
       }
-      float4 result = float4(min(max(light + local_light + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / max(fog_scene.m_fogParam[1].y, 1.0e-6), 65504.0), saturate(transmittance));
-      // The debug views, over a dimmed scene: sun visibility, local lights,
-      // or sky visibility. Scaled into true exposed linear units so the
-      // overlay stays visible when post-scene exposure is active.
-      const float debug_scale = max(fog_scene.m_fogParam[1].y * max(fog_post_exposure_scale, 1e-6), 1e-6);
+      float4 result = float4(min(max(light + accumulated_local + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / max(fog_scene.m_fogParam[1].y, 1.0e-6), 65504.0), saturate(transmittance));
       if (fog_debug_view == 1u) {
-        result = float4(min(vis.x * 0.3 / debug_scale, 65504.0) * float3(1.0, 1.0, 1.0), 0.25);
+        result = float4(min(lit * 0.3 / debug_scale, 65504.0) * float3(1.0, 1.0, 1.0), 0.25);
       } else if (fog_debug_view == 2u) {
-        result = float4(local_light / max(fog_scene.m_fogParam[1].y, 1e-6), 0.25);
+        result = float4(accumulated_local / max(fog_scene.m_fogParam[1].y, 1.0e-6), 0.25);
       } else if (fog_debug_view == 3u) {
-        result = float4(min(vis.y * 0.3 / debug_scale, 65504.0) * float3(1.0, 1.0, 1.0), 0.25);
+        result = float4(min(sky_lit * 0.3 / debug_scale, 65504.0) * float3(1.0, 1.0, 1.0), 0.25);
       }
       volume[texel] = result;
     }
+    range_before = range_here;
+    range_here = range_after;
   }
 }
