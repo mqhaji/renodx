@@ -808,12 +808,12 @@ inline bool CorrectNativeMatrix(float* matrix, const NativeProjectionScope& scop
 // Identifies the sun pass recording on this thread, or 0 outside one. A pass
 // shades one directional light against one depth image, with up to four draws.
 // Screen-space shadows use it to group the draws of one pass.
-inline thread_local uint64_t sun_pass_count = 0u;
+inline std::atomic<uint64_t> sun_pass_count = 0u;
 inline thread_local uint64_t active_sun_pass = 0u;
 
 inline void __fastcall HookSunPass(void* renderer, void* viewport, uint32_t a, uint32_t b, uint8_t c, uint8_t d) {
   const NativeProjectionScope scope(ProjectionPath::SUN_VOLUME, viewport);
-  active_sun_pass = ++sun_pass_count;
+  active_sun_pass = sun_pass_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
   sun_pass(renderer, viewport, a, b, c, d);
   active_sun_pass = 0u;
 }

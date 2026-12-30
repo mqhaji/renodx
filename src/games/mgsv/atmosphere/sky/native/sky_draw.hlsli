@@ -107,7 +107,7 @@ void main(
 
   // NLightSource2
   const float exposure = g_psScene.m_exposure.z;
-  const float4 sun = float4(materials[3].xyz, min(1e3 / CUSTOM_POST_SCENE_EXPOSURE_SCALE, materials[3].w * exposure));
+  const float4 sun = float4(materials[3].xyz, min(min(1e3 / CUSTOM_POST_SCENE_EXPOSURE_SCALE, 65504.0), materials[3].w * exposure));
   const float3 background = float3(0.003284, 0.00411, 0.006240) * materials[7].x * exposure;
 
   color = GetInscatteredLight(view, sun, materials[2].x, materials[0].xyz, g_psObject.m_localParam[1].x) + background;

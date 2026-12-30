@@ -94,6 +94,10 @@ inline void OnResetCommandList(reshade::api::command_list* cmd_list) {
     state->displaced_terrain = {};
     state->displaced_noise = {};
     state->replacement_safe = false;
+    state->sun_pass = 0u;
+    state->sun_depth = nullptr;
+    state->sun_views = {};
+    state->sun_terrain_views = {};
   }
 }
 

@@ -92,6 +92,7 @@ struct State {
   std::shared_mutex mutex;
   Snapshot snapshot;
   bool camera_cut_pending = false;
+  bool camera_cut_seen_this_frame = false;
   uintptr_t latest_active_camera = 0u;
 };
 
@@ -129,7 +130,16 @@ static void __fastcall HookComputePerspectiveProjection(void* viewport, uint8_t 
       std::memcpy(&flags, camera + Value(Field::CAMERA_FLAGS), sizeof(flags));
       if ((flags & Value(Field::CAMERA_FLAG_CUT)) != 0u) {
         const std::unique_lock lock(state.mutex);
-        state.camera_cut_pending = true;
+        // Apply immediately so consumers inside this frame's build reset on
+        // the cut frame itself instead of one frame late.
+        if (state.snapshot.valid && !state.camera_cut_seen_this_frame) {
+          ++state.snapshot.cut_generation;
+          state.snapshot.camera_cut = true;
+          state.snapshot.last_cut_reason = "camera cut";
+          state.camera_cut_seen_this_frame = true;
+        } else if (!state.snapshot.valid) {
+          state.camera_cut_pending = true;
+        }
       }
     }
   }
@@ -190,6 +200,7 @@ inline void Update() {
 
   const std::unique_lock lock(internal::state.mutex);
   const bool camera_cut = std::exchange(internal::state.camera_cut_pending, false);
+  const bool camera_cut_seen = std::exchange(internal::state.camera_cut_seen_this_frame, false);
   const uintptr_t active_camera = internal::state.latest_active_camera;
   uint64_t cut_generation = internal::state.snapshot.cut_generation;
   const char* last_cut_reason = internal::state.snapshot.last_cut_reason;
@@ -198,7 +209,7 @@ inline void Update() {
     const char* cut_reason = nullptr;
     if (camera_cut) {
       cut_reason = "camera cut";
-    } else if (previous.location != 0u && location != 0u && (location != previous.location || mission != previous.mission)) {
+    } else if (!camera_cut_seen && previous.location != 0u && location != 0u && (location != previous.location || mission != previous.mission)) {
       cut_reason = "location or mission changed";
     } else if (loading != previous.loading) {
       cut_reason = "loading transition";

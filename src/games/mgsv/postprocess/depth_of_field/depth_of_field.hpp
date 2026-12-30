@@ -22,6 +22,7 @@
 #include <include/reshade.hpp>
 
 #include "../../../../utils/command_action.hpp"
+#include "../../engine/frame_state.hpp"
 #include "../../engine/shader_names.hpp"
 #include "../../reconstruction/state.hpp"
 #include "../../rendering/d3d11_resources.hpp"
@@ -50,6 +51,7 @@ struct Resources {
   Image far_layer;
   Image cover;  // This frame's coverage, copied into history after the draw.
   Image history;
+  uint64_t last_cut_generation = 0u;
 };
 
 struct State {
@@ -127,9 +129,10 @@ inline bool EnsureImage(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& size, 
       .Usage = D3D11_USAGE_DEFAULT,
       .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
   };
-  // Eight bytes per pixel covers both formats used here.
-  const std::vector<uint8_t> zeros(static_cast<size_t>(size.Width) * size.Height * 8u);
-  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = zeros.data(), .SysMemPitch = size.Width * 8u};
+  // Two bytes per pixel matches DXGI_FORMAT_R16_FLOAT; eight covers larger formats if ever needed.
+  const UINT bpp = (format == DXGI_FORMAT_R16_FLOAT ? 2u : 8u);
+  const std::vector<uint8_t> zeros(static_cast<size_t>(size.Width) * size.Height * bpp);
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = zeros.data(), .SysMemPitch = size.Width * bpp};
   if (FAILED(device->CreateTexture2D(&description, &initial, &image->texture))
       || FAILED(device->CreateRenderTargetView(image->texture.Get(), nullptr, &image->target))
       || FAILED(device->CreateShaderResourceView(image->texture.Get(), nullptr, &image->input))) {
@@ -217,11 +220,14 @@ inline constexpr auto COMPOSITE_CALLBACK = [](auto& command) {
     // The far layer was drawn without the near one, so this path runs even
     // when the history images cannot be made; it then adds the layer as drawn.
     const auto size = (target != nullptr ? TargetSize(target.Get()) : D3D11_TEXTURE2D_DESC{});
-    const bool history = EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage", &resources.cover)
-                         && EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage history", &resources.history);
-    constants = (history ? resources.with_history : resources.without_history);
-    list->inputs.Replace(context, {list->far_layer.Get(), (history ? resources.history.input.Get() : nullptr)});
-    if (history) {
+    const bool history_ready = EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage", &resources.cover)
+                               && EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage history", &resources.history);
+    const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
+    const bool use_history = history_ready && (resources.last_cut_generation == cut_generation);
+    resources.last_cut_generation = cut_generation;
+    constants = (use_history ? resources.with_history : resources.without_history);
+    list->inputs.Replace(context, {list->far_layer.Get(), (history_ready ? resources.history.input.Get() : nullptr)});
+    if (history_ready) {
       const std::array<ID3D11RenderTargetView*, 2> targets = {target.Get(), resources.cover.target.Get()};
       context->OMSetRenderTargetsAndUnorderedAccessViews(2u, targets.data(), depth_target.Get(), 0u, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
       list->target = std::move(target);

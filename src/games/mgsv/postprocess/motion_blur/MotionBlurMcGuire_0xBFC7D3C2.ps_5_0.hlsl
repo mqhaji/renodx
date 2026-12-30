@@ -32,7 +32,8 @@ void main(
   // that temporal passes read are unchanged. Frame generation shows each frame
   // for a fraction of the time, so the blur is halved while it does, as
   // NVIDIA's DLSS Frame Generation guide asks.
-  const float shutter = g_psObject.m_localParam[0].w * CUSTOM_MOTION_BLUR_STRENGTH * (CUSTOM_FRAME_GENERATION >= 0.5 ? 0.5 : 1.0);
+  const float blur_factor = CUSTOM_MOTION_BLUR_STRENGTH * (CUSTOM_FRAME_GENERATION >= 0.5 ? 0.5 : 1.0);
+  const float shutter = g_psObject.m_localParam[0].w * blur_factor;
   const float2 velocity_to_pixels = shutter * 64.0 * g_psObject.m_localParam[0].xy;
   const float4 baked = inVelocityDepth.SampleLevel(g_samplerPoint_Clamp, uv, 0.0);
   const float2 blur = (baked.zw * 2.0 - 1.0) * velocity_to_pixels;
@@ -48,7 +49,7 @@ void main(
     const float length_step = length(blur) * step_scale / 64.0;
     const float first_length = -3.0 * length_step;
 
-    const float2 center = float2(baked.x, baked.y * baked.y);  // The blur's length and the depth.
+    const float2 center = float2(baked.x * blur_factor, baked.y * baked.y);  // The blur's length and the depth.
     const float center_weight = 1.0 / max(center.x, 0.0001);
     const float4 center_color = inImage.SampleLevel(g_samplerLinear_Clamp, uv, 0.0);
     float3 color = center_color.rgb * center_weight;
@@ -59,6 +60,7 @@ void main(
         const float2 sample_uv = min(first_uv + uv_step * i, g_psObject.m_localParam[1].zw);
         const float distance = abs(first_length + length_step * i);
         float2 other = inVelocityDepth.SampleLevel(g_samplerPoint_Clamp, sample_uv, 0.0).xy;
+        other.x *= blur_factor;
         other.y *= other.y;
         // The sample counts where it is in front and its blur reaches the pixel, where
         // it is behind and the pixel's blur reaches it, and where both blur alike.

@@ -30,7 +30,7 @@ void main(
           const float column_weight = max(0.f, min(end.x, float(x + 1)) - max(begin.x, float(x)));
           const float weight = column_weight * row_weight;
           float4 color = inImage.Load(int3(x, y, 0));
-          color.rgb = min(renodx::color::srgb::DecodeSafe(color.rgb), ceiling);
+          color.rgb = min(renodx::color::srgb::DecodeSafe(max(0.f, color.rgb)), ceiling);
           sum += color * weight;
           weight_sum += weight;
         }

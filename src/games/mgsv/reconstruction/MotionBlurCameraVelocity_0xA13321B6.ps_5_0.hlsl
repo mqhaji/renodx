@@ -57,7 +57,7 @@ void main(
   const float2 depth_uv = (floor(g_psObject.m_localParam[0].zw * (v0.xy - 0.5)) + 0.5) * g_psObject.m_localParam[0].xy;
 
   // The object motion image: R is the mask, B and A the motion, in either form.
-  const float4 object_motion = inVelocity.Sample(g_samplerLinear_Clamp_s, velocity_uv);
+  const float4 object_motion = inVelocity.Sample(g_samplerPoint_Clamp_s, velocity_uv);
 
   // Camera motion: rebuild the view position from depth, move it to the
   // previous frame, and project it there.

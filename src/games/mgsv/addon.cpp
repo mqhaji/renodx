@@ -572,20 +572,24 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
 
       break;
     case DLL_PROCESS_DETACH:
-      mgsv::engine::particle_materials::Detach();
-      mgsv::engine::river_scroll::Detach();
-      mgsv::engine::sky_state::Detach();
-      mgsv::engine::shadow_range::Detach();
-      mgsv::engine::sun_steps::Detach();
-      mgsv::engine::fxaa::Detach();
-      mgsv::engine::post_filter::Detach();
-      mgsv::engine::motion_vectors::Detach();
-      mgsv::engine::draw_2d::Detach();
-      mgsv::engine::game_frame::Detach();
-      mgsv::engine::frame_state::Detach();
-      mgsv::engine::exposure::Detach();
-      mgsv::engine::views::Shutdown();
-      mgsv::engine::module_check::Detach();
+      // Skip Detours removal and spin-waits during process termination to
+      // avoid deadlocking under the Windows loader lock.
+      if (lpv_reserved == nullptr) {
+        mgsv::engine::particle_materials::Detach();
+        mgsv::engine::river_scroll::Detach();
+        mgsv::engine::sky_state::Detach();
+        mgsv::engine::shadow_range::Detach();
+        mgsv::engine::sun_steps::Detach();
+        mgsv::engine::fxaa::Detach();
+        mgsv::engine::post_filter::Detach();
+        mgsv::engine::motion_vectors::Detach();
+        mgsv::engine::draw_2d::Detach();
+        mgsv::engine::game_frame::Detach();
+        mgsv::engine::frame_state::Detach();
+        mgsv::engine::exposure::Detach();
+        mgsv::engine::views::Shutdown();
+        mgsv::engine::module_check::Detach();
+      }
       reshade::unregister_overlay(nullptr, mgsv::licenses::DrawLicenses);
       reshade::unregister_event<reshade::addon_event::copy_resource>(mgsv::reconstruction::output_size::OnCopyResource);
       reshade::unregister_event<reshade::addon_event::copy_texture_region>(mgsv::presentation::output::ui_layer::OnCopyTextureRegion);

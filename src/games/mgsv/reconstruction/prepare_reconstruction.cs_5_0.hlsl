@@ -31,7 +31,7 @@ RWTexture2D<float4> motion_debug_output : register(u3);
   // Decode once while writing the shared input. Alpha is the game's current
   // highlight mask, not color; DoF needs it unchanged after reconstruction.
   const float4 encoded = encoded_color_texture.Load(int3(pixel, 0));
-  linear_color_output[pixel] = float4(renodx::color::srgb::Decode(max(0.f.xxx, encoded.rgb)), encoded.a);
+  linear_color_output[pixel] = float4(min(renodx::color::srgb::Decode(max(0.f.xxx, encoded.rgb)), 65504.f), encoded.a);
   const float depth = depth_texture.Load(int3(pixel, 0));
   depth_output[pixel] = depth;
 

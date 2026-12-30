@@ -129,6 +129,9 @@ struct Pending {
   Microsoft::WRL::ComPtr<ID3D11CommandList> post;
   // Set the first time the list is executed.
   bool executed = false;
+  // Shared with CancelJobs so a snapshot already copied out of state.pending
+  // will not execute after teardown canceled it.
+  std::shared_ptr<std::atomic<bool>> canceled = std::make_shared<std::atomic<bool>>(false);
 };
 
 // `mutex` protects these members. The query hook pointers below are not
@@ -506,6 +509,9 @@ inline void CancelJobs() {
       if (pending.job.cancel) {
         cancels.push_back(pending.job.cancel);
       } else {
+        if (pending.canceled != nullptr) {
+          pending.canceled->store(true, std::memory_order_release);
+        }
         dropped.push_back(std::exchange(pending.job, {}));
       }
     }
@@ -581,7 +587,9 @@ inline void OnExecuteSecondaryCommandList(
       context->ExecuteCommandList(pending.prefix.Get(), TRUE);
       if (pending.job.run_merged) {
         const ExecutionGuard execution_guard;
-        pending.job.run_merged(command_list, !pending.executed);
+        if (pending.canceled == nullptr || !pending.canceled->load(std::memory_order_acquire)) {
+          pending.job.run_merged(command_list, !pending.executed);
+        }
       }
     }
     return;
@@ -602,7 +610,7 @@ inline void OnExecuteSecondaryCommandList(
     producer_records::Submit(pending.prefix.Get());
     d3d12_timing::CpuSubmission::EndPart("native prefix");
     // Every native prefix runs even when its job was canceled.
-    if (pending.job.run) {
+    if (pending.job.run && (pending.canceled == nullptr || !pending.canceled->load(std::memory_order_acquire))) {
       pending.job.run(command_list, {.first = !pending.executed, .state_saved = state_guard.IsActive()});
     }
   }
