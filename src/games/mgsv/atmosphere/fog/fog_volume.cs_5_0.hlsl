@@ -120,7 +120,7 @@ RWTexture2D<float4> volume : register(u0);
         local_light += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * (reached - passed);
         reached = passed;
       }
-      float4 result = float4(max(light + local_light + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / fog_scene.m_fogParam[1].y, saturate(transmittance));
+      float4 result = float4(min(max(light + local_light + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / max(fog_scene.m_fogParam[1].y, 1.0e-6), 65504.0), saturate(transmittance));
       // The debug views, over a dimmed scene: sun visibility, local lights,
       // or sky visibility. Scaled into true exposed linear units so the
       // overlay stays visible when post-scene exposure is active.

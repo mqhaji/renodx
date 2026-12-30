@@ -111,7 +111,7 @@ VSOut main(
   o.pos = clip_position;
   o.texcoord0 = float2(inv_cols * (float)(frame0 % cols) + v_texcoord0.x, inv_rows * (float)(frame0 / cols) + v_texcoord0.y);
   o.texcoord1 = float3(inv_cols * (float)(frame1 % cols) + v_texcoord0.x, inv_rows * (float)(frame1 / cols) + v_texcoord0.y, blend_frac);
-  o.texcoord2 = float4(g_vsScene.m_exposure.z / exposure, 1.0, clip_position.w, g_vsObject.m_localParam[3].y < 0.0 ? 1.0 : 0.0);
-  o.texcoord3 = float4(luminance * v_color.rgb, v_color.a * fade);
+  o.texcoord2 = float4(luminance / exposure, g_vsScene.m_exposure.z, clip_position.w, g_vsObject.m_localParam[3].y < 0.0 ? 1.0 : 0.0);
+  o.texcoord3 = float4(v_color.rgb, v_color.a * fade);
   return o;
 }

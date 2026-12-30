@@ -293,7 +293,8 @@ inline void OnCloudDraw(reshade::api::command_list* cmd_list) {
     context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
     context->GenerateMips(state.shadow_mips.Get());
     state.last_fill = std::chrono::steady_clock::now();
-    sky::FillEnvironment(context, buffers, std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get(), state.shadow_input.Get()}, state.linear_wrap.Get(), state.draw_sun_share);
+    const float live_sun_share = std::max(engine::sky_state::forward_beam_share.load(std::memory_order_relaxed), engine::sky_state::DECK_BEAM_SHARE);
+    sky::FillEnvironment(context, buffers, std::array{state.draw_inputs[0].Get(), state.draw_inputs[1].Get(), state.draw_inputs[2].Get(), state.shadow_input.Get()}, state.linear_wrap.Get(), live_sun_share);
     rendering::d3d11_compute_state::Restore(immediate, saved);
     static std::atomic_flag reported = {};
     if (!reported.test_and_set()) {

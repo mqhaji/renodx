@@ -17,6 +17,7 @@ void main(uint3 id: SV_DispatchThreadID) {
   if (!(distance > 0.0 && distance < 0.5 * PANORAMA_SKY)) return;
   const float3 direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / float(size));
   const float3 place = SeaShadowPosition(g_psScene.m_eyepos.xyz + direction * distance, g_psObject.m_localParam[0].xyz);
+  if (!(place.z > 0.0)) return;
   // A panorama texel spans about 3.5 / size radians; half as much again closes
   // the gaps between neighbors. The map's edge stays empty, so that past it the
   // sun shines.

@@ -493,10 +493,10 @@ void main(
     float3 debug_color = 0.0;
     if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 0.5) {
       const float stand_in = meeting.stretched ? 1.0 : panorama_share;
-      const float3 met = (1.0 - 0.5 * stand_in) * hit_light + 0.5 * float3(panorama_share, stand_in, 0.0);
-      const float3 unmet = meeting.blocked ? float3(1, 0, 0) : float3(0, 0, (cube_sky_mean.a > 0.0) ? 0.25 + 0.75 * sky : 0.25);
+      const float3 met = (1.0 - 0.5 * stand_in) * hit_light + 0.5 * float3(panorama_share, stand_in, 0.0) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
+      const float3 unmet = (meeting.blocked ? float3(1, 0, 0) : float3(0, 0, (cube_sky_mean.a > 0.0) ? 0.25 + 0.75 * sky : 0.25)) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
       debug_color = lerp(unmet, met, hit_weight);
-      if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 1.5) debug_color = meeting.remembered ? meeting.remembered_light : float3(meeting.open ? 0.0 : 1.0, 0.0, meeting.open ? 1.0 : 0.0);
+      if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 1.5) debug_color = meeting.remembered ? meeting.remembered_light : float3(meeting.open ? 0.0 : 1.0, 0.0, meeting.open ? 1.0 : 0.0) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
     }
 
     // The sun's or moon's reflection, in place of the game's, off the slopes
@@ -525,9 +525,12 @@ void main(
       const float3 landing_point = view_position.xyz + refracted * (clamp(dot(view_position.xyz - bed, view_up), 0.0, WATER_MAX_DEPTH) / refracted_cosine);
       const float4 landing_clip = mul(float4(landing_point, 1.0), g_psScene.m_projection);
       bed_pixel = (landing_clip.xy / landing_clip.w * float2(0.5, -0.5) + 0.5) * g_psSystem.m_renderInfo.xy;
-      bed_z = all(bed_pixel >= 0.0) && all(bed_pixel < g_psSystem.m_renderInfo.xy)
-                  ? g_psScene.m_projectionParam.z / (depth_texture.Load(int3(int2(bed_pixel), 0)).x - g_psScene.m_projectionParam.w)
-                  : landing_clip.w;
+      if (all(bed_pixel >= 0.0) && all(bed_pixel < g_psSystem.m_renderInfo.xy)) {
+        const float raw_bed_depth = depth_texture.Load(int3(int2(bed_pixel), 0)).x;
+        bed_z = raw_bed_depth > 0.0 ? g_psScene.m_projectionParam.z / (raw_bed_depth - g_psScene.m_projectionParam.w) : landing_clip.w;
+      } else {
+        bed_z = landing_clip.w;
+      }
       bed = landing_point * (bed_z / landing_clip.w);
     }
     float2 bed_uv = bed_pixel * g_psSystem.m_renderBuffer.zw;
@@ -611,7 +614,7 @@ void main(
     color.xyz += seen_bed + hit_reflection;
     color.xyz = lerp(color.xyz, VolumeFog(float4(foam_color * (sun_light * (sun_facing * shadow) + ambient), 1.0), fog).xyz, foam);
     if (CUSTOM_MGSV_WATER_DEBUG_VIEW >= 0.5) {
-      color = float4((CUSTOM_MGSV_WATER_DEBUG_VIEW >= 2.5) ? 0.25 * focus : debug_color, 1.0);
+      color = float4((CUSTOM_MGSV_WATER_DEBUG_VIEW >= 2.5) ? (0.25 * focus / CUSTOM_POST_SCENE_EXPOSURE_SCALE) : debug_color, 1.0);
       edge = 1.0;
       edge_second = 1.0;
     }

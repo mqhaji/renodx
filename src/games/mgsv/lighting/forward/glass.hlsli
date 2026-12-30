@@ -213,7 +213,9 @@ GlassOutput main(GlassInput input) {
   // NApplyVolFog
   const float2 clip_position = pixel / g_psScene.m_viewportSize.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
   float4 fog = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, view_z, g_psScene.m_fogParam[1].xy, true);
-  fog += inMesh.Sample(g_samplerPoint_Wrap, frac(pixel * 0.125)).w / 128.0;
+  if (CUSTOM_RECONSTRUCTION_MODE == 0.0 && !mirrors_light) {
+    fog.rgb += inMesh.Sample(g_samplerPoint_Wrap, frac(pixel * 0.125)).w / (128.0 * CUSTOM_POST_SCENE_EXPOSURE_SCALE);
+  }
   light = light * fog.a + fog.rgb;
 
   GlassOutput output;

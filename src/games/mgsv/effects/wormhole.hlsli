@@ -11,6 +11,7 @@
 // Mod edit: ApplyTppTonemap skips the game's curve when RenoDX tone mapping is on.
 
 #include "../rendering/game_shader_common.hlsli"
+#include "../shared.h"
 #include "../tonemap/tonemap.hlsli"
 
 Texture2D<float4> inDiffuseTexture : register(t0);
@@ -107,18 +108,18 @@ void main(WormholeInput input, out float4 output : SV_Target0) {
 #else
     const float glow = saturate((0.15 * completion_gamma + above_line - 0.1 * distortion) * 0.05);
 #endif
-    color += detail * glow * (float3(25, 5, 0.1) * intensity);
+    color += detail * glow * (float3(25, 5, 0.1) * intensity) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
     const float3 fire_color = distortion * distortion * float3(5, 2.5, 1);
 #ifdef MOVING_EFFECT
-    color += fire_color * saturate((1 - shown) * 270 - 230);
+    color += fire_color * saturate((1 - shown) * 270 - 230) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 #else
-    color += fire_color * saturate(above_line * 270 - 67.5);
+    color += fire_color * saturate(above_line * 270 - 67.5) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
 #endif
 
     color = GammaCorrection(ApplyTppTonemap(color, g_psMaterial.m_materials[5].xyz));
     const float fade = pow(saturate(completion * 1.65), 8);
     const float facing = dot(input.tangent_to_world[2], eye);
-    color = (alpha > 0.95 && facing > 0.25) ? fire_color * 3 : color;
+    color = (alpha > 0.95 && facing > 0.25) ? GammaCorrection(GammaDecode(fire_color * 3) / CUSTOM_POST_SCENE_EXPOSURE_SCALE) : color;
     output = float4(color * fade, fade);
   }
 }

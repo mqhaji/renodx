@@ -88,7 +88,7 @@ void main(
   attenuation *= 1 - pow(saturate(abs(dot(view.xz, wind))), 16) * (1 - close_share);
 
   const float ln = saturate(dot(g_psObject.m_localParam[0].xyz, normal));
-  const float3 ambient = g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz;
+  const float3 ambient = (g_psLight.m_lightParams[0].xyz * dot(normal, float3(0, 1, 0)) + g_psLight.m_lightParams[1].xyz) / CUSTOM_POST_SCENE_EXPOSURE_SCALE;
   float3 color = intensity * float3(1, 0.5, 0.15) * (ln * (g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE * g_psScene.m_exposure.z) + ambient);
 
   const float far_sand = wind_pattern * facing;

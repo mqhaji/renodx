@@ -62,7 +62,7 @@ float4 FogAt(float2 pixel, float view_z, bool cubic) {
 
 // On Vanilla, the game's sRGB encode.
 float3 EncodeSrgb(float3 linear_color) {
-  if (CUSTOM_MGSV_ENHANCED_WATER) return renodx::color::srgb::Encode(linear_color);
+  if (CUSTOM_MGSV_ENHANCED_WATER) return renodx::color::srgb::EncodeSafe(linear_color);
   return GammaCorrection(linear_color);
 }
 

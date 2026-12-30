@@ -13,6 +13,7 @@
 
 #include "../atmosphere/clouds/runtime.hpp"
 #include "../atmosphere/sky/environment.hpp"
+#include "../engine/views.hpp"
 #include "../lighting/indirect_lighting_mode.hpp"
 #include "../rendering/d3d11_resources.hpp"
 
@@ -40,7 +41,7 @@ inline constexpr UINT ADDED_INPUTS = 3u;
 inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 
 inline bool OnLiquidDraw(reshade::api::command_list* cmd_list) {
-  if (!lighting::UsesEnhancedIndirectLighting()) return true;
+  if (!lighting::UsesEnhancedIndirectLighting() || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return true;
   const auto sky = atmosphere::sky::GetEnvironmentInputs();
   if (sky.level == nullptr) return true;
   const auto cloud_shadow = atmosphere::clouds::GetShadowMap();

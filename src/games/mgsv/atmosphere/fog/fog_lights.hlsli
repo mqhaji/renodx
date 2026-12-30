@@ -101,7 +101,7 @@ uint2 FogBins(uint2 cells) {
 float FogLightReach(uint light, uint type) {
   const float4 falloff = FogLightVector(light, 6u);
   const float coefficient = type >= 3u ? falloff.z : falloff.w;
-  const float3 color = FogLightVector(light, 4u).xyz * (FogLightVector(light, 8u).y * fog_scene.m_exposure.z);
+  const float3 color = FogLightVector(light, 4u).xyz * (FogLightVector(light, 8u).y * fog_scene.m_exposure.z * max(fog_post_exposure_scale, 1.0e-6));
   float reach = sqrt(max(color.r, max(color.g, color.b)) / FOG_LIGHT_FLOOR);
   // A coefficient too small to end the falloff leaves only the dimness limit.
   if (coefficient > 1.0e-30) {

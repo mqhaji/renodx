@@ -16,10 +16,12 @@
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
+#include "../engine/exposure.hpp"
 #include "../engine/frame_state.hpp"
 #include "../engine/render_targets.hpp"
 #include "../reconstruction/state.hpp"
 #include "../rendering/live_shaders.hpp"
+#include "../shared.h"
 #include "state.hpp"
 
 // The panorama: what the screen has shown around the camera (panorama.hlsli),
@@ -78,6 +80,11 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
         reshade::log::message(reshade::log::level::error, "MgsvWater: could not create the panorama; rivers reflect only what is on screen, and far platforms cast no shadow on the sea.");
       }
     }
+    if (state.panorama_settings == nullptr && !state.panorama_failed) {
+      constexpr UINT bytes = static_cast<UINT>((sizeof(ShaderInjectData) + 15u) & ~15u);
+      const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      device->CreateBuffer(&settings_desc, nullptr, &state.panorama_settings);
+    }
     rendering::live_shaders::Update(device.Get(), "panorama", __panorama, &state.panorama_shader);
     if (state.panorama.input != nullptr) {
       reset_panorama = (state.panorama_cut_generation != cut_generation);
@@ -86,6 +93,11 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
       panorama_center = state.panorama_center;
       panorama_shader = state.panorama_shader.shader;
     }
+  }
+  Microsoft::WRL::ComPtr<ID3D11Buffer> panorama_settings;
+  {
+    const std::shared_lock lock(state.mutex);
+    panorama_settings = state.panorama_settings;
   }
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> ranged;
   if (panorama_shader != nullptr && SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&ranged)))) {
@@ -100,6 +112,12 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> UpdatePanorama(ID3D11Dev
       if (buffer != nullptr) {
         buffer->Release();
       }
+    }
+    if (panorama_settings != nullptr) {
+      ShaderInjectData settings = {};
+      settings.post_scene_exposure_scale = engine::exposure::Latest().post_scale;
+      context->UpdateSubresource(panorama_settings.Get(), 0u, nullptr, &settings, 0u, 0u);
+      context->CSSetConstantBuffers(13u, 1u, panorama_settings.GetAddressOf());
     }
     // The engine draws its object motion image while temporal reconstruction is on (engine/motion_vectors.hpp).
     const auto object_motion = reconstruction::state::IsEnabled()

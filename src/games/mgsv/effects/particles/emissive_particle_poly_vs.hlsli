@@ -82,8 +82,8 @@ VSOut main(
   const float blend = saturate((ev - params.x) / (params.y - params.x));
   const float luminance = lerp(max(params.z, 0.0), max(params.w, 0.0), blend);
 
-  const float4 color = float4(luminance * v_color.rgb, v_color.a * fade);
-  const float4 view_params = float4(g_vsScene.m_exposure.z / exposure, 1.0, clip_position.w, g_vsObject.m_localParam[3].y < 0.0 ? 1.0 : 0.0);
+  const float4 color = float4(v_color.rgb, v_color.a * fade);
+  const float4 view_params = float4(luminance / exposure, g_vsScene.m_exposure.z, clip_position.w, g_vsObject.m_localParam[3].y < 0.0 ? 1.0 : 0.0);
 
   o.pos = clip_position;
   o.texcoord0 = v_texcoord;

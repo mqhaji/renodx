@@ -141,6 +141,8 @@ cbuffer EnvironmentPass : register(b11) {
   float environment_sea_light_height;
   // The share of the sun's or moon's light in the cloud draw's object constants.
   float cloud_sun_share;
+  // 1.0: reduce environment_level texels only; 0.0: fill octahedral map only.
+  float environment_level_only;
 }
 
 // The cloud draw's inLowEnergyTexture, inPotentialTexture and g_tex_fog.
@@ -232,6 +234,7 @@ float4 FarFog(float3 direction) {
       direction, toward_sun, beam_irradiance, ground_radiance, fog_materials[2].w, m_exposure.z);
   const float lights_match = AtmosphereLightsMatch((fog_flags & 1u) != 0u, fog_object_rows[10].xyz, toward_sun);
   const float from_maps = fog_shadow_strength * lights_match;
+  if (!(m_fogParam[1].x > 1.0e-6)) return float4(0.0, 0.0, 0.0, 1.0);
   // Sixteen stretches, each eight of the volume's slices, lit as its middle.
   float3 light = 0.0;
   float reached = 1.0;
@@ -288,11 +291,14 @@ SkyLight GetSkyLight(float3 direction) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV_GroupIndex) {
-  const float3 texel_direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / ENVIRONMENT_TEXELS);
-  const SkyLight texel = GetSkyLight(texel_direction);
-  // The ground eases in over the first degrees under the horizon, where it
-  // is far and under the haze.
-  environment[id.xy] = float4(lerp(texel.passed + texel.fog, environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 1.0);
+  if (environment_level_only < 0.5) {
+    const float3 texel_direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / ENVIRONMENT_TEXELS);
+    const SkyLight texel = GetSkyLight(texel_direction);
+    // The ground eases in over the first degrees under the horizon, where it
+    // is far and under the haze.
+    environment[id.xy] = float4(min(lerp(texel.passed + texel.fog, environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 65504.0), 1.0);
+    return;
+  }
 
   if (any(group.xy != 0u)) return;
   level_samples[index] = GetSkyLight(LevelDirection(index));
@@ -307,8 +313,9 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
     sky_level.passed += level_samples[level_index].passed * weight;
     sky_level.fog += level_samples[level_index].fog * weight;
   }
-  const float3 toward_sun = normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz);
-  const float sun_height = saturate(toward_sun.y);
+  const bool has_sun = length(sun_toward_light.xyz) > 1.0e-4;
+  const float3 toward_sun = has_sun ? normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz) : float3(0.0, 1.0, 0.0);
+  const float sun_height = has_sun ? saturate(toward_sun.y) : 0.0;
   const float3 open_sun_level = sun_light_color.rgb * m_exposure.z * sun_height;
   // FarFog runs in the scene's exposed physical units with no separate fog
   // exposure offset, so the fog contributes at full weight.
@@ -330,7 +337,9 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
   // clouds' shadow at the camera, the same radiance down every direction
   // under the horizon: only the constant and the vertical term see it.
   const float4 measured = ground_color.Load(int3(0, 0, 0));
-  const float3 sun_level = open_sun_level * CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, 0.0, toward_sun);
+  // Use the landscape-mean unshadowed sun level so a single cloud shadow
+  // crossing the camera does not swing global SH ground bounce by up to 2.8x.
+  const float3 sun_level = open_sun_level;
   const float3 ground = (measured.a > 0.0 ? measured.rgb : SKY_GROUND_ALBEDO) * (map_level + sun_level);
   light[0] += ground * (0.282095 * 2.0 * SKY_PI);
   light[2] -= ground * (0.488603 * SKY_PI);

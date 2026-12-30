@@ -85,8 +85,8 @@ VSOut main(
 
   o.pos = clip_position;
   o.texcoord0 = v_texcoord0;
-  o.texcoord1 = float4(g_vsScene.m_exposure.z / exposure, 1.0, clip_position.w, g_vsObject.m_localParam[3].y < 0.0 ? 1.0 : 0.0);
+  o.texcoord1 = float4(luminance / exposure, g_vsScene.m_exposure.z, clip_position.w, g_vsObject.m_localParam[3].y < 0.0 ? 1.0 : 0.0);
   o.texcoord2 = offset_position.xyz;
-  o.texcoord3 = float4(luminance * v_color.rgb, v_color.a * fade);
+  o.texcoord3 = float4(v_color.rgb, v_color.a * fade);
   return o;
 }

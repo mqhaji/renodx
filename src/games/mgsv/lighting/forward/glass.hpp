@@ -13,6 +13,7 @@
 
 #include "../../atmosphere/clouds/runtime.hpp"
 #include "../../atmosphere/sky/environment.hpp"
+#include "../../engine/views.hpp"
 #include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/scene_copy.hpp"
 #include "../../rendering/texture_maps.hpp"
@@ -55,13 +56,14 @@ inline constexpr UINT ADDED_INPUTS = 5u;
 inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 
 inline bool OnGlassDraw(reshade::api::command_list* cmd_list, UINT cube_slot) {
-  if (!UsesEnhancedIndirectLighting()) return true;
+  if (!UsesEnhancedIndirectLighting() || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return true;
   const auto sky = atmosphere::sky::GetEnvironmentInputs();
   if (sky.level == nullptr) return true;
+  const auto scene = rendering::scene_copy::CopyTargetOnce(cmd_list);
+  if (scene == nullptr) return true;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   const auto cloud_shadow = atmosphere::clouds::GetShadowMap();
   const auto cube_sky = rendering::texture_maps::Find(context, cube_slot, rendering::texture_maps::CUBE_SKY);
-  const auto scene = rendering::scene_copy::CopyTargetOnce(cmd_list);
   displaced_inputs.Replace(context, {sky.map.Get(), sky.level.Get(), cloud_shadow.Get(), cube_sky.Get(), scene.Get()});
   return true;
 }

@@ -64,7 +64,7 @@ static const float SHADOW_CONTACT_WIDE_RADIUS = 12.0;
 // and the shadow map's hard taps still keep its highlights out of the shade.
 // Both come back by 0.004.
 float SunShadowDetail(float3 light) {
-  return saturate((max(light.r, max(light.g, light.b)) - 0.001) / 0.003);
+  return saturate((max(light.r, max(light.g, light.b)) * CUSTOM_POST_SCENE_EXPOSURE_SCALE - 0.001) / 0.003);
 }
 
 struct PcssProjection {

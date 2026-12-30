@@ -51,7 +51,7 @@ struct ParticleInput {
 // The size in meters that the whole texture has on the sprite: the square root of its area.
 float ComputeTextureSize(float2 uv, float view_z) {
   const float2 pixel_size = g_psScene.m_projectionParam.xy * (2.0 * view_z) * g_psObject.m_localParam[2].zw;
-  return sqrt(abs(pixel_size.x * pixel_size.y / determinant(float2x2(ddx(uv), ddy(uv)))));
+  return sqrt(abs(pixel_size.x * pixel_size.y / max(abs(determinant(float2x2(ddx(uv), ddy(uv)))), 1.0e-12)));
 }
 
 ParticleOutput main(ParticleInput input) {
@@ -97,12 +97,14 @@ ParticleOutput main(ParticleInput input) {
         // much. Only the tint's strongest channel counts, since a red tint is not less soot.
         const float level = saturate(renodx::color::y::from::BT709(texture_color) * fire.x)
                             * renodx::math::Max(input.color.rgb) * particle.a;
+#ifdef VIEW_ANGLE_ALPHA
+        linear_light = LINEAR_LIGHT_ADD;
+#else
         linear_light = LINEAR_LIGHT_FLAME;
-        particle.rgb = FLAME_LIGHT;
-        particle.a = renodx::color::srgb::Encode(saturate(level) * (1.0 - exp(-SOOT_ABSORPTION * fire.y * texture_size)));
-#ifndef VIEW_ANGLE_ALPHA
         additive = false;
 #endif
+        particle.rgb = FLAME_LIGHT;
+        particle.a = renodx::color::srgb::Encode(saturate(level) * (1.0 - exp(-SOOT_ABSORPTION * fire.y * texture_size)));
       } else {
         // The game blends encoded values, where an alpha hides more of what is behind than it
         // shows of the flame.
@@ -119,14 +121,14 @@ ParticleOutput main(ParticleInput input) {
       particle.rgb *= abs(g_psObject.m_localParam[3].x) * CUSTOM_TRUE_EXPOSURE(g_psScene.m_exposure.z);
     }
   }
-  if (CUSTOM_ENHANCED_FIRE && !enhanced) particle.rgb = LimitBlueToBlackBody(particle.rgb);
+  if (CUSTOM_ENHANCED_FIRE && !enhanced && fire.w != SHAFT_MATERIAL_MARK) particle.rgb = LimitBlueToBlackBody(particle.rgb);
 #ifdef VOLUMETRIC_FOG
   if (fire.w == SHAFT_MATERIAL_MARK) {
+    particle.rgb *= saturate(CUSTOM_MGSV_SUN_BEAM_SHARE);
     uint vis_w = 0u, vis_h = 0u;
     fog_particle_visibility.GetDimensions(vis_w, vis_h);
     if (vis_w > 0u) {
-      particle.rgb *= FogParticleSunVisibility(input.position.xy - 0.5, input.params.z, g_psSystem.m_renderInfo.xy, g_psScene.m_fogParam[1].x, g_samplerLinear_Clamp)
-                      * saturate(CUSTOM_MGSV_SUN_BEAM_SHARE);
+      particle.rgb *= FogParticleSunVisibility(input.position.xy, input.params.z, g_psSystem.m_renderInfo.xy, g_psScene.m_fogParam[1].x, g_samplerLinear_Clamp);
     }
   }
 #endif

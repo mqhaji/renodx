@@ -376,7 +376,8 @@ void main(
     const float3 shadow_place = SeaShadowPosition(world_position.xyz, sun_direction);
     const float2 shadow_corner = floor(shadow_place.xy - 0.5);
     const float2 shadow_blend = shadow_place.xy - 0.5 - shadow_corner;
-    const float4 in_sun = sea_shadow.GatherRed(g_samplerPoint_Clamp, (shadow_corner + 1.0) / float(SEA_SHADOW_TEXELS)) < shadow_place.z + 2.0;
+    const float4 stored_shadow = sea_shadow.GatherRed(g_samplerPoint_Clamp, (shadow_corner + 1.0) / float(SEA_SHADOW_TEXELS));
+    const float4 in_sun = float4(stored_shadow <= 0.0 || stored_shadow < shadow_place.z + 2.0);
     float sunlit = lerp(lerp(in_sun.w, in_sun.z, shadow_blend.x), lerp(in_sun.x, in_sun.y, shadow_blend.x), shadow_blend.y);
 #if OCEAN_KIND == OCEAN_HIGH_QUALITY
     sunlit = shadow_rate * lerp(1.0, sunlit, PastCascades(view_z));
@@ -419,7 +420,7 @@ void main(
     const float sun_level = max(length(sun_direction.xz), 1e-3);
     const float sun_masking = WaveMasking(max(sun_direction.y, 1e-3) / sun_level, OCEAN_SLOPE_VARIANCE);
     const float glint_passed = eye_masking / (eye_masking + sun_masking);
-    specular = sun_color * (sunlit * saturate(4.0 * day_and_night * day_and_night) * glint_passed * SunReflection(glint_rise, dot(glint_offset, glint_offset), max(glint_hidden, WATER_LEAST_VARIANCE), in_view, saturate(dot(glint_facet, sun_direction))));
+    specular = sun_color * (sunlit * saturate(4.0 * day_and_night * day_and_night) * glint_passed * SunReflection(glint_rise, dot(glint_offset, glint_offset), max(glint_hidden, WATER_LEAST_VARIANCE), max(in_view, 1.0e-3), saturate(dot(glint_facet, sun_direction))));
 
     // The sun's light in the water: what each wave's face takes in, and what
     // comes through the waves toward the eye, more at the crests. The weights are
