@@ -6,13 +6,13 @@ The goal is a path-traced method with DLSS Ray Reconstruction as the highest-qua
 
 ## Overview
 
-**Next, in this order (2026-12-29):**
+**Next, in this order (2026-12-31):**
 
-1. **[Pipeline foundation and menu consolidation](#pipeline-foundation-and-menu-consolidation)**: unified engine cut and frame state, shareable engine render targets, and the unconditional enlarged fog volume are done; mode switch consolidation waits on measured Block 1 pass fusions.
+1. **[Pipeline foundation and menu consolidation](#pipeline-foundation-and-menu-consolidation)**: unified engine cut and frame state, shareable engine render targets, and the unconditional enlarged fog volume are done; mode switch consolidation waits on measured Block 1 pass fusions and cross-API overlap work.
 2. **[Post-scene exposure](#post-scene-exposure)** (done): scene lighting stays in fixed-scale units until reconstruction applies `true_exposure / SCENE_SCALE`, letting Block 1 and Block 2 drop per-pass exposure rescaling.
-3. **[Block 1 unification: stage 5 and lighting fusion](#block-1-unification-stage-5-and-lighting-fusion)**: [stage 5](#stage-5-the-physical-medium)'s offline fog study and unified Atmosphere medium (with the remaining stage 2 items), Block 1 pass fusions, and `Lighting Quality` (with variable reflection ray density for lower tiers).
-4. **[Block 2 unification: post-reconstruction and bloom](#block-2-unification-post-reconstruction-and-bloom)**: fusing reconstruction, temporal unjittered output-size depth, convolution bloom by Fourier transform, and post-scene exposure inside the existing post-filter D3D12 submission, plus output-size post-processing cleanup.
-5. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, remaining missions and variants, the FSR Frame Generation latency limiter, and revisiting Enhanced fire rendering.
+3. **[Block 1 unification: stage 5 and lighting fusion](#block-1-unification-stage-5-and-lighting-fusion)**: core stage 5 physical medium, Tier A/B volumetric fog, shared terrain shadow sweep, shareable-target copy trimming, and fused `gtvbgi_temporal` are done; cross-API fence splitting/overlap, cloud relighting, removing the standalone sky submission, and `Lighting Quality` (with variable reflection ray density for lower tiers) remain open.
+4. **[Block 2 unification: post-reconstruction and bloom](#block-2-unification-post-reconstruction-and-bloom)**: `scene_pyramid`, FFT bloom + near-field glare + solar headroom + temporal EMA, `temporal_depth`, post-scene exposure apply, and post-reconstruction `rain_layer` compositing are done; retiring `FxBloomType`, DoF `steady_far_edges`, and redundant post-processing copies/draws (such as `0xD05F5ABC` sprite overhead) remain open.
+5. **[Coverage](#coverage)**: graphics cards, slower-GPU quality tiers, remaining missions and variants, the FSR Frame Generation latency limiter (Anti-Lag 2 is wired but untested), and revisiting Enhanced fire rendering.
 6. **[Stage 7's offline trials](#stage-7-the-scene-on-d3d12)**, then the rest of stage 7, stage 8 and stage 9.
 
 Stages keep their numbers when the order changes, because other pages refer to them.
@@ -24,17 +24,17 @@ Stages keep their numbers when the order changes, because other pages refer to t
 | 3. Water | Rivers, ponds, puddles and the sea | Passed 2026-12-14 | 2 |
 | 4. Raster lighting and materials | Multiple bounces, shadows, the material record, energy terms, wet surfaces, reflections | What stage 8 needs is done; `Lighting Quality` and variable ray density move to Block 1 unification; speculative items are optional | — |
 | 5. The physical medium | Unified `AtmosphereMode` / `AtmosphereDebugView`, physical atmosphere medium (HG-Draine phase, 2-octave multi-scattering, restored volumetric sunlight, `128^3` Perlin-Worley noise, valley/sea/canopy mist), Tier B half-res near-field volumetric shafts + Block 1 D3D12 SM 6.8 temporal filter, per-cell sky visibility, ACC environment map fill, multi-view clouds, painted canopy shaft suppression | Built and verified live; dry-weather roof occlusion and cloud relighting remain open | 2, foundation |
-| 6. Frame generation | FSR and DLSS Frame Generation, Reflex | Built; [checks](#coverage) and FSR latency limiter open | — |
+| 6. Frame generation | FSR, DLSS, and XeSS Frame Generation; unified Low Latency Mode (Reflex, XeLL, Anti-Lag 2) | Built; [checks](#coverage) and Anti-Lag 2 hardware testing open | — |
 | 7. The scene on D3D12 | Geometry, skinning, materials, lights, acceleration structures | Read-only census done | New engine entries |
 | 8. Ray-traced lighting | Shadows, light sampling, a radiance cache, diffuse rays, reflections, a probe volume for forward surfaces and fog, water caustics | Not started | 4, 5, 7 |
 | 9. Path tracing | Path tracing with Ray Reconstruction | Not started | 8 |
 | Fixes for forward-drawn surfaces | Daylight, sun shadows and reflections on all glass and liquids | Done | 2 |
 | Pipeline foundation and menu consolidation | Unified engine cut signals, shareable engine render targets, unconditional fog volume check, mode switch consolidation | Core hooks, shareable targets and enlarged fog volume done; mode consolidation gated on Block 1 fusions | 2 |
 | Post-scene exposure | Exposure applied after the scene with a fixed scene scale | Done (per-pass rescaling removal runs inside Block 1 and Block 2) | Foundation |
-| Block 1 unification | Stage 5 physical medium, shared terrain shadow sweep, D3D12 pass fusion, cross-API overlap, `Lighting Quality` | Not started | Foundation, post-scene exposure |
-| Block 2 unification | Post-filter D3D12 fusion: temporal unjittered output-size depth, convolution bloom, exposure apply, post-processing copy and DoF cleanup | Not started | Foundation, post-scene exposure |
+| Block 1 unification | Stage 5 physical medium, shared terrain shadow sweep, D3D12 pass fusion, cross-API overlap, `Lighting Quality` | Core fusions and Tier B fog done; cross-API overlap, standalone sky fallback removal, and `Lighting Quality` open | Foundation, post-scene exposure |
+| Block 2 unification | Post-filter D3D12 fusion: temporal unjittered output-size depth, convolution bloom, exposure apply, `rain_layer`, post-processing copy and DoF cleanup | Core Block 2 passes and `rain_layer` done; DoF/copy cleanup and `FxBloomType` retirement open | Foundation, post-scene exposure |
 | Surface detail and post-processing | Terrain relief, sharpening, background blur, photo mode | Not started | — |
-| Lowest priority | XeSS, Analytical TAA improvements, an FSR 3.1 reactive mask, projection coverage, a flare-bomb shadow | Not started | — |
+| Lowest priority | Analytical TAA improvements, projection coverage, a flare-bomb shadow | Not started | — |
 
 The research behind the order and the stages is summarized in [notes/README.md](notes/README.md).
 
@@ -115,7 +115,7 @@ The unified physical atmosphere medium (`atmosphere/medium.hlsli`), per-cell sky
 ### Pass fusion and `Lighting Quality`
 
 - **One terrain shadow sweep** (done). `lighting/shadows/terrain_shadows.hpp` is shared across Direct Shadows, Water and Fog via `EnsureForFog`; `fog_terrain_shadow` is retired (with `fog_terrain_heights` kept for horizon `v_sky_terrain` taps).
-- **Remove the standalone D3D12 sky submission.** Once Sky and GI run under the unified lighting path, delete `sky/runtime.hpp`'s separate D3D12 submission fallback so sky tables always build inside Block 1.
+- **Remove the standalone D3D12 sky submission.** Once Sky and GI run under the unified lighting path, delete `atmosphere/sky/runtime.hpp`'s separate D3D12 submission fallback so sky tables always build inside Block 1.
 - **Trim `gtvbgi_source` copy outputs** (done). Engine G-buffer normals and object motion are imported directly onto D3D12 when created shareable (with automatic copy fallback when `RENODX_MGSV_SHAREABLE_TARGETS=0`), removing `receiver_normal_output` and `receiver_motion_output` from `gtvbgi_source`.
 - **Fuse consecutive D3D12 diffuse passes** (done). `gtvbgi_temporal` and `gtvbgi_nrd_inputs` are fused into one D3D12 compute pass, skipping redundant `previous_direction` accumulation and keeping the `direction` ping-pong history at `1x1` while NRD is active (allocating at lighting resolution only on fallback).
 - **Fuse 3D fog froxel passes** (done). `fog_history` is fused into `fog_volume` so temporal froxel blending and front-to-back column integration execute in one pass; measuring whether froxel shading is faster on D3D12 remains open.
@@ -131,9 +131,11 @@ Keep reconstruction and its neighboring post-processing inside the single existi
 
 - **Reconstruction on unexposed linear HDR.** Run DLSS, FSR or TAA directly on the fixed-scale linear scene output before exposure is applied.
 - **Temporal unjittered output-size depth.** Upscaled reconstruction now runs `temporal_depth.cs_6_8.hlsl` inside Block 2 on D3D12 using the shared depth and motion already on D3D12 (keeping `post_depth_align` only for fill-only and fallback frames), reprojecting along the foreground reverse-Z neighbor at edges and skipping flat-depth waves with `WaveActiveAnyTrue` so silhouettes stay crisp with no Z-lag or mid-air blending. Retiring depth of field's `steady_far_edges` extra passes and history textures awaits a heavy close-focus far-blur edge check. Pre-reconstruction passes keep jittered render-size depth so rebuilt positions stay aligned with the G-buffer.
-- **Bloom by convolution.** With the RenoDX tone mapper, temporal reconstruction and non-zero bloom strength, Block 2 builds a shared SM 6.8 linear HDR `scene_pyramid` (`1/2..1/16`, reusable by upcoming Depth of Field), then `postprocess/bloom/fft.hpp` replaces the game's 10-draw D3D11 bloom/flare chain (plus the five `DRAW2D_SHRINK` `Draw2D_TppLensFlare*` sprite passes when suppression is enabled) with a `512x512` FP32 2D FFT optical convolution (SM 6.8 wave-shuffle `Fft512` running stages `0–5` in registers via `WaveReadLaneAt`, mirror-padded `384x216` active image, finite-support `R_MAX = 62` DC-normalized apodized circular Fraunhofer + steep halo PSF at `10%` diffraction / `90%` halo with live-tunable polygonal blades and no highlight clamp), a 7-mip 4-tap bilinear chain feeding 37-tap multi-element HDR optical ghosts and wide veiling glare, and a 5-octave near-field optical glare upsample fused into the shared half-res RGBA16F bloom output inside Block 2's existing D3D12 submission. Retiring `FxBloomType` and checking pre-DoF out-of-focus highlight behavior remains open.
+- **Bloom by convolution.** With the RenoDX tone mapper, temporal reconstruction and non-zero bloom strength, Block 2 builds a shared SM 6.8 linear HDR `scene_pyramid` (`1/2..1/16`, reusable by upcoming Depth of Field), then `postprocess/bloom/fft.hpp` replaces the game's 10-draw D3D11 bloom/flare chain (plus the five `DRAW2D_SHRINK` `Draw2D_TppLensFlare*` sprite passes when suppression is enabled) with a `512x512` FP32 2D FFT optical convolution (SM 6.8 wave-shuffle `Fft512` running stages `0–5` in registers via `WaveReadLaneAt`, mirror-padded `384x216` active image, finite-support `R_MAX = 62` DC-normalized apodized circular Fraunhofer + steep halo PSF at `10%` diffraction / `90%` halo with live-tunable polygonal blades and no highlight clamp), a 7-mip 4-tap bilinear chain feeding 37-tap multi-element HDR optical ghosts and wide veiling glare, and a 5-octave near-field optical glare upsample with solar-edge radiance headroom restoration and motion-reprojected temporal EMA fused into the shared half-res RGBA16F bloom output inside Block 2's existing D3D12 submission. Retiring `FxBloomType` and checking pre-DoF out-of-focus highlight behavior remains open.
+- **Post-reconstruction rain overlay.** Near-camera rain streaks (`Primitive_TppFxRain_Boost`) render into a direct-shared `RGBA16F` overlay (`rendering/rain_layer.hpp`) with exposed sRGB-encoded additive parity, binned/shadow-mapped local spotlights from fog, and FFT bloom feed via `scene_pyramid`, compositing after `srgb::Encode` so DLSS, FSR, XeSS, and Analytical TAA match native rain opacity without smearing streaks in temporal history.
 - **Apply post-scene exposure in `encode_reconstruction`.** Multiply by the true exposure over `SCENE_SCALE` once as the linear output returns to D3D11.
-- **Output-size post-processing cleanup.** Remove remaining redundant output-size scene copies across depth of field and motion blur, and cull zero-blur depth-of-field quads.
+- **Enhanced Depth of Field & `DRAW2D_SHRINK` routing.** Added an SM 6.8 D3D12 half-res compute pipeline (`postprocess/depth_of_field/enhanced.hpp` and `dof_*.cs_6_8.hlsl`) matching MGSV's scatter CoC, dead-zone (`minimumSize`), and hue-preserving peak rules with CoC-aware bilateral upsampling (~`0.28 ms` at 4K), paired with `output_size` fixes for `DOF_SCATTER_COMPOSITE_NEAR/FAR` `dof_cutoff`, `COLOR_DOWNSAMPLE_PS`, and `PRIMITIVE_TPP_DROPLETS_PS` / `PRIMITIVE_TPP_RESIDUAL_WATER_PS` on `SHRINK_HALF_COLOR`. Supporting the 3 non-scatter DoF branches under upscaling remains an open follow-up.
+- **Output-size post-processing cleanup.** Remove remaining redundant output-size scene copies across depth of field and motion blur, and cull zero-blur depth-of-field quads (and trim per-draw overhead across `0xD05F5ABC` DoF sprite draws).
 
 **Gate:** energy in equals energy out for bloom, no flicker from small bright lights in motion, crisp depth edges in DoF and motion blur, fixed-camera parity, and measured cost lower than or competitive with the passes replaced across `Measure`, `FrameTimeline` and `D3D12Timing`.
 
@@ -210,10 +212,8 @@ The [path-traced method](docs/DESIGN.md#path-traced-method), with the reference 
 
 ## Lowest priority
 
-- **XeSS.** A fourth upscaler in the existing reconstruction slot, using the same inputs as DLSS and FSR. XeSS Frame Generation joins it here: Intel's latency library is mandatory and cannot run beside Reflex, and FSR already serves Intel GPUs.
-- **Analytical TAA.** Previous-depth and disocclusion checks before any relaxation of its clipping. DLSS and FSR are the methods that matter.
+- **Analytical TAA.** Previous-depth and disocclusion checks before any relaxation of its clipping. DLSS, FSR, and XeSS are the methods that matter.
 - **Projection coverage.** The three other hull shapes of the light probes (prism, half cylinder, half square; same pass and constants), terrain decals at Native input size, thermography's alternate branch, mirrors and other secondary views.
-- **A reactive mask for FSR 3.1**, which removes rain streaks and the flies around the player while the camera is still (captured 2026-12-15). DLSS keeps both and has no such input for current models, and FSR 4 does not need one.
 - **A shadow for the flare bomb's light**, which today draws a dark disc under each character while it burns.
 
 ## Rules that carry through every stage

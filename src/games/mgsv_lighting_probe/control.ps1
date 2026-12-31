@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'Measure', 'Lua', 'Gamepad', 'LiveShaders', 'Screenshot', 'FrameTimeline', 'SceneCensus', 'EngineState', 'Dred', 'D3D12Capture', 'ShaderHit', 'Highlight', 'Compare', 'Watch')]
+    [ValidateSet('Status', 'Compile', 'Reload', 'Restore', 'ConfigureDenoiser', 'ReflectionCamera', 'Profile', 'Stability', 'Mark', 'CancelStability', 'PresentWatch', 'CancelPresentWatch', 'Ownership', 'CancelOwnership', 'PluginTiming', 'Setting', 'D3D12Timing', 'CpuTiming', 'Measure', 'Lua', 'Gamepad', 'LiveShaders', 'Screenshot', 'FrameTimeline', 'SceneCensus', 'EngineState', 'Dred', 'D3D12Capture', 'ShaderHit', 'Highlight', 'Compare', 'Watch')]
     [string]$Action = 'Status',
     [ValidateSet('Reflections', 'Bend', 'ShadowPixels', 'ReflectionPixels', 'MaterialPixels', 'Pixels', 'Reconstruction')]
     [string]$Feature = 'Reflections',
@@ -36,6 +36,7 @@ param(
     [float[]]$Color,
     [switch]$FreezeClock,
     [switch]$IncludeTimeline,
+    [switch]$NoWait,
     [string[]]$SnapshotShader = @(),
     [string[]]$SnapshotRole = @(),
     [string]$Key,
@@ -623,7 +624,7 @@ try {
             $built = & cmake --build (Join-Path $repoRoot 'build') --config $BuildConfig --target mgsv-shaders 2>&1
             if ($LASTEXITCODE -ne 0) { throw ('Shader build failed: ' + (($built | Select-String 'error' | Select-Object -First 5 | ForEach-Object Line) -join ' | ')) }
         }
-        $names = if ($Shader.Count -gt 0) { $Shader } else { @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_terrain_heights', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'cloud_shadow', 'sky_environment', 'sky_change', 'sky_transmittance', 'sky_multiple_scattering', 'sky_view', 'panorama', 'panorama_shadow') }
+        $names = if ($Shader.Count -gt 0) { $Shader } else { @('gtvbgi_source', 'gtvbgi', 'gtvbgi_temporal', 'gtvbgi_nrd_output', 'gtvbgi_add', 'fog_volume', 'fog_visibility', 'fog_terrain_heights', 'fog_light_bins', 'fog_local_lights', 'fog_spot_shadow', 'fog_near_march', 'fog_near_temporal', 'cloud_shadow', 'sky_environment', 'sky_change', 'sky_transmittance', 'sky_multiple_scattering', 'sky_view', 'terrain_sweep', 'scene_pyramid', 'bloom_downsample', 'bloom_kernel', 'bloom_fft_h', 'bloom_fft_v', 'bloom_near_upsample', 'ocean_reflection_mips', 'ocean_deck_map', 'panorama', 'panorama_shadow', 'river_depth_mips') }
         $status = Send-Control @{ action = 'live-shaders'; shaders = $names }
     } elseif ($Action -eq 'Lua') {
         if (!$Code) { throw 'Lua requires -Code.' }
@@ -687,7 +688,33 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "compare_captures.py failed: $compareOut" }
         $status = [ordered]@{ ok = $true; directory = $directory; summary = $compareOut; comparison = (Join-Path $directory 'comparison.json') }
     } elseif ($Action -eq 'D3D12Timing') {
-        $status = Send-Control @{ action = 'd3d12-timing'; frames = $Frames }
+        [void](Send-Control @{ action = 'd3d12-timing'; frames = $Frames })
+        if ($NoWait) {
+            $status = (Send-Control @{ action = 'status' }).lighting.d3d12_timing
+        } else {
+            $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max($TimeoutSeconds, [int]($Frames / 2) + 15))
+            do {
+                Start-Sleep -Milliseconds 250
+                $d12 = (Send-Control @{ action = 'status' }).lighting.d3d12_timing
+                $reconDone = ($d12.reconstruction.remaining -eq 0 -or ($d12.reconstruction.submissions -eq 0 -and $d12.diffuse.submissions -gt 0 -and $d12.diffuse.remaining -eq 0))
+                $diffuseDone = ($d12.diffuse.remaining -eq 0 -or ($d12.diffuse.submissions -eq 0 -and $d12.reconstruction.submissions -gt 0 -and $d12.reconstruction.remaining -eq 0))
+                if ($reconDone -and $diffuseDone) { break }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            $status = $d12
+        }
+    } elseif ($Action -eq 'CpuTiming') {
+        [void](Send-Control @{ action = 'cpu-timing'; frames = $Frames })
+        if ($NoWait) {
+            $status = (Send-Control @{ action = 'status' }).lighting.cpu_timing
+        } else {
+            $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max($TimeoutSeconds, [int]($Frames / 2) + 15))
+            do {
+                Start-Sleep -Milliseconds 200
+                $cpu = (Send-Control @{ action = 'status' }).lighting.cpu_timing
+                if ($cpu.remaining -eq 0) { break }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            $status = $cpu
+        }
     } elseif ($Action -eq 'Measure') {
         if (!$status.lighting.settings.available) { throw 'The installed addon has no probe settings interface. Install the matching addon and probe.' }
         if ($Configurations.Count -eq 0) { throw "Measure requires -Configurations, for example 'EE','EV','EE' or 'Base=K1=V1','Test=K1=V2','Base'." }
@@ -704,9 +731,8 @@ try {
         }
         $plan = @()
         $modeKeys = @('DirectLightingShadowsMode', 'IndirectLightingMode')
-        if ($Configurations[0] -match '^[EV]{3}$') { $modeKeys = @('DirectLightingShadowsMode', 'IndirectLightingDiffuseMode', 'IndirectLightingReflectionsMode') }
         foreach ($entry in $Configurations) {
-            if ($entry -match '^[EV]{2,3}$') {
+            if ($entry -match '^[EV]{2}$') {
                 $map = [ordered]@{}
                 for ($i = 0; $i -lt $modeKeys.Count; $i++) {
                     $k = $modeKeys[$i]
@@ -759,11 +785,20 @@ try {
                     $tlDone = & $wait { param($s) !$s.frame_timeline.active -and $s.frame_timeline.path -and $s.frame_timeline.path -ne $prevTl } 60 $false
                     $run.frame_timeline = $tlDone.frame_timeline.path
                 }
+                [void](Send-Control @{ action = 'cpu-timing'; frames = $Frames })
+                $cpuDone = & $wait { param($s) $s.lighting.cpu_timing.remaining -eq 0 } 60 $false
+                $run.cpu_timing = $cpuDone.lighting.cpu_timing
                 [void](Send-Control @{ action = 'd3d12-timing'; frames = 120 })
-                $current = & $wait { param($s) $s.lighting.d3d12_timing.reconstruction.submissions -ge 120 -or $s.lighting.d3d12_timing.diffuse.submissions -ge 120 } 12 $false
-                Start-Sleep -Milliseconds 500
+                $current = & $wait {
+                    param($s)
+                    $r = $s.lighting.d3d12_timing.reconstruction
+                    $d = $s.lighting.d3d12_timing.diffuse
+                    $reconDone = ($r.remaining -eq 0 -or ($r.submissions -eq 0 -and $d.submissions -gt 0 -and $d.remaining -eq 0))
+                    $diffuseDone = ($d.remaining -eq 0 -or ($d.submissions -eq 0 -and $r.submissions -gt 0 -and $r.remaining -eq 0))
+                    $reconDone -and $diffuseDone
+                } 45 $false
+                Start-Sleep -Milliseconds 300
                 $run.d3d12_timing = (Send-Control @{ action = 'status' }).lighting.d3d12_timing
-                [void](Send-Control @{ action = 'd3d12-timing'; frames = 1 })
                 $run.captures = @()
                 for ($taken = 0; $taken -lt $Captures; $taken++) {
                     $previous = (Send-Control @{ action = 'status' }).ownership.path

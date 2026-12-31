@@ -28,9 +28,14 @@ inline constexpr std::array SETTING_KEYS = {
     "DirectLightingShadowSoftness",
     "DirectLightingContactShadowLength",
     "DirectLightingContactShadowSpotlightLimit",
+    "AntiAliasingMode",
     "FxTemporalReconstructionMode",
     "FxUpscalingQuality",
     "FxDlssModel",
+    "FxDitherStrength",
+    "FrameGenerationMode",
+    "LowLatencyMode",
+    "WaterMode",
     "AtmosphereMode",
     "AtmosphereFogShadowStrength",
     "AtmosphereFogHeightFalloff",
@@ -301,6 +306,45 @@ inline Json Timing() {
     }
     result[STREAM_NAMES[stream]] = {{"submissions", source.submissions}, {"remaining", report->remaining[stream]}, {"total", describe(source.total, source.submissions)}, {"spans", std::move(spans)}, {"cpu_submissions", source.cpu_submissions}, {"cpu_parts", std::move(cpu_parts)}};
   }
+  return result;
+}
+
+inline std::string RequestCpuTiming(uint32_t frames) {
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return "The installed addon has no CPU timing interface";
+  const std::shared_lock lock(provider->mutex);
+  if (provider->request_cpu_timing == nullptr) return "The installed addon has no CPU timing interface";
+  provider->request_cpu_timing(frames);
+  return {};
+}
+
+inline Json CpuTiming() {
+  Json result = {{"available", false}};
+  auto* provider = api::shared.data;
+  if (provider == nullptr) return result;
+  const auto report = std::make_unique<mgsv::rendering::cpu_timing::Report>();
+  {
+    const std::shared_lock lock(provider->mutex);
+    if (provider->read_cpu_timing == nullptr) return result;
+    provider->read_cpu_timing(report.get());
+  }
+  result["available"] = true;
+  result["frames"] = report->frames;
+  result["remaining"] = report->remaining;
+  result["redundant_state_captures"] = report->redundant_state_captures;
+  Json buckets = Json::array();
+  for (const auto& bucket : report->buckets) {
+    buckets.push_back({
+        {"name", bucket.name.data()},
+        {"calls", bucket.calls},
+        {"contended_calls", bucket.contended_calls},
+        {"sum_us", bucket.sum_us},
+        {"mean_us", bucket.calls == 0u ? 0.0 : bucket.sum_us / static_cast<double>(bucket.calls)},
+        {"min_us", bucket.min_us},
+        {"max_us", bucket.max_us},
+    });
+  }
+  result["buckets"] = std::move(buckets);
   return result;
 }
 

@@ -47,7 +47,7 @@ Every flame, fireball, ember and scorch mark gives off the light of real fire, i
 ## Smoke and dust
 
 - **Daylight.** With Sky and Global Illumination on Enhanced the ambient pair and the sun change as they do on the ground, where the engine hands them to its draws ([sky](../atmosphere/sky/README.md#what-reads-the-map)). Every effect follows without a port.
-- **Shadows.** With Fog on Enhanced, lit particles take the fog's sun visibility instead of the game's shadow maps ([fog](../atmosphere/fog/README.md#particles), which also names the exceptions).
+- **Shadows.** With Fog on Enhanced, lit particles take the fog's sun visibility instead of the game's shadow maps ([fog](../atmosphere/fog/README.md#lamps-particles-and-painted-shafts), which also names the exceptions).
 
 ## Splashes and raindrops
 

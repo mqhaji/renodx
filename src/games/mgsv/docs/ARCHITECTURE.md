@@ -40,7 +40,8 @@ Each feature's folder is described by the guide in it. This table covers the res
 | `rendering/scene_copy.hpp`, `rendering/linear_light_blend.hlsli` | A copy of the scene for ports that blend with it in linear light: clouds, flames and glass |
 | `rendering/motion.hlsli` | The precise form in which ports write motion while reconstruction is on, and how to read both forms |
 | `rendering/random.hlsli` | Random numbers for noise that must not repeat |
-| `rendering/probe_api.hpp`, `rendering/probe_controls.hpp`, `rendering/d3d12_timing.hpp` | What the [lighting probe](../../mgsv_lighting_probe/README.md) can read, change and time. No cost unless it asks |
+| `rendering/probe_api.hpp`, `rendering/probe_controls.hpp`, `rendering/d3d12_timing.hpp`, `rendering/cpu_timing.hpp`, `rendering/d3d12_capture.hpp`, `rendering/d3d12_dred.hpp` | What the [lighting probe](../../mgsv_lighting_probe/README.md) can read, change, capture and time (including DRED breadcrumbs). Zero cost unless requested |
+| `rendering/rain_layer.hpp` | Direct-shared `RGBA16F` post-reconstruction overlay for near-camera rain streaks (`Primitive_TppFxRain_Boost`), composited after `srgb::Encode` and fed into `scene_pyramid` for bloom |
 | `rendering/texture_maps.hpp` | What a compute pass makes once from one of the game's textures: where a cube map shows sky, and what the levels of a river's normal map lose |
 | `materials/` | The material record, the BRDF, the ports of the materials that bake a cube map into albedo, and the wetness model ([material contracts](../materials/README.md)) |
 | `lighting/native/` | Ports of the game's ambient and direct light draws: one source for the local lights and one for the sun and moon |
@@ -48,9 +49,10 @@ Each feature's folder is described by the guide in it. This table covers the res
 | `lighting/indirect_lighting_mode.hpp` | The one check that decides whether a view gets Enhanced indirect lighting |
 | `atmosphere/medium.hlsli`, `atmosphere/settings.hpp`, `atmosphere/rain_cover.hlsli` | The shared physical atmosphere medium math (HG-Draine Mie phase, Wrenninge multi-scattering, volumetric beam restoration, no cbuffer register bindings), unified `AtmosphereMode` / `AtmosphereDebugView` controls, and the rain-shelter lookup |
 | `atmosphere/fog/near_field.hpp`, `fog_near_march.cs_5_0.hlsl`, `fog_near_temporal.cs_6_8.hlsl` | Tier B half-res D3D11 near-field volumetric raymarch (`0..140 m`) paired with Block 1's D3D12 SM 6.8 temporal/bilateral filter over shared `RGBA16F` + `RGBA32F` targets, with bridge drains before teardown or resize |
-| `postprocess/scene_pyramid.hpp`, `postprocess/bloom/`, `postprocess/depth_of_field/`, `postprocess/motion_blur/` | Shared Block 2 SM 6.8 linear HDR scene mip pyramid (`1/2..1/16`, reusable by bloom and future DoF), FFT/near-field optical glare bloom, and ports for output-size post-processing ([bloom guide](../postprocess/bloom/README.md), [reconstruction guide](../reconstruction/README.md)) |
+| `postprocess/scene_pyramid.hpp`, `postprocess/bloom/`, `postprocess/depth_of_field/`, `postprocess/motion_blur/` | Shared Block 2 SM 6.8 linear HDR scene mip pyramid (`1/2..1/16`, reusable by bloom), FFT/near-field optical glare bloom with solar-edge headroom and temporal EMA, Enhanced Depth of Field (`enhanced.hpp`, `dof_*.cs_6_8.hlsl` D3D12 SM 6.8 compute pipeline), and ports for output-size post-processing ([bloom guide](../postprocess/bloom/README.md), [reconstruction guide](../reconstruction/README.md)) |
+| `reconstruction/xess/`, `presentation/xess.hpp`, `presentation/antilag2.hpp`, `presentation/low_latency.hpp` | Intel XeSS SR/FG, Intel XeLL, AMD Anti-Lag 2, and unified Low Latency Mode dispatch alongside DLSS/Streamline and FSR ([reconstruction guide](../reconstruction/README.md), [frame generation guide](../presentation/README.md)) |
 | `copy/`, `antialiasing/`, `ui/` | Ports of the game's image copies, FXAA and subtitles |
-| `presentation/output/` | The encoding for the display, the UI layer, and the blend of the UI at Present ([tone mapping](../tonemap/README.md), [frame generation](../presentation/README.md#how-it-works)) |
+| `presentation/output/` | The encoding for the display (including 10-bit IS-FAST TPDF dithering via `FxDitherStrength`), the UI layer, and the blend of the UI at Present ([tone mapping](../tonemap/README.md), [frame generation](../presentation/README.md#how-it-works)) |
 
 Shaders that the game builds from one source share one file here, with a small file per shader that defines its variant.
 
@@ -70,14 +72,14 @@ Some phases interleave or depend on the scene; this is the main path:
 
 1. Camera and jitter, then the G-buffer and motion.
 2. The game's AO, ambient light and direct light, with [Enhanced shadows](../lighting/shadows/README.md) inside the light draws.
-3. The game's diffuse copy (`0xD71E843E`), then ours: the light source for the trace, diffuse AO/GI and the reflection rays with their denoising, and the updated diffuse light. This runs before the first skin scatter (`0x6DAF0C4A`), so both scatter passes and the later light meter read the new light ([placement](../lighting/indirect/README.md#the-games-inputs)).
+3. The game's diffuse copy (`0xD71E843E`), then ours: Tier A volumetric fog (`fog_volume`), Tier B near-field fog raymarch (`fog_near_march`), the light source for the trace (`gtvbgi_source`), diffuse AO/GI (`gtvbgi`), and Block 1 on D3D12 (sky tables when needed, fused `gtvbgi_temporal` + NRD input packing, `fog_near_temporal`, reflection rays and NRD denoising), followed by `gtvbgi_add` on D3D11. This runs before the first skin scatter (`0x6DAF0C4A`), so both scatter passes and the later light meter read the new light ([placement](../lighting/indirect/README.md#the-games-inputs)).
 4. Both skin scatter passes, with the game's bytecode.
-5. Deferred composition with fog. It also exports the environment light that a reflection may replace and the fog in front of each receiver.
+5. Deferred composition with two-tier fog. It also exports the environment light that a reflection may replace and the fog in front of each receiver.
 6. The sky, the clouds and forward models.
 7. The scene as it stands is recorded for the next frame's reflections, and the finished reflections replace the environment light ([reflections](../lighting/reflections/README.md)).
-8. The ocean, rivers, particles and the other transparent effects.
-9. Reconstruction, where the engine starts a view's post-processing (`DgDx11::StartPostFilter`): after the last scene writer and before the exposure meter ([contracts](../reconstruction/README.md#how-a-scene-is-reconstructed)).
-10. Bloom, depth of field, motion blur, the tonemap pass, FXAA without reconstruction, UI, and the last pass, which tone maps and encodes.
+8. The ocean, rivers, particles and the other transparent effects. When temporal reconstruction is active, near-camera rain (`Primitive_TppFxRain_Boost`) writes into the shared `rain_layer` instead of the scene target.
+9. Block 2 at `DgDx11::StartPostFilter`: after the last scene writer and before the exposure meter ([contracts](../reconstruction/README.md#how-a-scene-is-reconstructed)). Runs reconstruction (Auto/TAA/FSR/DLSS/XeSS), `temporal_depth`, `scene_pyramid`, FFT bloom + near-field glare + temporal EMA, post-scene exposure apply, and `rain_layer` composite inside one D3D12 submission.
+10. Depth of field (native scatter/non-scatter ports or D3D12 SM 6.8 Enhanced Depth of Field via `enhanced.hpp`), motion blur, the tonemap pass (sampling the shared FFT bloom output when active), FXAA without reconstruction, UI, and the last pass (`GammaControl`), which tone maps, applies film grain and 10-bit IS-FAST TPDF dithering, and encodes.
 
 Everything up to reconstruction works at render size, and everything after it at output size.
 
@@ -116,7 +118,7 @@ Depth of field and motion blur keep the scene in temporaries that other passes u
 
 ## D3D12 bridge
 
-Analytical TAA, FSR, DLSS, the diffuse light's temporal average and denoiser, and the reflections share one D3D12 device and direct queue, on the game's adapter. A frame makes two round trips between the APIs: one for the diffuse light and the reflections, and one for reconstruction. Each has its own bounded command pool and descriptors.
+Analytical TAA, FSR, DLSS, XeSS, the diffuse light's temporal average and denoiser, near-field fog temporal filtering, Block 2's scene pyramid, FFT bloom, temporal depth, Enhanced Depth of Field (`enhanced.hpp`, `dof_*.cs_6_8.hlsl`), and the reflections share one D3D12 device and direct queue, on the game's adapter. A frame makes two round trips between the APIs: Block 1 for the sky tables, diffuse light, near-field fog temporal filter, and reflections, and Block 2 for reconstruction, temporal depth, scene pyramid, FFT bloom, exposure apply, and rain overlay compositing (with Enhanced DoF reusing the same D3D12 device and bridge). Each has its own bounded command pool and descriptors.
 
 | File | Responsibility |
 |---|---|

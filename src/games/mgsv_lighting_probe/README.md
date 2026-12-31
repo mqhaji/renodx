@@ -24,7 +24,7 @@ An accepted request is not a finished one. Wait until `Status` reports the captu
 | `Screenshot -Label <name>` | Saves the next presented frame as a PNG from `GammaControl`'s `SV_Target0` staged at `reshade_begin_effects` before ReShade FX effects, UI composition, and ReShade's overlay (`source: pre_effects`), falling back to `ui_compose`'s UI-free scene (`scene_without_ui`) when ReShade FX does not run or the pre-overlay back buffer (`back_buffer_pre_overlay`) if `ui_compose` is inactive. Add `-PreTonemap` for linear scene color before tonemap (also writes `.npy`), `-Layers` for UI separation/Frame Generation debugging (`_hudless`, `_final_pre`, `_final_post`, `_ui`), and `-KeepRaw` to keep `.bin`/`.json` |
 | `Compare` | Captures multiple named `-Presets 'Name=K1=V1,K2=V2'` (optional `-FreezeClock`, `-PreTonemap`, `-KeepRaw`), saves `state.json` per preset, restores original settings, and runs `compare_captures.py` for metrics + diff/heatmap PNGs |
 | `LiveShaders`, `Reload`, `Restore`, `Compile`, `Watch` | [Shaders in the running game](#shaders-in-the-running-game) |
-| `Measure`, `FrameTimeline`, `D3D12Timing`, `PluginTiming`, `Profile` | [Timing](#timing) |
+| `Measure`, `FrameTimeline`, `D3D12Timing`, `CpuTiming`, `PluginTiming`, `Profile` | [Timing](#timing) |
 | `Stability`, `PresentWatch`, `Mark` | [Image and draw captures](#image-and-draw-captures) |
 | `Ownership`, `SceneCensus` | [Engine captures](#engine-captures) |
 | `ConfigureDenoiser`, `ReflectionCamera` | [Reflections](#reflections) |
@@ -38,7 +38,7 @@ An accepted request is not a finished one. Wait until `Status` reports the captu
 
 - **Single-file hot reload:** `Reload -File <path.hlsl>` compiles one `.hlsl` file (`*_0xXXXXXXXX.ps_5_0.hlsl`, `prepare_reconstruction.cs_5_0.hlsl`, or any `*.cs_5_0.hlsl` / `*.cs_6_8.hlsl`) and pushes it directly into the running game without rebuilding `mgsv-shaders`.
 - **Auto-watch:** `Watch [-WatchPath <dir>]` watches `*.hlsl` and `*.hlsli` under `src/games/mgsv`, automatically recompiling and reloading changed shaders (and `.hlsl` files that `#include` a modified `.hlsli`).
-- **Batch rebuild:** `LiveShaders [-BuildConfig Debug|Release] [-Shader name1,name2] [-Prebuilt]` builds `mgsv-shaders` and sends the compiled compute shaders.
+- **Batch rebuild:** `LiveShaders [-BuildConfig Debug|Release] [-Shader name1,name2] [-Prebuilt]` builds `mgsv-shaders` and sends the compiled compute shaders. The default list covers Block 1 (`gtvbgi_source`, `gtvbgi`, `gtvbgi_temporal`, `gtvbgi_nrd_output`, `gtvbgi_add`), fog (`fog_volume`, `fog_visibility`, `fog_terrain_heights`, `fog_light_bins`, `fog_local_lights`, `fog_spot_shadow`, `fog_near_march`, `fog_near_temporal`), sky/clouds/shadows (`cloud_shadow`, `sky_environment`, `sky_change`, `sky_transmittance`, `sky_multiple_scattering`, `sky_view`, `terrain_sweep`), Block 2 (`scene_pyramid`, `bloom_downsample`, `bloom_kernel`, `bloom_fft_h`, `bloom_fft_v`, `bloom_near_upsample`), and water (`ocean_reflection_mips`, `ocean_deck_map`, `panorama`, `panorama_shadow`, `river_depth_mips`).
 - **Feature sets:** `Reload -Feature <feature>` compiles and swaps one set, and `Restore -Feature <feature>` brings the built-in shaders back. `-SourceDirectory` takes variants from another folder, and `-PixelShader 0x...,0x...` narrows a set. `Compile` only checks.
 
 | Feature | Shaders |
@@ -61,10 +61,11 @@ Measure before any image capture in the same launch, because the copies stay in 
 
 | Action | Use |
 |---|---|
-| `Measure -Configurations 'EE','EV','VV','EE' -Label <name>` | Compares `EE`/`EV`/`VV` presets or arbitrary `'Name=Key1=Val1,Key2=Val2'` definitions (reuse `'Name'` to repeat for A/B/A drift). Runs `PluginTiming`, `FrameTimeline` (when `-IncludeTimeline` or `-Frames >= 60`), `D3D12Timing`, and timed inventories, restores settings, and prints a delta table via `summarize_measure.py` |
-| `FrameTimeline -Frames 60` | Whole-frame GPU command-list spans plus D3D11↔D3D12 `handoffs` wait and return-copy timestamps on the same GPU clock |
-| `D3D12Timing -Frames 120` | The D3D12 passes |
-| `PluginTiming -Frames 60` | CPU time per engine plugin on the build thread |
+| `Measure -Configurations 'EE','EV','VV','EE' -Label <name>` | Compares `EE`/`EV`/`VV` presets or arbitrary `'Name=Key1=Val1,Key2=Val2'` definitions (reuse `'Name'` to repeat for A/B/A drift). Runs `PluginTiming`, `FrameTimeline` (when `-IncludeTimeline` or `-Frames >= 60`), `CpuTiming`, `D3D12Timing`, and timed inventories, restores settings, and prints a delta table via `summarize_measure.py` (including p95/p99/max, GPU gaps, top plugins, D3D12 CPU submission parts, and CPU lock contention) |
+| `FrameTimeline -Frames 60` | Whole-frame GPU and CPU command-list spans plus D3D11↔D3D12 `handoffs` wait, return-copy timestamps, and `list_index` on the same GPU clock |
+| `D3D12Timing -Frames 120 [-NoWait]` | Both Block 1 (`diffuse`) and Block 2 (`reconstruction`) D3D12 GPU spans and per-part CPU submission timings (`signal11`, `wait12`, `execute12`, `signal12`, `wait11`, `return_copy`); waits for active streams to complete unless `-NoWait` is passed |
+| `CpuTiming -Frames 120 [-NoWait]` | Opt-in CPU spinlock wait/hold/contention counts (`ExecutionGuard`), `ImmediateContextStateGuard`, `d3d11_compute_state` capture/restore (including redundant captures), and `output_size` per-draw routing overhead; zero cost when inactive |
+| `PluginTiming -Frames 60` | CPU enter/exit marks per engine plugin on every thread plus worker job spans (`worker`/`end_worker`) |
 | `Ownership -DrawInventory -Timing -Frames 1` | GPU time of every draw and dispatch in one frame |
 | `Profile` | Draws, dispatches and lists of one frame's immediate context |
 
@@ -92,7 +93,7 @@ Every capture records the settings it ran under (`provenance.settings`, or `sett
 - **Check what is missing first.** Limits on events and memory are strict, and the manifest lists what was left out under `omitted`.
 - **A cached list recorded before the capture is reported as unknown**, not guessed. Indirect draws are not seen.
 - **A bound input is not proof that the shader reads it**, and an executed dispatch is not proof that its image is right.
-- **For D3D12 intermediates**, use `D3D12Capture` with named resources (`reflection_depth_mips`, `reflection_raw`, `reflection_hit_info`, `reflection_normal_roughness`, `reflection_viewz`, `reflection_filtered`, `reflection_output`, `reflection_response`, `diffuse_temporal_history`, `diffuse_denoiser_signal`, `diffuse_denoiser_out`, `diffuse_output`, `recon_color`, `recon_motion`, `recon_depth`, `recon_encoded_output`).
+- **For D3D12 intermediates**, use `D3D12Capture` with named resources (`diffuse_temporal_history`, `diffuse_denoiser_signal`, `diffuse_denoiser_out`, `diffuse_output`, `reflection_depth_mips`, `reflection_raw`, `reflection_hit_info`, `reflection_normal_roughness`, `reflection_viewz`, `reflection_filtered`, `reflection_output`, `reflection_response`, `recon_fft_bloom`, `recon_scene_pyramid`, `recon_aligned_depth`, `recon_color`, `recon_motion`, `recon_depth`, `recon_rain_layer`, `recon_encoded_output`).
 - **Two shaders with the same bytes** are listed as aliases, so a name alone does not tell which method ran.
 - **Do not run two captures at once**, and do not call a problem fixed because a heavy capture made it disappear.
 

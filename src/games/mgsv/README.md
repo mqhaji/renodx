@@ -8,8 +8,9 @@ Place `renodx-mgsv.addon64` beside `mgsvtpp.exe`, with ReShade and the DLLs of t
 
 | Feature | DLLs beside `mgsvtpp.exe` |
 |---|---|
-| FSR (the default upscaler) | `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` ([where to get them](reconstruction/fsr/README.md)) |
-| DLSS | `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` |
+| AMD FSR (upscaling) | `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll` ([where to get them](reconstruction/fsr/README.md)) |
+| NVIDIA DLSS (upscaling) | `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `nvngx_dlss.dll` |
+| Intel XeSS (upscaling) | `libxess.dll` ([where to get it](reconstruction/README.md#settings)) |
 | Global Illumination | `NRD.dll` 4.18 ([how to build it](lighting/reflections/README.md#the-nrd-library)) |
 | Frame generation | [The provider's DLLs](presentation/README.md#installation) |
 
@@ -23,11 +24,11 @@ Shadows, Global Illumination, Atmosphere, Water, Fire and Bloom Type each switch
 
 ### Temporal reconstruction
 
-**Temporal Reconstruction** replaces the game's FXAA with Analytical TAA, FSR or NVIDIA DLSS. FSR and DLSS can also render the scene at a lower resolution and rebuild it at the one set in the game. New profiles use FSR with Auto quality; with DLSS, model F is the default where it is supported. Off restores FXAA. Some special views and rain flashes still have [problems](reconstruction/README.md#limits). See the [reconstruction guide](reconstruction/README.md).
+**Temporal Reconstruction** (`AntiAliasingMode`) replaces the game's FXAA with Auto (the default: Intel → XeSS, AMD → FSR, NVIDIA → DLSS), Analytical TAA, AMD FSR, NVIDIA DLSS, or Intel XeSS. FSR, DLSS, and XeSS can also render the scene at a lower resolution and rebuild it at the one set in the game with Auto quality; with DLSS, model F is the default where it is supported. Off restores FXAA. When temporal reconstruction is active, near-camera rain streaks composite through a dedicated post-reconstruction `RGBA16F` overlay (`rendering/rain_layer.hpp`) so rain keeps native opacity and sharpness while temporal history stays rain-free. Some special views and edge cases still have [limits](reconstruction/README.md#limits). See the [reconstruction guide](reconstruction/README.md).
 
 ### Frame generation
 
-**Frame Generation** (Off by default) shows generated frames between the game's frames, with AMD FSR or NVIDIA DLSS, while the HUD and menus stay sharp. NVIDIA DLSS can show up to six frames for each of the game's where the GPU allows. **NVIDIA Reflex Low Latency** (On by default) shortens the time from input to display, also without frame generation. Frame generation needs temporal reconstruction. Restart the game after turning it on or changing the provider; after that it can be turned off and on while playing. See the [frame generation guide](presentation/README.md).
+**Frame Generation** (Off by default) shows generated frames between the game's frames, with AMD FSR, NVIDIA DLSS, or Intel XeSS, while the HUD and menus stay sharp. NVIDIA DLSS can show up to six frames for each of the game's where the GPU allows. **Low Latency Mode** (`LowLatencyMode`, On by default) automatically selects NVIDIA Reflex, Intel XeLL, or AMD Anti-Lag 2 based on the active provider and GPU vendor to shorten input-to-display latency, including without frame generation. Frame generation needs temporal reconstruction. Restart the game after turning it on or changing the provider; after that it can be turned off and on while playing. See the [frame generation guide](presentation/README.md).
 
 ### Global illumination
 
@@ -55,7 +56,7 @@ Shadows, Global Illumination, Atmosphere, Water, Fire and Bloom Type each switch
 
 ### Image and output
 
-- **Tone Mapper**, brightness and color grading are in the [tone mapping guide](tonemap/README.md).
+- **Tone Mapper**, brightness, 10-bit IS-FAST TPDF output dithering (`FxDitherStrength`), and color grading are in the [tone mapping guide](tonemap/README.md).
 - **Bloom Type** blends bloom in linear light, without the haze of the game's. **Bloom** sets its strength. See the [bloom guide](postprocess/bloom/README.md).
 - **UI Visibility**, under Output, hides the game's menus, text and HUD for this session. The game still takes menu input while they are hidden.
 
@@ -68,7 +69,7 @@ Reset All restores the defaults. Preset Off selects Vanilla for every feature an
 | Guide | Contents |
 |---|---|
 | [Temporal reconstruction](reconstruction/README.md) | Reconstruction methods and upscaling, with depth of field and motion blur at output size |
-| [Frame generation](presentation/README.md) | FSR and DLSS Frame Generation, Reflex, and how frames reach the screen |
+| [Frame generation](presentation/README.md) | FSR, DLSS, and XeSS Frame Generation, Low Latency Mode (Reflex, XeLL, Anti-Lag 2), and how frames reach the screen |
 | [Indirect lighting](lighting/indirect/README.md), [reflections](lighting/reflections/README.md) | The two halves of Global Illumination |
 | [Direct lighting](lighting/shadows/README.md) | Shadow filtering, contact shadows, terrain shadows and the sun's movement |
 | [Materials](materials/README.md) | What the G-buffer holds, how materials are decoded, and wet surfaces |

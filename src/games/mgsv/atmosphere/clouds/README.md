@@ -38,7 +38,7 @@ The game's clouds have no place in the world: the shader marches from a dome aro
 
 ## Limits
 
-- Forward models take no cloud shadow. Glass and liquids do with Global Illumination on Enhanced, and lit particles through the [fog's sun visibility](../fog/README.md#particles).
+- Forward models take no cloud shadow. Glass and liquids do with Global Illumination on Enhanced, and lit particles through the [fog's sun visibility](../fog/README.md#lamps-particles-and-painted-shafts).
 - Shadows appear when the sun draw is next recorded after switching on, and go at once when switching off.
 - In the fog they apply together with the shadow maps, so they fade out around dawn and dusk.
 - The shadow map runs with the generative clouds' draw, which the ACC does not have; the painted cloud layers' draw fills the sky environment map without clouds there when no generative cloud fill has run recently.

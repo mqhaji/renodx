@@ -7,18 +7,18 @@ Reusable offline Python and PowerShell scripts supporting the reference notes in
 | Variable | Used by | Value |
 |---|---|---|
 | `MGSV_DECOMP_DB` | `exe/db.py`, `captures/export.py`, `captures/formats.py`, `captures/names.py`, `weather/fox2_dump.py` | Path to the community decompile SQLite database (`mgsv.db`, opened read-only) |
-| `MGSV_DECOMP_DIR` | `exe/db.py` (`mcp` subcommand) | Optional folder holding `mgsv_mcp.py` (defaults to the directory containing `MGSV_DECOMP_DB`) |
+| `MGSV_DECOMP_DIR` | `exe/db.py` (`mcp` subcommand) | Optional folder holding external MCP helper script mgsv_mcp.py (defaults to the directory containing `MGSV_DECOMP_DB`) |
 | `MGSV_GAME_DIR` | `exe/pe.py`, `shaders/embedded_source.py`, `shaders/fxc43.py`, `shaders/check_signatures.py` | Path to the `MGS_TPP` game directory containing `mgsvtpp.exe` |
 | `MGSV_SHADER_DUMP` | `shaders/embedded_source.py`, `shaders/fxc43.py`, `shaders/check_signatures.py` | Shader dump directory (defaults to `<MGSV_GAME_DIR>/renodx-dev/dump`) |
 | `RENODX_ROOT` | `shaders/preprocess.py`, `shaders/check_signatures.py`, `shaders/check_all.py`, `shaders/check_ports.py` | Repository root (defaults automatically relative to this folder) |
 | `FXC_PATH` | `shaders/preprocess.py`, `shaders/check_signatures.py`, `shaders/check_all.py` | Path to `fxc.exe` (defaults to `<RENODX_ROOT>/bin/fxc.exe`) |
 | `D3DCOMPILER_43_DLL` | `shaders/fxc43.py` | Path to `D3DCompiler_43.dll` (defaults to `D3DCompiler_43.dll` on the DLL search path) |
-| `PT_PC_TOOLS` | `weather/fox2_dump.py`, `effects/graph.py` | Folder holding external `fox2.py` and `vfx.py` parsers |
+| `PT_PC_TOOLS` | `weather/fox2_dump.py`, `effects/graph.py` | Folder holding external fox2.py and vfx.py parsers |
 | `GZSTOOL_DIR` | `weather/qar_extract.ps1` | Folder holding `GzsTool.Core.dll`, `CityHash.dll`, `Zlib.Portable.dll`, and `qar_dictionary.txt` |
 | `MGSV_GAMEDATA_DIR` | `weather/values.py`, `atmosphere/atsh.py` | Root of unpacked game data (`Assets/tpp/...`) |
-| `MGSV_RDC_DIR` | `atmosphere/fog_readers.py` | Folder holding RenderDoc `outline.py` and `exports/` |
+| `MGSV_RDC_DIR` | `atmosphere/fog_readers.py` | Folder holding RenderDoc outline.py and `exports/` |
 | `MGSV_WATER_DATA` | `water/glow_reference.py`, `water/sea_sim.py` | Folder holding captured water `.npy` dumps (defaults to `.`) |
-| `MGSV_ENGINE_LOG` | `scene/trees.py` | Path to a read-only process-reader helper (`engine_log.py`) |
+| `MGSV_ENGINE_LOG` | `scene/trees.py` | Path to a read-only process-reader helper (engine_log.py) |
 
 ## Scripts by folder
 
@@ -57,7 +57,7 @@ Reusable offline Python and PowerShell scripts supporting the reference notes in
 ### `weather/`
 
 - `qar_extract.ps1`: Read-only PowerShell listing, search, and extraction for game QAR archives and `.fpk`/`.fpkd` packs via `GzsTool.Core` (`GZSTOOL_DIR`).
-- `fox2_dump.py`: Dumps entities from a `.fox2` file using `fox2.py` (`PT_PC_TOOLS`) and string names from `MGSV_DECOMP_DB`.
+- `fox2_dump.py`: Dumps entities from a `.fox2` file using external fox2.py (`PT_PC_TOOLS`) and string names from `MGSV_DECOMP_DB`.
 - `twpf.py`: Parses `.twpf` climate parameter files (`tpp::weather::ParametersFile`).
 - `twpf_table.py`: Prints parameter values at chosen times of day for `afgh`, `mafr`, or `mtbs`.
 - `values.py`: Prints a compact per-weather summary of every parameter in the three shipped `.twpf` files (`MGSV_GAMEDATA_DIR`).
@@ -74,7 +74,7 @@ Reusable offline Python and PowerShell scripts supporting the reference notes in
 
 ### `effects/`
 
-- `graph.py`: Parses retail `.vfx` files as node graphs using `vfx.py` (`PT_PC_TOOLS`).
+- `graph.py`: Parses retail `.vfx` files as node graphs using external vfx.py (`PT_PC_TOOLS`).
 - `fire_uses.py`: Scans `.vfx` files for every material node drawing fire, explosion, or smoke textures.
 - `ember_uses.py`: Scans `.vfx` files for self-lit warm-tinted ember, spark, and hot-fragment materials.
 - `classify.py`: Classifies `fire_uses.json` entries against the lists in `src/games/mgsv/engine/particle_materials.hpp`.

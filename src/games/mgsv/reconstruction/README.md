@@ -82,6 +82,7 @@ Changes of size, method or a relevant setting restart accumulation, not the game
 | `GBufferVelocity_*`, `GBufferMaskedVelocity_*`, `MotionBlurCameraVelocity_*`, `postprocess/motion_blur/` | Precise motion, and the motion blur passes that read it |
 | [depth_of_field.hpp](../postprocess/depth_of_field/depth_of_field.hpp) | Steady edges of the far blur |
 | [provider_utils.hpp](provider_utils.hpp) | Shared GPU vendor detection, DLL directory lookup and sidecar file checks |
+| [rain_layer.hpp](../rendering/rain_layer.hpp) | Direct-shared `RGBA16F` post-reconstruction overlay for near-camera rain streaks (`Primitive_TppFxRain_Boost`) |
 | [analytical/](analytical/mgsv_taa.cs_6_8.hlsl), [dlss/](dlss/runtime.hpp), [fsr/](fsr/README.md), [xess/](xess/runtime.hpp) | One method each, with its private history |
 
 [motion_vectors.hpp](../engine/motion_vectors.hpp) keeps the engine drawing motion vectors while reconstruction or enhanced indirect lighting is on, so neither depends on the game's motion blur setting.
@@ -174,7 +175,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 ## Limits
 
 - The camera test misses a cut to a nearby, similar view, and takes a very fast turn as a cut. The engine gives no cut signal.
-- Thin detail, transparency, rain, bright effects and newly exposed surfaces remain the hard cases. FSR gets no reactive mask.
+- Thin detail, transparency, bright effects and newly exposed surfaces remain the hard cases. Near-camera rain streaks are handled via the post-reconstruction `rain_layer` overlay across all methods.
 - An occasional flash when rain starts was reported once and not reproduced. When it is investigated, track the writers that were really submitted.
 - FSR 4 has not been tested on AMD hardware.
 
@@ -182,7 +183,7 @@ Jitter moves depth edges by up to half a render pixel, and the first bake takes 
 
 Follow the [build notes](../README.md#build-and-deploy). These cover reconstruction; the [lighting guide](../lighting/indirect/README.md#build-and-gameplay-checks) covers its history and filtering.
 
-1. Fresh defaults are FSR, Auto and DLSS F. Presets do not change reconstruction, and Off restores FXAA and the projection without a shift.
+1. Fresh defaults are Auto (vendor selection), Auto quality, and DLSS F. Presets do not change reconstruction, and Off restores FXAA and the projection without a shift.
 2. With TAA or FSR, and Frame Generation Off or on AMD FSR, Streamline is not loaded.
 3. Compare still detail, characters, hair, foliage, wires, camera motion, binoculars, cuts, menus, fog, rain, bright moving lights, skin, depth of field, motion blur and night vision. Tell wobble apart from ghost trails.
 4. Go through every method, quality and DLSS model, and start once with DLSS Auto saved. Cancel a switch, remove a DLL, resize the window, load a save.

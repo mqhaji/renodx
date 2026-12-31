@@ -565,7 +565,11 @@ void FinishControl(const std::string& request, bool ok, const std::string& messa
   reply["highlight"] = mgsv_probe::shader_highlight::Status();
   reply["dred"] = mgsv_probe::lighting_controls::Dred();
   reply["d3d12_capture"] = mgsv_probe::lighting_controls::D3D12CaptureStatus();
-  reply["lighting"] = {{"settings", mgsv_probe::lighting_controls::Settings()}, {"d3d12_timing", mgsv_probe::lighting_controls::Timing()}};
+  reply["lighting"] = {
+      {"settings", mgsv_probe::lighting_controls::Settings()},
+      {"d3d12_timing", mgsv_probe::lighting_controls::Timing()},
+      {"cpu_timing", mgsv_probe::lighting_controls::CpuTiming()},
+  };
   reply["reconstruction"] = {{"available", false}};
   if (auto* provider = mgsv::reconstruction::probe::shared.data; provider != nullptr) {
     const std::shared_lock lock(provider->mutex);
@@ -709,6 +713,13 @@ bool ProcessControl(const Json& command) {
       if (submissions == 0u || submissions > 6000u) throw std::runtime_error("D3D12 timing supports 1 to 6000 submissions");
       const auto error = mgsv_probe::lighting_controls::RequestTiming(submissions);
       FinishControl(request, error.empty(), error.empty() ? "D3D12 timing requested; query Status for lighting.d3d12_timing" : error);
+      return error.empty();
+    }
+    if (action == "cpu-timing") {
+      const auto frames = command.value("frames", 120u);
+      if (frames == 0u || frames > 6000u) throw std::runtime_error("CPU timing supports 1 to 6000 frames");
+      const auto error = mgsv_probe::lighting_controls::RequestCpuTiming(frames);
+      FinishControl(request, error.empty(), error.empty() ? "CPU timing requested; query Status for lighting.cpu_timing" : error);
       return error.empty();
     }
     // Every capture records the settings it ran under.

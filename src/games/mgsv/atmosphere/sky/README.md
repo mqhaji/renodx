@@ -1,6 +1,6 @@
 # Sky
 
-With **Sky** on Enhanced (the default), the sky comes from a physical model of the air, the sun and moon are discs at their real brightness, and the [clouds](../clouds/README.md) are blended in linear light and cast shadows. The same sky, with its clouds and far fog, is kept in an environment map. With Global Illumination on Enhanced that map lights the ground, and reflections, water, glass and particles read it. Vanilla draws the game's sky and clouds.
+With **Atmosphere** (`AtmosphereMode`) on Enhanced (the default), the sky comes from a physical model of the air, the sun and moon are discs at their real brightness, and the [clouds](../clouds/README.md) are blended in linear light and cast shadows. The same sky, with its clouds and far fog, is kept in an environment map. With Global Illumination on Enhanced that map lights the ground, and reflections, water, glass and particles read it. Vanilla draws the game's sky and clouds.
 
 The goal is one sky that lights everything the player sees, as light really behaves, and that still looks like the game's in every weather and at every hour.
 
@@ -41,7 +41,7 @@ These are given, and much of the design works around them.
 | `runtime.hpp`, `environment.hpp`, `state.hpp` | The table passes and the sky draw's bindings, the environment map's fill and its readers, and what both share |
 | `game_light.hpp` | The game's sky light, kept from its draw |
 | `atmosphere.hlsli` | The air, the tables' layout, and the game's lift, tint, far fog amount and beam rule |
-| `sky_transmittance`, `sky_multiple_scattering`, `sky_view` (`.cs_6_8.hlsl`) | The three tables |
+| `sky_transmittance`, `sky_multiple_scattering`, `sky_view` (SM 6.8 compute shaders) | The three tables |
 | `sky.hlsli`, `native/` | What the two sky ports draw, and the ports |
 | `sky_change.cs_5_0.hlsl`, `sky_environment.cs_5_0.hlsl` | The two maps |
 | `../settings.hpp` | The Sky and Fog controls |
