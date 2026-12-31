@@ -91,6 +91,7 @@
 #include "lighting/shadows/screen_space_shadows.hpp"
 #include "lighting/shadows/settings.hpp"
 #include "lighting/shadows/terrain_shadows.hpp"
+#include "materials/brdf_lut.hpp"
 #include "materials/capture.hpp"
 #include "postprocess/bloom/bloom.hpp"
 #include "postprocess/depth_of_field/depth_of_field.hpp"
@@ -316,7 +317,10 @@ void OnPresent(
       if (!was_selected) {
         UpdateNativePresentation(swapchain);
       }
-      if (!lighting_enabled) {
+      if (lighting_enabled) {
+        mgsv::materials::brdf_lut::EnsureCreated(
+            reinterpret_cast<ID3D11Device*>(queue->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+      } else {
         ResetLightingRecords(queue->get_device());
       }
       // The scene camera and motion records feed reflection history and the
@@ -502,6 +506,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   const mgsv::rendering::submission::ExecutionGuard execution_guard;
   mgsv::engine::views::Shutdown();
   mgsv::lighting::reflections::Destroy();
+  mgsv::materials::brdf_lut::Destroy();
   mgsv::lighting::reflections::ReleaseSceneDepthView();
   mgsv::atmosphere::sky::Destroy(nullptr);
   mgsv::atmosphere::fog::Destroy();

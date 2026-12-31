@@ -24,6 +24,7 @@
 #include "../../../../utils/data.hpp"
 #include "../../atmosphere/fog/near_field.hpp"
 #include "../../atmosphere/sky/environment.hpp"
+#include "../../materials/brdf_lut.hpp"
 #include "../../materials/capture.hpp"
 #include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/inputs.hpp"
@@ -95,10 +96,11 @@ inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr
 // The composition's added inputs (lighting/compose/specular_composition.hlsli):
 // the environment capture, the material records' owner, the normal and material
 // targets, the records' color, the material palette, the sky environment map
-// with its level texels, the sky's openness, the bent normal with AO, and
-// the near-field volumetric fog result with its half-res depth.
+// with its level texels, the sky's openness, the bent normal with AO,
+// the near-field volumetric fog result with its half-res depth, and the
+// specular BRDF directional-albedo LUT.
 inline constexpr UINT COMPOSITE_INPUT_SLOT = 16u;
-inline constexpr UINT COMPOSITE_INPUTS = 12u;
+inline constexpr UINT COMPOSITE_INPUTS = 13u;
 
 // Per-command-list state saved by a Begin callback and restored by the matching
 // End callback: the light-draw capture (BeginCapture/EndCapture) and the
@@ -558,7 +560,11 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> palette;
   atmosphere::sky::EnvironmentInputs sky;
   atmosphere::fog::near_field::CompositeViews near_fog;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> brdf_lut;
   if (UsesEnhancedIndirectLighting() && target != nullptr && target->depth.Get() == depth_resource.Get()) {
+    brdf_lut = materials::brdf_lut::GetD3D11View(reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native()));  // NOLINT(performance-no-int-to-ptr)
+  }
+  if (brdf_lut != nullptr) {
     inputs[0] = target->srv.Get();
     inputs[2] = target->normal.Get();
     inputs[3] = target->material.Get();
@@ -572,6 +578,7 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
     inputs[9] = target->bent_ao_srv.Get();
     inputs[10] = near_fog.resolved.Get();
     inputs[11] = near_fog.depth.Get();
+    inputs[12] = brdf_lut.Get();
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> albedo;
     Microsoft::WRL::ComPtr<ID3D11Resource> albedo_resource;
     Microsoft::WRL::ComPtr<ID3D11Resource> material_resource;

@@ -25,6 +25,7 @@
 #include <include/reshade.hpp>
 
 #include "../../atmosphere/sky/environment.hpp"
+#include "../../materials/brdf_lut.hpp"
 #include "../../rendering/camera_state.hpp"
 #include "../../rendering/d3d12_compute.hpp"
 #include "../../rendering/nrd.hpp"
@@ -77,6 +78,7 @@ struct SharedImages {
   std::shared_ptr<environment_specular::Target> capture;
   bridge_api::SharedImage captured;
   atmosphere::sky::EnvironmentImages sky_environment;
+  Microsoft::WRL::ComPtr<ID3D12Resource> brdf_lut;
 };
 
 // The D3D11 scene-record shader and every D3D12 stage, kept as one set. A probe
@@ -97,8 +99,8 @@ struct Pipelines {
     }
     Check(device11->CreateComputeShader(code[0].data(), code[0].size(), nullptr, &record_scene), "Create reflection scene record");
     mips.Create(device12, code[1], 2u, 2u, CONSTANT_BUFFERS);
-    trace.Create(device12, code[2], 12u, 4u, CONSTANT_BUFFERS);
-    resolve.Create(device12, code[3], 5u, 3u, CONSTANT_BUFFERS);
+    trace.Create(device12, code[2], 13u, 4u, CONSTANT_BUFFERS);
+    resolve.Create(device12, code[3], 6u, 3u, CONSTANT_BUFFERS);
   }
 };
 
@@ -287,6 +289,13 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
     denoiser_settings_pending.store(reload.status.denoiser_revision != 0u, std::memory_order_release);
   }
   if (runtime.failed) return false;
+  if (!materials::brdf_lut::EnsureCreated(bridge->device11.Get())) {
+    return unavailable("MgsvReflections: specular BRDF LUT unavailable; retaining environment lighting");
+  }
+  const auto brdf_lut = materials::brdf_lut::GetD3D12Resource(bridge->device11.Get());
+  if (brdf_lut == nullptr) {
+    return unavailable("MgsvReflections: specular BRDF LUT unavailable; retaining environment lighting");
+  }
   if (!runtime.pipelines_ready) {
     runtime.pipelines.Create(bridge->device11.Get(), bridge->device12.Get());
     for (auto& placeholder : runtime.sky_placeholders) {
@@ -367,6 +376,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, const Scene& scene, HandOff* han
     runtime.shared.capture = scene.environment;
   }
   runtime.shared.sky_environment = atmosphere::sky::ReadEnvironment();
+  runtime.shared.brdf_lut = brdf_lut;
   // Create NRD once; Enhanced indirect lighting runs only when its DLL loads. If
   // creation fails, log a warning once and use the raw, undenoised estimate
   // instead of retrying every frame.
@@ -527,7 +537,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
   dispatch.Mark("reflection depth mips");
   rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_depth_mips", depth, D3D12_RESOURCE_STATE_COMMON);
   const bool sky_environment = shared.sky_environment.map != nullptr;
-  const std::array<ImageView, 12> trace_inputs = {{
+  const std::array<ImageView, 13> trace_inputs = {{
       {.resource = depth, .mip = 0u, .mips = mip_count},
       {.resource = runtime.scene.image.resource.Get()},
       {.resource = runtime.inputs[0].image.resource.Get()},
@@ -540,6 +550,7 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
       {.resource = sky_environment ? shared.sky_environment.map.Get() : runtime.sky_placeholders[0].Get(), .mip = 0u, .mips = sky_environment ? atmosphere::sky::ENVIRONMENT_MIPS : 1u},
       {.resource = sky_environment ? shared.sky_environment.level.Get() : runtime.sky_placeholders[1].Get()},
       {.resource = runtime.response.Get()},
+      {.resource = shared.brdf_lut.Get()},
   }};
   const std::array<ImageView, 4> trace_outputs = {{{.resource = runtime.raw[0].Get()}, {.resource = runtime.raw[1].Get()}, {.resource = runtime.guides[0].Get()}, {.resource = runtime.guides[1].Get()}}};
   pass(runtime.pipelines.trace, trace_inputs, trace_outputs, runtime.size[0], runtime.size[1]);
@@ -564,12 +575,13 @@ inline void Record(bridge_api::Bridge* bridge, const bridge_api::Dispatch& dispa
     }
     rendering::d3d12_capture::Capture(bridge->device12.Get(), dispatch.commands, "reflection_filtered", runtime.filtered.Get(), D3D12_RESOURCE_STATE_COMMON);
   }
-  const std::array<ImageView, 5> resolve_inputs = {{
+  const std::array<ImageView, 6> resolve_inputs = {{
       {.resource = work.use_denoiser && work.debug_view != 16 ? runtime.filtered.Get() : runtime.raw[0].Get()},
       {.resource = runtime.raw[1].Get()},
       {.resource = runtime.inputs[0].image.resource.Get()},
       {.resource = runtime.inputs[1].image.resource.Get()},
       {.resource = depth},
+      {.resource = shared.brdf_lut.Get()},
   }};
   const std::array<ImageView, 3> resolve_outputs = {{{.resource = shared.outputs[0].resource.Get()}, {.resource = shared.outputs[1].resource.Get()}, {.resource = runtime.response.Get()}}};
   pass(runtime.pipelines.resolve, resolve_inputs, resolve_outputs, runtime.size[0], runtime.size[1]);

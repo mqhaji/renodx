@@ -38,20 +38,13 @@ struct SpecularResponse {
 // back by scaling the lobe, so the whole response keeps the lobe's shape. Diffuse
 // light under the interface gets the rest, 1 - energy (OpenPBR's albedo scaling).
 //
-// The two sums over the lobe are fits, within 0.02 of the integrals over the
-// roughness the game's materials can have (0.15 to 0.84); the energy is within
-// 0.016, and 1 for a perfect mirror.
-SpecularResponse GetSpecularResponse(float3 f0, float no_v, float roughness) {
-  const float x = saturate(no_v);
-  const float alpha = roughness * roughness;
-  // One bounce at full reflectance.
-  const float whole = 1.0 - saturate(alpha * (0.2216 + 1.2953 * alpha + x * (1.2031 * alpha - 0.2821)) * x
-                                         / max(0.9315 * alpha * alpha + x * (x + 1.4874 * alpha - 0.0276), 1e-6)
-                                     + alpha * alpha * (0.3336 * alpha - 0.1962));
-  // The part of it that Schlick's Fresnel adds toward grazing.
-  const float grazing = clamp((0.9082 + x * (1.4746 * x - 2.4975) + roughness * (0.0249 + 0.7014 * x - 0.5416 * roughness))
-                                  / (1.0 + x * (9.9266 * x - 0.1557) + roughness * (12.6414 * roughness - 0.0707 - 5.6782 * x)),
-                              0.0, whole);
+// Reads the numerically integrated 64x64 R16G16_UNORM height-correlated Smith-GGX
+// directional-albedo LUT (brdf_lut.hpp) parameterized on (sqrt(NoV), roughness).
+SpecularResponse GetSpecularResponse(Texture2D<float2> brdf_lut, SamplerState linear_clamp, float3 f0, float no_v, float roughness) {
+  const float2 uv = (float2(sqrt(saturate(no_v)), saturate(roughness)) * 63.0 + 0.5) / 64.0;
+  const float2 wg = brdf_lut.SampleLevel(linear_clamp, uv, 0.0);
+  const float whole = max(wg.x, 1e-4);
+  const float grazing = min(wg.y, whole);
   SpecularResponse response;
   response.single = f0 * (whole - grazing) + grazing;
   response.energy = response.single * (1.0 + f0 * (1.0 - whole) / whole);

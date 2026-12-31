@@ -12,6 +12,8 @@ Texture2D<float4> input_environment_weight : register(t1);
 Texture2D<float4> normals : register(t2);
 Texture2D<float4> materials : register(t3);
 Texture2D<float> depth : register(t4);
+Texture2D<float2> specular_brdf_lut : register(t5);
+SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> output_light : register(u0);
 RWTexture2D<float4> output_environment_weight : register(u1);
 RWTexture2D<float4> response_record : register(u2);
@@ -35,7 +37,7 @@ RWTexture2D<float4> response_record : register(u2);
     return;
   }
   const float3 view = normalize(-GetReflectionPosition(float2(pixel) + 0.5, depth.Load(int3(pixel, 0))));
-  const SpecularResponse response = GetSpecularResponse(material.rgb, abs(dot(normal.xyz, view)), normal.a);
+  const SpecularResponse response = GetSpecularResponse(specular_brdf_lut, linear_clamp, material.rgb, abs(dot(normal.xyz, view)), normal.a);
   const float3 energy = response.energy * material.a;
   response_record[pixel] = float4(energy, 0.0);
   // NRD returns demodulated linear light in its documented YCoCg packing.

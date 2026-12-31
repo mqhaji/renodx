@@ -3,8 +3,10 @@
 #ifndef RENODX_GAMES_MGSV_ATMOSPHERE_SKY_ENVIRONMENT_HPP_
 #define RENODX_GAMES_MGSV_ATMOSPHERE_SKY_ENVIRONMENT_HPP_
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -67,7 +69,11 @@ struct Environment {
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SKY_DRAW_RANGES.size()> sky_constants;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> image;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> input;
-  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output;
+  std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, ENVIRONMENT_MIPS> mip_uavs;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> mip0_source;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mip0_source_srv;
+  Microsoft::WRL::ComPtr<ID3D11Buffer> prefilter_constants;
+  rendering::live_shaders::ComputeShader prefilter_shader;
   // The map with its mips and the level texels, for D3D12; the level texels
   // also for D3D11.
   compute::SharedInput shared_map;
@@ -105,7 +111,11 @@ inline void DestroyEnvironment() {
   environment.sky_constants = {};
   environment.image.Reset();
   environment.input.Reset();
-  environment.output.Reset();
+  environment.mip_uavs = {};
+  environment.mip0_source.Reset();
+  environment.mip0_source_srv.Reset();
+  environment.prefilter_constants.Reset();
+  environment.prefilter_shader = {};
   environment.shared_map = {};
   environment.level = {};
   environment.level_input.Reset();
@@ -154,7 +164,7 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
   if (environment.sky_constants[0] == nullptr || environment.linear_clamp == nullptr) return;
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   context->GetDevice(&device);
-  if (environment.output == nullptr) {
+  if (environment.mip_uavs[0] == nullptr) {
     try {
       const D3D11_TEXTURE2D_DESC map = {
           .Width = ENVIRONMENT_TEXELS,
@@ -164,11 +174,25 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
           .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
           .SampleDesc = {.Count = 1u},
           .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
-          .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS,
+          .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+          .MiscFlags = 0u,
       };
       bridge_api::Check(device->CreateTexture2D(&map, nullptr, environment.image.ReleaseAndGetAddressOf()), "Create the sky environment map");
       bridge_api::Check(device->CreateShaderResourceView(environment.image.Get(), nullptr, environment.input.ReleaseAndGetAddressOf()), "Create the sky environment map's view");
+      const D3D11_TEXTURE2D_DESC mip0_desc = {
+          .Width = ENVIRONMENT_TEXELS,
+          .Height = ENVIRONMENT_TEXELS,
+          .MipLevels = 1u,
+          .ArraySize = 1u,
+          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+          .SampleDesc = {.Count = 1u},
+          .Usage = D3D11_USAGE_DEFAULT,
+          .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+      };
+      bridge_api::Check(device->CreateTexture2D(&mip0_desc, nullptr, environment.mip0_source.ReleaseAndGetAddressOf()), "Create the sky prefilter source");
+      bridge_api::Check(device->CreateShaderResourceView(environment.mip0_source.Get(), nullptr, environment.mip0_source_srv.ReleaseAndGetAddressOf()), "Create the sky prefilter source view");
+      const D3D11_BUFFER_DESC prefilter_buffer = {.ByteWidth = 16u, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      bridge_api::Check(device->CreateBuffer(&prefilter_buffer, nullptr, environment.prefilter_constants.ReleaseAndGetAddressOf()), "Create the sky prefilter constants");
       auto& bridge = bridge_api::Get(device.Get());
       environment.shared_map = compute::CreateSharedInput(&bridge, ENVIRONMENT_TEXELS, ENVIRONMENT_TEXELS, DXGI_FORMAT_R16G16B16A16_FLOAT, ENVIRONMENT_MIPS);
       environment.level = compute::CreateSharedInput(&bridge, ENVIRONMENT_LEVEL_TEXELS, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -179,8 +203,21 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
       if (!rendering::d3d11_resources::CreateImage(device.Get(), 1u, 1u, DXGI_FORMAT_R16G16B16A16_FLOAT, &environment.ground, &ground)) throw std::runtime_error("Create the ground color");
       const D3D11_BUFFER_DESC pass_buffer = {.ByteWidth = 16u, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       bridge_api::Check(device->CreateBuffer(&pass_buffer, nullptr, environment.pass_constants.ReleaseAndGetAddressOf()), "Create the sky environment fill's constants");
+      for (UINT mip = 1u; mip < ENVIRONMENT_MIPS; ++mip) {
+        const D3D11_UNORDERED_ACCESS_VIEW_DESC mip_uav_desc = {
+            .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+            .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+            .Texture2D = {.MipSlice = mip},
+        };
+        bridge_api::Check(device->CreateUnorderedAccessView(environment.image.Get(), &mip_uav_desc, environment.mip_uavs[mip].ReleaseAndGetAddressOf()), "Create a sky environment mip UAV");
+      }
       // Last, so its presence says the rest exists.
-      bridge_api::Check(device->CreateUnorderedAccessView(environment.image.Get(), nullptr, environment.output.ReleaseAndGetAddressOf()), "Create the sky environment map's output");
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC mip0_uav_desc = {
+          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+          .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
+          .Texture2D = {.MipSlice = 0u},
+      };
+      bridge_api::Check(device->CreateUnorderedAccessView(environment.image.Get(), &mip0_uav_desc, environment.mip_uavs[0].ReleaseAndGetAddressOf()), "Create the sky environment map's output");
     } catch (const std::exception& error) {
       static std::atomic_flag reported = {};
       if (!reported.test_and_set()) {
@@ -190,7 +227,8 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
     }
   }
   rendering::live_shaders::Update(device.Get(), "sky_environment", __sky_environment, &environment.shader);
-  if (environment.shader.shader == nullptr) return;
+  rendering::live_shaders::Update(device.Get(), "sky_environment_prefilter", __sky_environment_prefilter, &environment.prefilter_shader);
+  if (environment.shader.shader == nullptr || environment.prefilter_shader.shader == nullptr) return;
   std::array<float, 4> pass_constants = {
       engine::sky_state::FogExposure(),
       engine::sky_state::Get().location == MOTHER_BASE_LOCATION ? SEA_LIGHT_HEIGHT : std::numeric_limits<float>::lowest(),
@@ -216,7 +254,7 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
   context->CSSetShaderResources(0u, static_cast<UINT>(inputs.size()), inputs.data());
   const std::array samplers = {linear_wrap, environment.linear_clamp.Get()};
   context->CSSetSamplers(0u, static_cast<UINT>(samplers.size()), samplers.data());
-  const std::array outputs = {environment.output.Get(), environment.level.uav.Get()};
+  const std::array outputs = {environment.mip_uavs[0].Get(), environment.level.uav.Get()};
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
   context->CSSetShader(environment.shader.shader.Get(), nullptr, 0u);
   // First reduce the level texels (including ground radiance texel 13) in one
@@ -228,7 +266,37 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
   context->Dispatch(ENVIRONMENT_TEXELS / 8u, ENVIRONMENT_TEXELS / 8u, 1u);
   const std::array<ID3D11UnorderedAccessView*, outputs.size()> no_outputs = {};
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
-  context->GenerateMips(environment.input.Get());
+  context->CopySubresourceRegion(environment.mip0_source.Get(), 0u, 0u, 0u, 0u, environment.image.Get(), 0u, nullptr);
+  struct PrefilterConstants {
+    uint32_t mip_size;
+    float alpha;
+    uint32_t mip_level;
+    float padding;
+  };
+  ID3D11ShaderResourceView* prefilter_src = environment.mip0_source_srv.Get();
+  ID3D11Buffer* prefilter_cb = environment.prefilter_constants.Get();
+  ID3D11SamplerState* prefilter_sampler = environment.linear_clamp.Get();
+  context->CSSetShader(environment.prefilter_shader.shader.Get(), nullptr, 0u);
+  context->CSSetConstantBuffers(0u, 1u, &prefilter_cb);
+  context->CSSetShaderResources(0u, 1u, &prefilter_src);
+  context->CSSetSamplers(0u, 1u, &prefilter_sampler);
+  for (UINT mip = 1u; mip < ENVIRONMENT_MIPS; ++mip) {
+    const uint32_t mip_size = ENVIRONMENT_TEXELS >> mip;
+    const PrefilterConstants constants = {
+        .mip_size = mip_size,
+        .alpha = std::min(std::exp2(static_cast<float>(mip) - 6.f), 1.f),
+        .mip_level = mip,
+        .padding = 0.f,
+    };
+    context->UpdateSubresource(environment.prefilter_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
+    ID3D11UnorderedAccessView* mip_uav = environment.mip_uavs[mip].Get();
+    context->CSSetUnorderedAccessViews(0u, 1u, &mip_uav, nullptr);
+    context->Dispatch((mip_size + 7u) / 8u, (mip_size + 7u) / 8u, 1u);
+  }
+  ID3D11UnorderedAccessView* null_uav = nullptr;
+  ID3D11ShaderResourceView* null_srv = nullptr;
+  context->CSSetUnorderedAccessViews(0u, 1u, &null_uav, nullptr);
+  context->CSSetShaderResources(0u, 1u, &null_srv);
   context->CopyResource(environment.shared_map.texture.Get(), environment.image.Get());
   ++environment.fills;
 }
@@ -243,7 +311,7 @@ struct EnvironmentImages {
 // The caller holds the environment's mutex.
 inline bool ReadFresh(size_t reader) {
   auto& reads = environment.read_fills[reader];
-  const bool fresh = environment.output != nullptr && environment.fills != reads[0];
+  const bool fresh = environment.mip_uavs[0] != nullptr && environment.fills != reads[0];
   reads = {reads[1], environment.fills};
   return fresh;
 }

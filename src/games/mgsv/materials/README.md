@@ -74,7 +74,7 @@ RGBA as a shader sees them; BGRA readback differs. Material and palette are data
 - **Roughness.** `r = max(material.R, palette_row_1.A)`, `q = 2^(12 - 11*r)`, `r_ggx = (2 / (q + 2))^(1/4)`, with `alpha = r_ggx²`. This matches the peak of the game's lobe with a GGX lobe. It keeps the authored width, and leaves the table's gain out.
 - **Reflectance.** `F0 = saturate(palette_tint * palette_F0)` per color, with Schlick to white at grazing angles. Zero means no interface: a valid black reflection, not missing data.
 - **Lobe.** GGX with height-correlated Smith masking. The light one bounce loses inside the microsurface is given back by scaling the lobe (Turquin 2019).
-- **Response to even light.** `GetSpecularResponse` ([brdf.hlsli](brdf.hlsli)) is one fit, within 0.02 over the roughness the game can have, for the trace, the resolve and composition.
+- **Response to even light.** `GetSpecularResponse` ([brdf.hlsli](brdf.hlsli)) samples a shared `64×64` `R16G16_UNORM` directional-albedo LUT (`brdf_lut.hpp`, indexed by `(sqrt(NoV), roughness)`) integrated for the height-correlated Smith-GGX model, used by the trace, resolve and composition.
 - **Diffuse under it.** Diffuse light keeps one less what the interface reflects (OpenPBR's albedo scaling), so under even light a white surface returns what it receives ([specular_composition.hlsli](../lighting/compose/specular_composition.hlsli)).
 
 The sun's and lamps' highlights keep the game's lobe and gain, so energy is conserved for the environment, not for them. The bounce-light search takes a surface as albedo times its light, which stands for both lobes.

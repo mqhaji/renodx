@@ -58,7 +58,7 @@ Let `E` be the integrated material response times the game's reflection rate, `T
 - The estimate is `w * (h * screen_radiance + (1 - h) * B / (E * T) * V)`, with `B`, `E` and `T` from one pixel of the previous frame.
 - Resolve restores this frame's `E` and composition its `T`; the change to the scene is `strength * (replacement - B)`.
 - With the sky map, the openness is `O`, the saved light over the map's in the same lobe, at most one, and the environment term becomes `O * map(direction) + max(B / (E * T) - O * expected, 0)`.
-- Channels without a response use zero instead of dividing by it. Weights above one are not clamped. The response is one fitted function, `GetSpecularResponse` ([brdf.hlsli](../../materials/brdf.hlsli)), in trace, resolve and composition; roughness follows the [material contracts](../../materials/README.md).
+- Channels without a response use zero instead of dividing by it. Weights above one are not clamped. The response is one shared directional-albedo lookup, `GetSpecularResponse` ([brdf.hlsli](../../materials/brdf.hlsli)), in trace, resolve and composition; roughness follows the [material contracts](../../materials/README.md).
 
 The estimate preserves uniform light on average. NRD's filtering and its removal of fireflies can bias it.
 

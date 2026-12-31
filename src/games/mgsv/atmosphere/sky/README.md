@@ -43,7 +43,7 @@ These are given, and much of the design works around them.
 | `atmosphere.hlsli` | The air, the tables' layout, and the game's lift, tint, far fog amount and beam rule |
 | `sky_transmittance`, `sky_multiple_scattering`, `sky_view` (SM 6.8 compute shaders) | The three tables |
 | `sky.hlsli`, `native/` | What the two sky ports draw, and the ports |
-| `sky_change.cs_5_0.hlsl`, `sky_environment.cs_5_0.hlsl` | The two maps |
+| `sky_change.cs_5_0.hlsl`, `sky_environment.cs_5_0.hlsl`, `sky_environment_prefilter.cs_5_0.hlsl` | The two maps and the environment map's GGX prefilter |
 | `../settings.hpp` | The Sky and Fog controls |
 
 ## How it works
@@ -81,7 +81,7 @@ Each is a disc that casts the body's lux through the game's air: the sun uses `0
 
 ### The environment map
 
-`sky_environment.cs_5_0.hlsl` fills an octahedral map of the whole sphere (256 texels a side, with mips) in the scene's exposed light, each time the main view's cloud draw list runs, in the fog-only sky draw's list in fog and sandstorms, or in the painted cloud layers' list (`tpp3dfw_constant_sky`) when no generative cloud fill has run recently (such as the ACC).
+`sky_environment.cs_5_0.hlsl` fills an octahedral map of the whole sphere (256 texels a side) in the scene's exposed light, and `sky_environment_prefilter.cs_5_0.hlsl` spherically GGX-prefilters mips `1..8` (with mip `8` integrated over the full sphere) instead of box-filtering across octahedral seams, each time the main view's cloud draw list runs, in the fog-only sky draw's list in fog and sandstorms, or in the painted cloud layers' list (`tpp3dfw_constant_sky`) when no generative cloud fill has run recently (such as the ACC).
 
 - **Above the horizon** it holds the drawn sky with its lift, tint, far fog and generative clouds, without the discs, because surfaces take the sun and moon from their own light draws.
 - **Far fog** is computed per direction from the unified physical medium (`AtmospherePhysicalFogSource` in `atmosphere/medium.hlsli`) in sixteen stretches, under the clouds' shadow, in the scene's exposed linear units with no separate fog exposure offset or `fog_volume` screen-edge fallback.

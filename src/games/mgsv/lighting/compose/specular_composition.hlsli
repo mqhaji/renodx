@@ -29,6 +29,7 @@ Texture2D<float3> sky_openness : register(t24);
 Texture2D<float4> bent_ao : register(t25);
 Texture2D<float4> near_fog_resolved : register(t26);
 Texture2D<float4> near_fog_depth : register(t27);
+Texture2D<float2> specular_brdf_lut : register(t28);
 
 // Smooth solid-angle overlap fraction between open sky cone_a and specular
 // cone_b at angular separation angle (Oat & Sander / Jimenez cone intersection).
@@ -83,7 +84,7 @@ bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float nat
   const float3 view = normalize(float3((float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - g_psScene.m_cameraCenterOffset.xy) * g_psScene.m_projectionParam.xy, 1.0));
   float3 reflected = 0.0;
   if (surface.valid && all(isfinite(material.normal))) {
-    reflected = surface.rate * GetSpecularResponse(surface.f0, abs(dot(material.normal, view)), surface.roughness).energy;
+    reflected = surface.rate * GetSpecularResponse(specular_brdf_lut, g_samplerAnisotropic_Clamp, surface.f0, abs(dot(material.normal, view)), surface.roughness).energy;
   }
   const float3 cube = max(native_albedo - material.albedo, 0.0) * diffuse;
   light = (native_albedo * diffuse - cube) * (1.0 - reflected);

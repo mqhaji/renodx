@@ -40,6 +40,7 @@ Texture2D<float4> sky_environment : register(t9);
 Texture2D<float4> sky_environment_level : register(t10);
 // The share of even light each pixel's surface reflected in the previous frame.
 Texture2D<float4> previous_response : register(t11);
+Texture2D<float2> specular_brdf_lut : register(t12);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> reflected_light : register(u0);
 RWTexture2D<float4> environment_weight : register(u1);
@@ -166,7 +167,7 @@ void main(uint3 id: SV_DispatchThreadID) {
   const uint2 noise_pixel = uint2((id.x + noise_shift.x) & 127u, ((id.y + noise_shift.y) & 127u) + (reflection_sample & 31u) * 128u);
   const float2 noise = (sampling_noise.Load(int3(noise_pixel, 0)) * 255.0 + 0.5) / 256.0;
   const float no_v = saturate(local_view.z);
-  const SpecularResponse response = GetSpecularResponse(material.rgb, no_v, guide.a);
+  const SpecularResponse response = GetSpecularResponse(specular_brdf_lut, linear_clamp, material.rgb, no_v, guide.a);
   const float alpha = max(guide.a * guide.a, SPECULAR_MIN_ALPHA);
   const float a2 = alpha * alpha;
   const float view_root = sqrt(a2 + (1.0 - a2) * no_v * no_v);
