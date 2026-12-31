@@ -31,7 +31,7 @@
 
 // Block 2 D3D12 Enhanced Depth of Field (SM 6.8). Runs after temporal_depth on
 // the already-reconstructed, post-exposure, rain-composited output image and
-// unjittered reverse-Z depth, replacing the 200-draw D3D11 Scatter DoF chain
+// unjittered reverse-Z depth, replacing all four native D3D11 DoF branches
 // across DLSS, FSR, XeSS, and Analytical TAA with zero extra API round-trips.
 namespace mgsv::postprocess::depth_of_field::enhanced {
 
@@ -41,8 +41,10 @@ inline constexpr float REFERENCE_WIDTH = 1920.f;
 inline constexpr float REFERENCE_CUTOFF = 0.85f;
 inline constexpr float MAXIMUM_CUTOFF = 2.f;
 inline constexpr float NEAR_RADIUS_CAP = 6.f;
-inline constexpr uint32_t SCATTER_FLAG = 8u;
+inline constexpr float FULL_COC_LIMIT = 255.f;
 inline constexpr uint32_t NEAR_RADIUS_CAP_FLAG = 1u;
+inline constexpr uint32_t SIMPLIFIED_NEAR_FLAG = 2u;
+inline constexpr uint32_t SCATTER_FLAG = 8u;
 
 // Menu setting binding: 0 = Vanilla, 1 = Enhanced.
 inline float mode = 1.f;
@@ -66,7 +68,8 @@ struct alignas(16) DofConstants {
   float max_far_px = 0.f;
   float smallest_blur_px = 0.85f;
   uint32_t dilate_tiles = 0u;
-  std::array<float, 2> padding = {};
+  float simplified_near_start = 0.f;
+  float simplified_near_range = 0.f;
 };
 static_assert(sizeof(DofConstants) == 80u);
 
@@ -133,6 +136,16 @@ inline void UnregisterScene(uint64_t token) {
   }
 }
 
+[[nodiscard]] inline bool HasRegisteredScene(uint64_t scene, uint64_t owner_generation) {
+  if (scene == 0u || !active.load(std::memory_order_acquire) || fill_only.load(std::memory_order_acquire)) return false;
+  const std::shared_lock lock(param_history.mutex);
+  for (size_t index = param_history.active_scenes.size(); index > 0u; --index) {
+    const auto& entry = param_history.active_scenes[index - 1u];
+    if (entry.scene == scene && entry.owner_generation == owner_generation) return true;
+  }
+  return false;
+}
+
 [[nodiscard]] inline bool TryBypassNativeDof(uint64_t scene, uint64_t owner_generation, const float* parameters, bool upscaling_ok) {
   if (scene == 0u || parameters == nullptr) return false;
   const uint32_t flags = std::bit_cast<uint32_t>(parameters[8]);
@@ -144,7 +157,7 @@ inline void UnregisterScene(uint64_t token) {
       entry.flags = flags;
       entry.scatter = scatter;
       std::memcpy(entry.values.data(), parameters, sizeof(entry.values));
-      entry.bypassed = scatter && upscaling_ok;
+      entry.bypassed = upscaling_ok;
       return entry.bypassed;
     }
   }
@@ -215,13 +228,30 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
                    rendering::d3d12_timing::Scope* timing) {
   if (device12 == nullptr || commands == nullptr || frame == nullptr || encoded_output == nullptr
       || depth_resource == nullptr || output_width < 32u || output_height < 32u
-      || !params.bypassed || !params.scatter) return;
+      || !params.bypassed) return;
+  const bool scatter = (params.flags & SCATTER_FLAG) != 0u;
+  const bool simplified_near = !scatter && (params.flags & SIMPLIFIED_NEAR_FLAG) != 0u;
+  const bool bit0 = (params.flags & NEAR_RADIUS_CAP_FLAG) != 0u;
   const float scale_px = static_cast<float>(output_width) / 1280.f;
-  const float coc_scale_px = scale_px * params.values[0];
   const float focus_z = std::max(params.values[1], 1.0e-4f);
-  const float raw_near = ((params.flags & NEAR_RADIUS_CAP_FLAG) != 0u) ? std::min(params.values[5], NEAR_RADIUS_CAP) : params.values[5];
-  const float max_near_px = std::min(scale_px * raw_near, 256.f);
-  const float max_far_px = std::min(scale_px * params.values[6], 256.f);
+  const float coc_scale_px = (simplified_near && !bit0) ? 0.f : (scale_px * params.values[0]);
+  float max_near_px = 0.f;
+  if (scatter) {
+    const float raw_near = (bit0 ? std::min(params.values[5], NEAR_RADIUS_CAP) : params.values[5]);
+    max_near_px = std::min(scale_px * raw_near, 256.f);
+  } else if (simplified_near) {
+    max_near_px = std::min(scale_px * NEAR_RADIUS_CAP, 256.f);
+  } else if (!bit0) {
+    const float raw_near = (params.values[5] > 0.f ? params.values[5] : FULL_COC_LIMIT);
+    max_near_px = std::min(scale_px * raw_near, 256.f);
+  }
+  float max_far_px = 0.f;
+  if (!(simplified_near && !bit0)) {
+    const float raw_far = (params.values[6] > 0.f ? params.values[6] : FULL_COC_LIMIT);
+    max_far_px = std::min(scale_px * raw_far, 256.f);
+  }
+  const float simplified_near_start = (simplified_near ? params.values[3] : 0.f);
+  const float simplified_near_range = (simplified_near && params.values[4] > 1.0e-5f ? params.values[4] : 0.f);
   const float smallest_blur_px = std::min(MAXIMUM_CUTOFF, static_cast<float>(output_width) * (REFERENCE_CUTOFF / REFERENCE_WIDTH));
   static std::atomic_flag logged_exact = {};
   if (!logged_exact.test_and_set(std::memory_order_relaxed)) {
@@ -241,7 +271,9 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
     }
   }
   if (!std::isfinite(coc_scale_px) || !std::isfinite(focus_z) || !std::isfinite(max_near_px) || !std::isfinite(max_far_px)
-      || coc_scale_px <= 1.0e-5f || std::max(max_near_px, max_far_px) <= smallest_blur_px) {
+      || !std::isfinite(simplified_near_start) || !std::isfinite(simplified_near_range)
+      || (coc_scale_px <= 1.0e-5f && simplified_near_range <= 1.0e-5f)
+      || std::max(max_near_px, max_far_px) <= smallest_blur_px) {
     return;
   }
 
@@ -290,6 +322,8 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
       .max_far_px = max_far_px,
       .smallest_blur_px = smallest_blur_px,
       .dilate_tiles = (max_near_px > smallest_blur_px) ? std::min(static_cast<uint32_t>(std::ceil((max_near_px * 1.08f) / 16.f)), 16u) : 0u,
+      .simplified_near_start = simplified_near_start,
+      .simplified_near_range = simplified_near_range,
   };
   const D3D12_GPU_VIRTUAL_ADDRESS constants_address = frame->Upload(&constants, sizeof(constants));
 

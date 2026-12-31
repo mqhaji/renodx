@@ -148,26 +148,33 @@ inline void Fail(const char* reason) {
 }
 
 using BackendStep = void(__fastcall*)(uint8_t* backend);
+using DofMainExecFn = void(__fastcall*)(void* plugin, void* renderer, void* viewport);
 using DofDraw = void(__fastcall*)(void* effect, const float* parameters);
 using DofDimensions = void(__fastcall*)(void* resources, uint32_t width, uint32_t height);
 using DofSprites = void(__fastcall*)(void* effect, uint32_t width, uint32_t height, uint8_t level, char near_layer,
                                      float parameter6, float parameter7, float parameter8, float parameter9,
                                      float parameter10, float parameter11);
 inline BackendStep backend_step = nullptr;
+inline DofMainExecFn dof_main_exec = nullptr;
 inline DofDraw dof_draw = nullptr;
 inline DofDimensions dof_dimensions = nullptr;
 inline DofSprites dof_sprites = nullptr;
+inline uint8_t* dof_enable_scatter = nullptr;
+inline int32_t* dof_settings_enable_filter = nullptr;
 inline uintptr_t backend_step_entry = 0u;
 // The hooked functions, and the depth-of-field scatter constants the
 // output-size rescaling depends on.
 inline constexpr std::array REQUIRED_ENTRIES = {
     engine::Entry::DG_START,
+    engine::Entry::DEPTH_OF_FIELD_MAIN_EXEC,
     engine::Entry::DEPTH_OF_FIELD_DRAW,
     engine::Entry::DEPTH_OF_FIELD_SET_RENDER_AREA,
     engine::Entry::DEPTH_OF_FIELD_DRAW_SPRITE_SUB,
     engine::Entry::DEPTH_OF_FIELD_NEAR_RADIUS_CAP,
     engine::Entry::DEPTH_OF_FIELD_SCATTER_SCALE,
     engine::Entry::DEPTH_OF_FIELD_REFERENCE_WIDTH,
+    engine::Entry::DEPTH_OF_FIELD_ENABLE_SCATTER,
+    engine::Entry::DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER,
 };
 inline constexpr std::array REQUIRED_FIELDS = {
     engine::Field::BACKEND_WANTED_SIZE,
@@ -271,6 +278,45 @@ inline void __fastcall HookBackendStep(uint8_t* backend) {
   state::runtime_jitter_phases.store(sizing_state.requested.JitterPhaseCount(actual), std::memory_order_release);
 }
 
+inline void __fastcall HookDofMainExec(void* plugin, void* renderer, void* viewport) {
+  const auto owner = engine::views::GetScope().owner;
+  const bool promote = dof_enable_scatter != nullptr && dof_settings_enable_filter != nullptr
+                       && owner.main_view && owner.active_member && owner.presentation_matches
+                       && owner.renderer == reinterpret_cast<uintptr_t>(renderer)
+                       && owner.viewport == reinterpret_cast<uintptr_t>(viewport)
+                       && !failed.load(std::memory_order_acquire)
+                       && postprocess::depth_of_field::enhanced::HasRegisteredScene(owner.scene, owner.generation);
+  struct PromoteGuard {
+    uint8_t* scatter = nullptr;
+    int32_t* enable_filter = nullptr;
+    uint8_t prev_scatter = 0u;
+    int32_t prev_enable_filter = 0;
+    explicit PromoteGuard(bool active) {
+      if (!active) return;
+      scatter = dof_enable_scatter;
+      enable_filter = dof_settings_enable_filter;
+      prev_scatter = *scatter;
+      prev_enable_filter = *enable_filter;
+      // Promote lower Post Processing tiers to Extra-High full scatter while
+      // leaving UserEnable (+0x74) untouched so in-game DoF Off is respected.
+      *scatter = 1u;
+      *enable_filter = 1;
+    }
+    ~PromoteGuard() {
+      if (scatter != nullptr) {
+        *scatter = prev_scatter;
+      }
+      if (enable_filter != nullptr) {
+        *enable_filter = prev_enable_filter;
+      }
+    }
+    PromoteGuard(const PromoteGuard&) = delete;
+    PromoteGuard& operator=(const PromoteGuard&) = delete;
+  };
+  const PromoteGuard guard(promote);
+  dof_main_exec(plugin, renderer, viewport);
+}
+
 inline void __fastcall HookDofDraw(void* effect, const float* parameters) {
   const auto scope = engine::views::GetDofScope();
   const auto& owner = scope.scope.owner;
@@ -359,9 +405,12 @@ inline void OnInitDevice(reshade::api::device* device) {
   }
   backend_step = reinterpret_cast<BackendStep>(engine::Address(engine::Entry::DG_START));
   backend_step_entry = reinterpret_cast<uintptr_t>(engine::Address(engine::Entry::DG_START));
+  dof_main_exec = reinterpret_cast<DofMainExecFn>(engine::Address(engine::Entry::DEPTH_OF_FIELD_MAIN_EXEC));
   dof_draw = reinterpret_cast<DofDraw>(engine::Address(engine::Entry::DEPTH_OF_FIELD_DRAW));
   dof_dimensions = reinterpret_cast<DofDimensions>(engine::Address(engine::Entry::DEPTH_OF_FIELD_SET_RENDER_AREA));
   dof_sprites = reinterpret_cast<DofSprites>(engine::Address(engine::Entry::DEPTH_OF_FIELD_DRAW_SPRITE_SUB));
+  dof_enable_scatter = reinterpret_cast<uint8_t*>(engine::Address(engine::Entry::DEPTH_OF_FIELD_ENABLE_SCATTER));
+  dof_settings_enable_filter = reinterpret_cast<int32_t*>(engine::Address(engine::Entry::DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER));
   HMODULE pinned = nullptr;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                          reinterpret_cast<LPCWSTR>(&HookBackendStep), &pinned)
@@ -369,6 +418,7 @@ inline void OnInitDevice(reshade::api::device* device) {
   if (DetourTransactionBegin() != NO_ERROR) return;
   if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR
       || DetourAttach(reinterpret_cast<void**>(&backend_step), reinterpret_cast<void*>(HookBackendStep)) != NO_ERROR
+      || DetourAttach(reinterpret_cast<void**>(&dof_main_exec), reinterpret_cast<void*>(HookDofMainExec)) != NO_ERROR
       || DetourAttach(reinterpret_cast<void**>(&dof_draw), reinterpret_cast<void*>(HookDofDraw)) != NO_ERROR
       || DetourAttach(reinterpret_cast<void**>(&dof_dimensions), reinterpret_cast<void*>(HookDofDimensions)) != NO_ERROR
       || DetourAttach(reinterpret_cast<void**>(&dof_sprites), reinterpret_cast<void*>(HookDofSprites)) != NO_ERROR) {

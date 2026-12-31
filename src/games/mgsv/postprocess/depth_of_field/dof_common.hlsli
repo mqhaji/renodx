@@ -21,7 +21,8 @@ cbuffer DofConstants : register(b0) {
   float max_far_px;
   float smallest_blur_px;
   uint dilate_tiles;
-  float2 dof_padding;
+  float simplified_near_start;
+  float simplified_near_range;
 };
 
 static const float MAXIMUM_BLUR_PX = 4.0;
@@ -32,8 +33,19 @@ static const float BOKEH_RADIUS_SCALE = 1.08;
 float ComputeSignedCocPx(float raw_depth) {
   const float denom = max(raw_depth - depth_x, 1.0e-7);
   const float view_z = (raw_depth > 0.0) ? (depth_y / denom) : min(1.0e6, -depth_y / min(depth_x, -1.0e-7));
-  const float raw_coc = ((view_z - focus_z) / max(view_z, 1.0e-4)) * coc_scale_px;
-  return clamp(raw_coc, -max_near_px, max_far_px);
+  float coc = 0.0;
+  if (coc_scale_px > 1.0e-5) {
+    coc = ((view_z - focus_z) / max(view_z, 1.0e-4)) * coc_scale_px;
+  }
+  if (simplified_near_range > 1.0e-5) {
+    // Simplified_DoF (DOF_OnlyNear_CoCInitialization): linear near CoC over [start, start + range].
+    const float near_t = 1.0 - saturate((view_z - simplified_near_start) / simplified_near_range);
+    const float simplified_near = -near_t * max_near_px;
+    coc = (coc > 0.0) ? min(coc, max_far_px) : simplified_near;
+  } else {
+    coc = clamp(coc, -max_near_px, max_far_px);
+  }
+  return coc;
 }
 
 // Exact MGSV scatter blur ramp (DOF_ScatterCompositeNear/Far):
