@@ -7,7 +7,8 @@
 //   stage 1: blend mip2 + Tent4Tap(near_scratch mip2) -> near_scratch mip1 (1/8)
 //   stage 2: blend mip1 + Tent4Tap(near_scratch mip1) -> near_scratch mip0 (1/4)
 //   stage 3: blend mip0 + Tent4Tap(near_scratch mip0) and fuse with cubic
-//            B-spline sampled FFT result -> half-res shared bloom output
+//            B-spline sampled FFT result + motion-reprojected temporal EMA ->
+//            half-res shared bloom output and ping-pong history
 
 cbuffer BloomNearConstants : register(b0) {
   uint2 dst_size;
@@ -17,14 +18,20 @@ cbuffer BloomNearConstants : register(b0) {
   float blend_weight;
   float scatter_weight;
   uint2 fft_size;
+  uint history_valid;
+  float2 current_jitter_uv;
+  float exposure_ratio;
   float padding;
 }
 
 Texture2D<float4> src_fine : register(t0);
 Texture2D<float4> src_coarse : register(t1);
 Texture2D<float4> src_fft : register(t2);
+Texture2D<float2> motion_vectors : register(t3);
+Texture2D<float4> history_prev : register(t4);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> dst_out : register(u0);
+RWTexture2D<float4> history_next : register(u1);
 
 float3 Sanitize(float3 c) {
   return all(isfinite(c)) ? max(0.0f, c) : 0.0f;
@@ -82,7 +89,22 @@ float4 SampleCubicBSpline(Texture2D<float4> source, float2 uv, uint2 work_size_u
   const float4 fft_val = SampleCubicBSpline(src_fft, uv, fft_size);
   const float3 fft_rgb = Sanitize(fft_val.rgb);
   const float near_share = isfinite(fft_val.a) ? saturate(fft_val.a) : 0.0f;
-  const float3 fused = fft_rgb + near_glare * near_share;
+  float3 fused = fft_rgb + near_glare * near_share;
+  if (history_valid != 0u) {
+    const float2 mv = motion_vectors.SampleLevel(linear_clamp, saturate(uv + current_jitter_uv), 0.0f);
+    const float2 prev_uv = uv + mv;
+    if (all(isfinite(prev_uv)) && all(prev_uv >= 0.0f) && all(prev_uv <= 1.0f)) {
+      const float3 hist = Sanitize(history_prev.SampleLevel(linear_clamp, prev_uv, 0.0f).rgb) * exposure_ratio;
+      const float motion_px = length(mv * float2(dst_size));
+      const float lum_curr = dot(fused, float3(0.2126f, 0.7152f, 0.0722f));
+      const float lum_hist = dot(hist, float3(0.2126f, 0.7152f, 0.0722f));
+      const float flash_boost = smoothstep(6.0f, 20.0f, lum_curr / max(lum_hist, 0.05f));
+      const float alpha = max(lerp(0.18f, 0.55f, saturate(motion_px / 18.0f)), lerp(0.18f, 0.65f, flash_boost));
+      fused = lerp(hist, fused, alpha);
+    }
+  }
   const float max_c = max(max(fused.r, max(fused.g, fused.b)), 1.0e-20f);
-  dst_out[id.xy] = float4(fused * min(1.0f, 65504.0f / max_c), saturate(scatter_weight));
+  const float4 out_val = float4(fused * min(1.0f, 65504.0f / max_c), saturate(scatter_weight));
+  dst_out[id.xy] = out_val;
+  history_next[id.xy] = out_val;
 }

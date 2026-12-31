@@ -234,12 +234,13 @@ struct Evaluation {
   std::array<float, 2> current_jitter_uv = {};
   float post_scene_exposure_scale = 1.f;
   bool reset = false;
+  bool history_valid = false;
   // GPU timing of this recording, active only on a diagnostic request.
   rendering::d3d12_timing::Scope* timing;
 };
 
 // Runs shared Block 2 post-processing (scene mip pyramid, FFT convolution, and
-// near-field optical glare fusion) while linear_output is in
+// near-field optical glare fusion) while linear_output and motion are in
 // NON_PIXEL_SHADER_RESOURCE.
 inline void RecordPostProcess(const Evaluation& evaluation, ID3D12Resource* linear_output,
                               UINT output_width, UINT output_height) {
@@ -249,7 +250,8 @@ inline void RecordPostProcess(const Evaluation& evaluation, ID3D12Resource* line
                                      evaluation.current_jitter_uv, evaluation.post_scene_exposure_scale,
                                      evaluation.timing);
   postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
-                                  linear_output, output_width, output_height,
+                                  linear_output, evaluation.motion, evaluation.current_jitter_uv,
+                                  evaluation.history_valid, output_width, output_height,
                                   evaluation.post_scene_exposure_scale, evaluation.timing);
 }
 
@@ -496,6 +498,7 @@ template <typename Record>
             .current_jitter_uv = {inputs.camera.jitter_uv_x, inputs.camera.jitter_uv_y},
             .post_scene_exposure_scale = post_scene_exposure_scale,
             .reset = reset,
+            .history_valid = (!reset && inputs.camera.camera_reprojection_valid),
             .timing = dispatch.timing,
         };
         for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug}) {
@@ -563,6 +566,7 @@ template <typename Record>
       logging::Warn("reconstruction submission rejected scene=", inputs.camera.scene, " reason=", runtime.bridge->rejection);
     }
   }
+  postprocess::bloom::fft::Finish(succeeded);
   if (succeeded && aligned_depth_d3d12 != nullptr) {
     runtime.depth_history_slot ^= 1u;
     runtime.depth_history_valid = true;

@@ -145,12 +145,18 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   // prepare_reconstruction's 65504 Decode cap never per-channel clips sunset reds).
   const float3 raw_total = air + sun_tinted + moon_tinted;
   const float fp16_scale = min(1.0, 65504.0 / max(max(raw_total.r, max(raw_total.g, raw_total.b)), 1e-20));
-  const float3 discs_shown = (sun_tinted + moon_tinted) * fp16_scale;
   float3 color = raw_total * fp16_scale;
-  // The beams over the pixel's light.
-  const float raw_beam_sum = dot(sun_tinted + moon_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance) * tint, 1.0);
-  const float shown_beam_sum = dot(discs_shown, 1.0);
-  const float beam_headroom = min(raw_beam_sum / max(shown_beam_sum, 1e-20), 65504.0);
+  // Jitter-free disc-mean headroom for FP16-clipped solar pixels so subpixel
+  // jitter at occluder edges cannot strobe bloom energy across the sun limb.
+  const float sun_solid_angle = 2.0 * SKY_PI * (1.0 - cos(SKY_SUN_RADIUS));
+  const float3 sun_mean_transmittance = SkyTransmittance(sky_game_transmittance, g_samplerLinear_Clamp, camera_radius, max(toward_sun.y, 0.0)).rgb;
+  const float3 sun_mean_tinted = (discs_lux.x / sun_solid_angle) * sun_mean_transmittance * (g_psScene.m_exposure.z * beam_transmittance) * tint;
+  const float sun_mean_peak = max(sun_mean_tinted.r, max(sun_mean_tinted.g, sun_mean_tinted.b));
+  const float sun_disc_headroom = (sun_disc.a > 0.0) ? max(1.0, sun_mean_peak / 65504.0) : 1.0;
+  const float moon_raw_sum = dot(moon_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance) * tint, 1.0);
+  const float moon_shown_sum = dot(moon_tinted * fp16_scale, 1.0);
+  const float moon_headroom = (moon_disc.a > 0.0) ? min(moon_raw_sum / max(moon_shown_sum, 1e-20), 65504.0) : 1.0;
+  const float beam_headroom = min(max(sun_disc_headroom, moon_headroom), 65504.0);
   float beams_share = (1.0 - saturate(dot(air * fp16_scale, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beam_headroom, 1.0);
 
   // The Atmosphere Debug View: the environment map along the view, which should match

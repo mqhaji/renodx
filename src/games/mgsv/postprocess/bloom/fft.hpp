@@ -83,6 +83,11 @@ struct Runtime {
   Microsoft::WRL::ComPtr<ID3D12Resource> kernel_spectrum;
   Microsoft::WRL::ComPtr<ID3D12Resource> fft_result;
   Microsoft::WRL::ComPtr<ID3D12Resource> near_scratch;
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> temporal_history;
+  uint32_t history_slot = 0u;
+  bool history_valid = false;
+  bool pending_history_commit = false;
+  float last_exposure_scale = 1.f;
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> spec_a;
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> spec_b;
   Microsoft::WRL::ComPtr<ID3D11Texture2D> output_source;
@@ -203,10 +208,26 @@ inline void InvalidatePipelines() {
 
 inline void InvalidateSize() {
   runtime.near_scratch.Reset();
+  runtime.temporal_history = {};
+  runtime.history_slot = 0u;
+  runtime.history_valid = false;
+  runtime.pending_history_commit = false;
+  runtime.last_exposure_scale = 1.f;
   runtime.output_source.Reset();
   runtime.output_import = {};
   runtime.near_width = 0u;
   runtime.near_height = 0u;
+}
+
+inline void Finish(bool submitted) {
+  if (!runtime.pending_history_commit) return;
+  runtime.pending_history_commit = false;
+  if (submitted) {
+    runtime.history_slot ^= 1u;
+    runtime.history_valid = true;
+  } else {
+    runtime.history_valid = false;
+  }
 }
 
 inline void Destroy() {
@@ -222,11 +243,13 @@ inline void Destroy() {
 }
 
 // Records FFT bloom and near-field optical glare fusion on D3D12 while
-// linear_output is in NON_PIXEL_SHADER_RESOURCE and scene_pyramid is in COMMON.
-// Leaves linear_output in NON_PIXEL_SHADER_RESOURCE and all bloom/pyramid
-// resources in COMMON.
+// linear_output and motion_vectors are in NON_PIXEL_SHADER_RESOURCE and
+// scene_pyramid is in COMMON. Leaves inputs in NON_PIXEL_SHADER_RESOURCE and
+// all bloom/pyramid resources in COMMON.
 inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12GraphicsCommandList* commands,
-                   compute::Frame* frame, ID3D12Resource* linear_output, UINT output_width, UINT output_height,
+                   compute::Frame* frame, ID3D12Resource* linear_output, ID3D12Resource* motion_vectors,
+                   std::array<float, 2> current_jitter_uv, bool allow_history,
+                   UINT output_width, UINT output_height,
                    float post_scene_exposure_scale, rendering::d3d12_timing::Scope* timing) {
   if (!active.load(std::memory_order_acquire) || device12 == nullptr || device11 == nullptr
       || commands == nullptr || frame == nullptr || linear_output == nullptr
@@ -253,7 +276,7 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
     runtime.kernel.Create(device12, rendering::live_shaders::Bytes("bloom_kernel", __bloom_kernel), 1u, 1u, 1u);
     runtime.fft_h.Create(device12, rendering::live_shaders::Bytes("bloom_fft_h", __bloom_fft_h), 4u, 4u, 1u);
     runtime.fft_v.Create(device12, rendering::live_shaders::Bytes("bloom_fft_v", __bloom_fft_v), 4u, 4u, 1u);
-    runtime.near_upsample.Create(device12, rendering::live_shaders::Bytes("bloom_near_upsample", __bloom_near_upsample), 3u, 1u, 1u);
+    runtime.near_upsample.Create(device12, rendering::live_shaders::Bytes("bloom_near_upsample", __bloom_near_upsample), 5u, 2u, 1u);
     if (runtime.downsampled == nullptr) {
       runtime.downsampled = compute::CreateTexture(device12, ACTIVE_WIDTH, ACTIVE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, 7u);
       runtime.kernel_spatial = compute::CreateTexture(device12, FFT_SIZE, FFT_SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -267,10 +290,15 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
     runtime.shader_revision = rendering::live_shaders::Revision();
     runtime.ready = true;
   }
-  if (runtime.near_scratch == nullptr || runtime.near_width != mip0_w || runtime.near_height != mip0_h) {
+  if (runtime.near_scratch == nullptr || runtime.temporal_history[0] == nullptr || runtime.near_width != mip0_w || runtime.near_height != mip0_h) {
     const UINT mip1_w = std::max(1u, mip0_w >> 1u);
     const UINT mip1_h = std::max(1u, mip0_h >> 1u);
     runtime.near_scratch = compute::CreateTexture(device12, mip1_w, mip1_h, DXGI_FORMAT_R16G16B16A16_FLOAT, 4u);
+    for (auto& history : runtime.temporal_history) {
+      history = compute::CreateTexture(device12, mip0_w, mip0_h, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
+    runtime.history_slot = 0u;
+    runtime.history_valid = false;
     runtime.near_width = mip0_w;
     runtime.near_height = mip0_h;
   }
@@ -576,7 +604,8 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
   }
 
   // Pass 5: energy-conserving near-field optical glare tent upsample fused with
-  // the 384x216 FFT convolution output into the half-res shared bloom texture.
+  // the 384x216 FFT convolution output and motion-reprojected temporal EMA into
+  // the half-res shared bloom texture and ping-pong history.
   {
     struct alignas(16) NearConstants {
       std::array<uint32_t, 2> dst_size = {};
@@ -586,11 +615,19 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
       float blend_weight = 0.5f;
       float scatter_weight = 0.10f;
       std::array<uint32_t, 2> fft_size = {};
+      uint32_t history_valid = 0u;
+      std::array<float, 2> current_jitter_uv = {};
+      float exposure_ratio = 1.f;
       float padding = 0.f;
     };
-    static_assert(sizeof(NearConstants) == 48u);
+    static_assert(sizeof(NearConstants) == 64u);
 
     auto* near_scratch = runtime.near_scratch.Get();
+    auto* prev_history = runtime.temporal_history[runtime.history_slot].Get();
+    auto* next_history = runtime.temporal_history[runtime.history_slot ^ 1u].Get();
+    const float exposure_ratio = ((runtime.history_valid && runtime.last_exposure_scale > 1.0e-20f && post_scene_exposure_scale > 1.0e-20f)
+                                      ? std::clamp(post_scene_exposure_scale / runtime.last_exposure_scale, 0.25f, 4.0f)
+                                      : 1.f);
     const std::array<UINT, 5> widths = {
         mip0_w,
         scene_pyramid::MipWidth(1u),
@@ -615,10 +652,18 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
       const std::array<compute::ImageView, 1> tail_out = {{{.resource = near_scratch, .mip = 3u, .mips = 1u}}};
       compute::DispatchPass(device12, commands, frame, runtime.downsample, cb_addrs, tail_in, tail_out, widths[4], heights[4]);
     }
+
+    // motion_vectors is already in NON_PIXEL_SHADER_RESOURCE; do not transition it here.
+    compute::Transition(commands, fft_result, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    compute::Transition(commands, prev_history, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    compute::Transition(commands, next_history, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    compute::Transition(commands, out_d3d12, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
     for (UINT stage = 0u; stage < 4u; ++stage) {
       const UINT fine_mip = 3u - stage;
       const UINT dst_w = widths[fine_mip];
       const UINT dst_h = heights[fine_mip];
+      const bool use_history = (stage == 3u && allow_history && runtime.history_valid && motion_vectors != nullptr);
       const NearConstants cb = {
           .dst_size = {dst_w, dst_h},
           .fine_size = {dst_w, dst_h},
@@ -627,20 +672,63 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
           .blend_weight = blend_weights[stage],
           .scatter_weight = tuning.scatter_weight,
           .fft_size = {ACTIVE_WIDTH, ACTIVE_HEIGHT},
+          .history_valid = (use_history ? 1u : 0u),
+          .current_jitter_uv = current_jitter_uv,
+          .exposure_ratio = exposure_ratio,
       };
-      const std::array<D3D12_GPU_VIRTUAL_ADDRESS, 1> cb_addrs = {frame->Upload(&cb, sizeof(cb))};
-      const std::array<compute::ImageView, 3> srvs = {{
-          {.resource = pyramid_res, .mip = fine_mip, .mips = 1u},
-          {.resource = near_scratch, .mip = fine_mip, .mips = 1u},
-          {.resource = fft_result, .mip = 0u, .mips = 1u},
-      }};
-      const std::array<compute::ImageView, 1> uavs = {{{
-          .resource = (stage < 3u ? near_scratch : out_d3d12),
-          .mip = (stage < 3u ? 2u - stage : 0u),
-          .mips = 1u,
-      }}};
-      compute::DispatchPass(device12, commands, frame, runtime.near_upsample, cb_addrs, srvs, uavs, dst_w, dst_h);
+      compute::Transition(commands, pyramid_res, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, fine_mip);
+      compute::Transition(commands, near_scratch, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, fine_mip);
+      if (stage < 3u) {
+        compute::Transition(commands, near_scratch, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 2u - stage);
+      }
+
+      const UINT first = frame->Allocate(7u);
+      const D3D12_SHADER_RESOURCE_VIEW_DESC fine_mip_srv = {
+          .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+          .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+          .Texture2D = {.MostDetailedMip = fine_mip, .MipLevels = 1u},
+      };
+      const D3D12_SHADER_RESOURCE_VIEW_DESC motion_null_srv = {
+          .Format = DXGI_FORMAT_R16G16_FLOAT,
+          .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+          .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+          .Texture2D = {.MipLevels = 1u},
+      };
+      device12->CreateShaderResourceView(pyramid_res, &fine_mip_srv, frame->Cpu(first));
+      device12->CreateShaderResourceView(near_scratch, &fine_mip_srv, frame->Cpu(first + 1u));
+      device12->CreateShaderResourceView(fft_result, nullptr, frame->Cpu(first + 2u));
+      device12->CreateShaderResourceView(motion_vectors, (motion_vectors != nullptr ? nullptr : &motion_null_srv), frame->Cpu(first + 3u));
+      device12->CreateShaderResourceView(prev_history, nullptr, frame->Cpu(first + 4u));
+      if (stage < 3u) {
+        const D3D12_UNORDERED_ACCESS_VIEW_DESC scratch_uav = {
+            .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+            .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D,
+            .Texture2D = {.MipSlice = 2u - stage},
+        };
+        device12->CreateUnorderedAccessView(near_scratch, nullptr, &scratch_uav, frame->Cpu(first + 5u));
+      } else {
+        device12->CreateUnorderedAccessView(out_d3d12, nullptr, nullptr, frame->Cpu(first + 5u));
+      }
+      device12->CreateUnorderedAccessView(next_history, nullptr, nullptr, frame->Cpu(first + 6u));
+      runtime.near_upsample.Bind(commands, *frame, first);
+      commands->SetComputeRootConstantBufferView(1u, frame->Upload(&cb, sizeof(cb)));
+      commands->Dispatch((dst_w + 7u) / 8u, (dst_h + 7u) / 8u, 1u);
+
+      compute::Transition(commands, pyramid_res, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON, fine_mip);
+      compute::Transition(commands, near_scratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON, fine_mip);
+      if (stage < 3u) {
+        compute::Transition(commands, near_scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, 2u - stage);
+      }
     }
+
+    compute::Transition(commands, fft_result, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    compute::Transition(commands, prev_history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    compute::Transition(commands, next_history, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    compute::Transition(commands, out_d3d12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+
+    runtime.last_exposure_scale = post_scene_exposure_scale;
+    runtime.pending_history_commit = true;
     if (timing != nullptr) {
       timing->Mark("near glare fuse");
     }

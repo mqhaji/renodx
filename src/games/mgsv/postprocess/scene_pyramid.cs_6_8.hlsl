@@ -38,11 +38,28 @@ float3 SanitizeAndGuardFp16(float3 raw) {
 // Foreground geometry, clouds, the moon, and night scenes remain untouched.
 float3 SampleExposedWithHeadroom(float2 uv) {
   const float3 raw_unexposed = linear_scene.SampleLevel(linear_clamp, uv, 0.0f).rgb;
-  const float scene_alpha = scene_alpha_input.SampleLevel(point_clamp, saturate(uv + jitter_uv), 0.0f).a;
   const float unexposed_max = max(raw_unexposed.r, max(raw_unexposed.g, raw_unexposed.b));
-  const float headroom = (isfinite(scene_alpha) && scene_alpha < -1.0f)
-                             ? lerp(1.0f, -scene_alpha, smoothstep(2000.0f, 12000.0f, unexposed_max))
-                             : 1.0f;
+  float headroom = 1.0f;
+  [branch] if (unexposed_max > 8000.0f) {
+    uint alpha_w = 0u, alpha_h = 0u;
+    scene_alpha_input.GetDimensions(alpha_w, alpha_h);
+    if (alpha_w > 0u && alpha_h > 0u) {
+      const int2 max_coord = int2(alpha_w, alpha_h) - 1;
+      const int2 center = int2(floor(saturate(uv + jitter_uv) * float2(alpha_w, alpha_h)));
+      float min_alpha = 0.0f;
+      [unroll] for (int dy = -1; dy <= 1; ++dy) {
+        [unroll] for (int dx = -1; dx <= 1; ++dx) {
+          const float a = scene_alpha_input.Load(int3(clamp(center + int2(dx, dy), int2(0, 0), max_coord), 0)).a;
+          if (isfinite(a)) {
+            min_alpha = min(min_alpha, a);
+          }
+        }
+      }
+      if (min_alpha < -1.0f) {
+        headroom = lerp(1.0f, -min_alpha, smoothstep(8000.0f, 36000.0f, unexposed_max));
+      }
+    }
+  }
   return SanitizeAndGuardFp16(raw_unexposed * (exposure_scale * headroom));
 }
 
