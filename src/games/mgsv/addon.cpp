@@ -130,6 +130,7 @@
 #include "settings.hpp"
 #include "shaders.hpp"
 #include "shared.h"
+#include "tonemap/lut.hpp"
 #include "water/settings.hpp"
 #include "water/state.hpp"
 
@@ -456,6 +457,21 @@ void OnPresent(
 
   mgsv::presentation::ApplySettings(presentation_settings);
   mgsv::presentation::output::SyncOutputMode(&shader_injection, output_state);
+  if (selected_present) {
+    static bool tonemap_lut_was_renodx = false;
+    ShaderInjectData lut_settings = {};
+    {
+      const std::shared_lock settings_lock(renodx::utils::mutex::global_mutex);
+      lut_settings = shader_injection;
+    }
+    const bool tonemap_lut_renodx = (lut_settings.tone_map_type != 0.f);
+    if (tonemap_lut_renodx) {
+      mgsv::tonemap::lut::EnsureUpdated(queue->get_immediate_command_list(), lut_settings);
+    } else if (tonemap_lut_was_renodx) {
+      mgsv::tonemap::lut::Destroy();
+    }
+    tonemap_lut_was_renodx = tonemap_lut_renodx;
+  }
   const auto output_color_space = (mgsv::presentation::output::IsHDROutputSelected(output_state)
                                        ? reshade::api::color_space::hdr10_st2084
                                        : reshade::api::color_space::srgb_nonlinear);
@@ -496,6 +512,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::rendering::terrain::Destroy();
   mgsv::water::Destroy();
   mgsv::rendering::rain_layer::Destroy();
+  mgsv::tonemap::lut::Destroy();
   mgsv::rendering::inputs::OnDestroyDevice(device);
   ResetLightingRecords(device);
   mgsv::lighting::indirect::Destroy(device);
@@ -845,6 +862,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::water::OnInitCommandList);
   UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::water::OnResetCommandList);
   UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::water::OnDestroyCommandList);
+  UseEvent<reshade::addon_event::init_command_list>(fdw_reason, mgsv::tonemap::lut::OnInitCommandList);
+  UseEvent<reshade::addon_event::reset_command_list>(fdw_reason, mgsv::tonemap::lut::OnResetCommandList);
+  UseEvent<reshade::addon_event::destroy_command_list>(fdw_reason, mgsv::tonemap::lut::OnDestroyCommandList);
   mgsv::reconstruction::Use(fdw_reason, reconstruction_settings);
 
   renodx::utils::random::Use(fdw_reason, {&shader_injection.film_grain_random});

@@ -17,6 +17,9 @@ static const int MGSV_REFLECTION_ENHANCED = 255;
 // Likewise in w of the fourth constant of a liquid that is a shard of glass, where the game has 0.
 #define GLASS_MATERIAL_MARK 1.f
 
+#define TONEMAP_LUT_SIZE        64u
+#define TONEMAP_LUT_PQ_REF_NITS 100.f
+
 struct ShaderInjectData {
   float tone_map_type;
   float peak_white_nits;
@@ -26,13 +29,10 @@ struct ShaderInjectData {
 
   float tone_map_exposure;
   float tone_map_highlights;
-  float tone_map_contrast_highlights;
   float tone_map_shadows;
   float tone_map_contrast;
-  float tone_map_contrast_shadows;
   float tone_map_saturation;
-  float tone_map_highlight_saturation;
-  float tone_map_dechroma;
+  float tone_map_blowout;
   float tone_map_flare;
   float scene_grade_strength;
   float scene_grade_scaling;
@@ -116,18 +116,15 @@ cbuffer RenoDXSettings : register(b13) {
 #define RENODX_GAMMA_CORRECTION         shader_injection.gamma_correction
 #define RENODX_SWAP_CHAIN_OUTPUT_PRESET shader_injection.swap_chain_output_preset
 
-#define RENODX_TONE_MAP_EXPOSURE             shader_injection.tone_map_exposure
-#define RENODX_TONE_MAP_HIGHLIGHTS           shader_injection.tone_map_highlights
-#define RENODX_TONE_MAP_CONTRAST_HIGHLIGHTS  shader_injection.tone_map_contrast_highlights
-#define RENODX_TONE_MAP_SHADOWS              shader_injection.tone_map_shadows
-#define RENODX_TONE_MAP_CONTRAST_SHADOWS     shader_injection.tone_map_contrast_shadows
-#define RENODX_TONE_MAP_CONTRAST             shader_injection.tone_map_contrast
-#define RENODX_TONE_MAP_SATURATION           shader_injection.tone_map_saturation
-#define RENODX_TONE_MAP_HIGHLIGHT_SATURATION shader_injection.tone_map_highlight_saturation
-#define RENODX_TONE_MAP_DECHROMA             shader_injection.tone_map_dechroma
-#define RENODX_TONE_MAP_FLARE                shader_injection.tone_map_flare
-#define RENODX_COLOR_GRADE_STRENGTH          shader_injection.scene_grade_strength
-#define RENODX_COLOR_GRADE_SCALING           shader_injection.scene_grade_scaling
+#define RENODX_TONE_MAP_EXPOSURE    shader_injection.tone_map_exposure
+#define RENODX_TONE_MAP_HIGHLIGHTS  shader_injection.tone_map_highlights
+#define RENODX_TONE_MAP_SHADOWS     shader_injection.tone_map_shadows
+#define RENODX_TONE_MAP_CONTRAST    shader_injection.tone_map_contrast
+#define RENODX_TONE_MAP_SATURATION  shader_injection.tone_map_saturation
+#define RENODX_TONE_MAP_BLOWOUT     shader_injection.tone_map_blowout
+#define RENODX_TONE_MAP_FLARE       shader_injection.tone_map_flare
+#define RENODX_COLOR_GRADE_STRENGTH shader_injection.scene_grade_strength
+#define RENODX_COLOR_GRADE_SCALING  shader_injection.scene_grade_scaling
 
 #define CUSTOM_BLOOM_TYPE            shader_injection.bloom_type
 #define CUSTOM_BLOOM_STRENGTH        shader_injection.bloom_strength

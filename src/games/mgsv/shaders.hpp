@@ -48,6 +48,7 @@
 #include "rendering/inputs.hpp"
 #include "rendering/terrain.hpp"
 #include "shared.h"
+#include "tonemap/lut.hpp"
 #include "water/ocean.hpp"
 #include "water/river.hpp"
 #include "water/state.hpp"
@@ -372,6 +373,25 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           {
               .crc32 = 0x900968FF,
               .code = __0x900968FF,
+          },
+      },
+
+      // The final GammaControl pass samples the baked 64x64x64 tonemap LUT at t4.
+      {
+          0x1FF96E86,
+          {
+              .crc32 = 0x1FF96E86,
+              .code = __0x1FF96E86,
+              .on_draw = [shader_injection](auto* cmd_list) {
+                ShaderInjectData settings = {};
+                {
+                  const std::shared_lock lock(renodx::utils::mutex::global_mutex);
+                  if (shader_injection->tone_map_type == 0.f) return true;
+                  settings = *shader_injection;
+                }
+                return mgsv::tonemap::lut::OnGammaControlDraw(cmd_list, settings);
+              },
+              .on_drawn = &mgsv::tonemap::lut::OnGammaControlDrawn,
           },
       },
 
