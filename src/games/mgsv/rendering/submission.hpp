@@ -36,6 +36,7 @@
 #include <include/reshade.hpp>
 
 #include "../engine/views.hpp"
+#include "cpu_timing.hpp"
 #include "d3d12_timing.hpp"
 #include "producer_records.hpp"
 
@@ -58,16 +59,37 @@ inline std::atomic<bool> install_requested = false;
 inline std::atomic_flag execution_lock = ATOMIC_FLAG_INIT;
 
 struct ExecutionGuard {
-  ExecutionGuard() {
+  cpu_timing::LockSite site;
+  uint64_t timing_generation = 0u;
+  bool contended = false;
+  int64_t acquired_ticks = 0;
+
+  explicit ExecutionGuard(cpu_timing::LockSite site = cpu_timing::LockSite::OTHER)
+      : site(site), timing_generation(cpu_timing::ActiveGeneration()) {
+    if (timing_generation == 0u) {
+      while (execution_lock.test_and_set(std::memory_order_acquire)) {
+        _mm_pause();
+      }
+      return;
+    }
+    const int64_t wait_start = cpu_timing::NowTicks();
     while (execution_lock.test_and_set(std::memory_order_acquire)) {
+      contended = true;
       _mm_pause();
     }
+    acquired_ticks = cpu_timing::NowTicks();
+    cpu_timing::Record(cpu_timing::WaitBucket(site), wait_start, acquired_ticks, contended, false, timing_generation);
   }
   ExecutionGuard(const ExecutionGuard&) = delete;
   ExecutionGuard& operator=(const ExecutionGuard&) = delete;
   ExecutionGuard(ExecutionGuard&&) = delete;
   ExecutionGuard& operator=(ExecutionGuard&&) = delete;
-  ~ExecutionGuard() { execution_lock.clear(std::memory_order_release); }
+  ~ExecutionGuard() {
+    execution_lock.clear(std::memory_order_release);
+    if (timing_generation != 0u) {
+      cpu_timing::Record(cpu_timing::HoldBucket(site), acquired_ticks, cpu_timing::NowTicks(), contended, false, timing_generation);
+    }
+  }
 };
 
 // How a job is run on the immediate context.
@@ -144,6 +166,10 @@ struct State {
   std::unordered_map<ID3D11DeviceContext*, std::unordered_set<ID3D11Asynchronous*>> active_queries;
   // The ReShade command list of each deferred context above.
   std::unordered_map<ID3D11DeviceContext*, reshade::api::command_list*> recording_lists;
+  ID3D11Device* cached_state_device = nullptr;
+  D3D_FEATURE_LEVEL cached_state_feature_level = D3D_FEATURE_LEVEL_11_0;
+  UINT cached_state_flags = 0u;
+  std::vector<Microsoft::WRL::ComPtr<ID3DDeviceContextState>> cached_context_states;
 };
 inline State state;
 
@@ -218,12 +244,17 @@ struct HookCallGuard {
 struct ImmediateContextStateGuard {
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> context;
   Microsoft::WRL::ComPtr<ID3DDeviceContextState> captured_state;
+  Microsoft::WRL::ComPtr<ID3DDeviceContextState> working_state;
+  ID3D11Device* device_ptr = nullptr;
+  D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+  UINT state_flags = 0u;
+  bool previous_state_saved = false;
 
   explicit ImmediateContextStateGuard(ID3D11DeviceContext* device_context) {
     if (device_context == nullptr) return;
+    const cpu_timing::Scope timing_scope(cpu_timing::Bucket::IMMEDIATE_STATE_GUARD);
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11Device1> device1;
-    Microsoft::WRL::ComPtr<ID3DDeviceContextState> empty_state;
     device_context->GetDevice(&device);
     if (device == nullptr
         || FAILED(device.As(&device1))
@@ -231,22 +262,50 @@ struct ImmediateContextStateGuard {
       return;
     }
 
-    const D3D_FEATURE_LEVEL feature_level = device->GetFeatureLevel();
-    const UINT flags = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0u
-                           ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                           : 0u;
-    if (FAILED(device1->CreateDeviceContextState(
-            flags,
+    device_ptr = device.Get();
+    feature_level = device->GetFeatureLevel();
+    state_flags = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0u
+                      ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
+                      : 0u;
+    std::vector<Microsoft::WRL::ComPtr<ID3DDeviceContextState>> stale_states;
+    {
+      const std::unique_lock lock(state.mutex);
+      if (state.cached_state_device == device_ptr
+          && state.cached_state_feature_level == feature_level
+          && state.cached_state_flags == state_flags) {
+        if (!state.cached_context_states.empty()) {
+          working_state = std::move(state.cached_context_states.back());
+          state.cached_context_states.pop_back();
+        }
+      } else {
+        stale_states.swap(state.cached_context_states);
+        state.cached_state_device = device_ptr;
+        state.cached_state_feature_level = feature_level;
+        state.cached_state_flags = state_flags;
+      }
+    }
+    stale_states.clear();
+
+    if (working_state == nullptr
+        && FAILED(device1->CreateDeviceContextState(
+            state_flags,
             &feature_level,
             1u,
             D3D11_SDK_VERSION,
             __uuidof(ID3D11Device1),
             nullptr,
-            &empty_state))) {
+            &working_state))) {
       context.Reset();
       return;
     }
-    context->SwapDeviceContextState(empty_state.Get(), &captured_state);
+    context->SwapDeviceContextState(working_state.Get(), &captured_state);
+    if (captured_state == nullptr) {
+      working_state.Reset();
+      context.Reset();
+      return;
+    }
+    previous_state_saved = cpu_timing::IsImmediateStateSaved();
+    cpu_timing::SetImmediateStateSaved(true);
   }
 
   ImmediateContextStateGuard(const ImmediateContextStateGuard&) = delete;
@@ -254,7 +313,26 @@ struct ImmediateContextStateGuard {
 
   ~ImmediateContextStateGuard() {
     if (context != nullptr && captured_state != nullptr) {
+      const cpu_timing::Scope timing_scope(cpu_timing::Bucket::IMMEDIATE_STATE_GUARD);
+      // Clear the working state before swapping back so it starts clean and
+      // drops references to bound resources without disturbing captured_state.
+      context->ClearState();
       context->SwapDeviceContextState(captured_state.Get(), nullptr);
+      cpu_timing::SetImmediateStateSaved(previous_state_saved);
+      if (working_state != nullptr) {
+        Microsoft::WRL::ComPtr<ID3DDeviceContextState> returned_state = std::move(working_state);
+        const std::unique_lock lock(state.mutex);
+        if (installed && state.cached_context_states.size() < 8u
+            && (state.cached_state_device == nullptr
+                || (state.cached_state_device == device_ptr
+                    && state.cached_state_feature_level == feature_level
+                    && state.cached_state_flags == state_flags))) {
+          state.cached_state_device = device_ptr;
+          state.cached_state_feature_level = feature_level;
+          state.cached_state_flags = state_flags;
+          state.cached_context_states.push_back(std::move(returned_state));
+        }
+      }
     }
   }
 
@@ -409,12 +487,16 @@ inline void Uninstall() {
   }
   internal::bridge_device.store(nullptr, std::memory_order_release);
   std::vector<internal::Pending> retired;
+  std::vector<Microsoft::WRL::ComPtr<ID3DDeviceContextState>> retired_states;
   {
     const std::unique_lock lock(internal::state.mutex);
     retired.swap(internal::state.pending);
+    retired_states.swap(internal::state.cached_context_states);
+    internal::state.cached_state_device = nullptr;
     internal::state.active_queries.clear();
     internal::state.recording_lists.clear();
   }
+  retired_states.clear();
   for (const auto& pending : retired) {
     producer_records::Forget(pending.prefix.Get());
   }
@@ -489,7 +571,7 @@ inline Result ScheduleLocked(reshade::api::command_list* cmd_list, Job job) {
 // ScheduleLocked under its own execution lock. Returns false when the job was
 // neither scheduled nor run.
 inline bool Schedule(reshade::api::command_list* cmd_list, Job job) {
-  const ExecutionGuard execution_guard;
+  const ExecutionGuard execution_guard(cpu_timing::LockSite::SCHEDULE);
   const auto result = ScheduleLocked(cmd_list, std::move(job));
   return result == Result::SCHEDULED || result == Result::RAN_AT_ONCE;
 }
@@ -601,7 +683,7 @@ inline void OnExecuteSecondaryCommandList(
       timed != chain.end()) {
     cpu_timing.emplace(*timed->job.timing);
   }
-  const ExecutionGuard execution_guard;
+  const ExecutionGuard execution_guard(cpu_timing::LockSite::EXECUTE);
   const internal::ImmediateContextStateGuard state_guard(context);
   d3d12_timing::CpuSubmission::EndPart("D3D11 state save");
   for (const auto& pending : chain) {

@@ -699,8 +699,22 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
                           {trace_view(0u), frame.normal, trace_source.view, trace_view(1u)},
                           {trace_target(1u), trace_target(0u), diagnostic.uav, trace_target(2u)}, width, height);
       };
-      if (history_constants != nullptr
-          && bridge.ExecuteWork(context, {.id = owner.scene, .generation = owner.generation}, &block.commands, record, hand_off, [] {}, false, rendering::d3d12_timing::Stream::DIFFUSE)) {
+      rendering::d3d12_bridge::SubmissionTiming submission_timing;
+      const bool execute_ok = (history_constants != nullptr
+                               && bridge.ExecuteWork(
+                                   context, {.id = owner.scene, .generation = owner.generation}, &block.commands, record,
+                                   hand_off, [] {}, false, rendering::d3d12_timing::Stream::DIFFUSE,
+                                   rendering::d3d12_timing::CpuSubmission::IsTiming() ? &submission_timing : nullptr));
+      if (rendering::d3d12_timing::CpuSubmission::IsTiming() && history_constants != nullptr) {
+        rendering::d3d12_timing::CpuSubmission::AddPart("bridge slot", submission_timing.preparation_us / 1000.);
+        rendering::d3d12_timing::CpuSubmission::AddPart("method recording", submission_timing.recording_us / 1000.);
+        rendering::d3d12_timing::CpuSubmission::AddPart("signal11", submission_timing.signal11_us / 1000.);
+        rendering::d3d12_timing::CpuSubmission::AddPart("wait12", submission_timing.wait12_us / 1000.);
+        rendering::d3d12_timing::CpuSubmission::AddPart("execute12", submission_timing.execute12_us / 1000.);
+        rendering::d3d12_timing::CpuSubmission::AddPart("signal12", submission_timing.signal12_us / 1000.);
+        rendering::d3d12_timing::CpuSubmission::AddPart("wait11", submission_timing.wait11_us / 1000.);
+      }
+      if (execute_ok) {
         submitted = true;
         block.history_slot = next_slot;
         block.results_valid = true;

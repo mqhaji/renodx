@@ -145,17 +145,16 @@ inline Record Latest() {
 }
 
 inline Record Find(uint64_t scene, uint64_t owner_generation) {
+  if (scene == 0u) return {};
   const std::shared_lock lock(internal::history.mutex);
-  if (scene != 0u) {
-    for (size_t offset = 1u; offset <= internal::history.records.size(); ++offset) {
-      const size_t index = (internal::history.next_index + internal::history.records.size() - offset) % internal::history.records.size();
-      const auto& candidate = internal::history.records[index];
-      if (candidate.scene == scene && candidate.owner_generation == owner_generation && candidate.true_exposure > 0.f) {
-        return candidate;
-      }
+  for (size_t offset = 1u; offset <= internal::history.records.size(); ++offset) {
+    const size_t index = (internal::history.next_index + internal::history.records.size() - offset) % internal::history.records.size();
+    const auto& candidate = internal::history.records[index];
+    if (candidate.scene == scene && candidate.owner_generation == owner_generation && candidate.true_exposure > 0.f) {
+      return candidate;
     }
   }
-  return internal::history.latest;
+  return {};
 }
 
 inline bool Install() {

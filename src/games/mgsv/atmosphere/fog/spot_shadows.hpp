@@ -83,15 +83,71 @@ inline void OnShadowedSpotDraw(reshade::api::command_list* cmd_list) {
   context->CopySubresourceRegion(records.Get(), 0u, tile * SPOT_SHADOW_RECORD_BYTES, 0u, 0u, constants[1].Get(), 0u, &position);
   const D3D11_BOX projection = {.left = (first[0] * 16u) + 192u, .top = 0u, .front = 0u, .right = (first[0] * 16u) + 256u, .bottom = 1u, .back = 1u};
   context->CopySubresourceRegion(records.Get(), 0u, (tile * SPOT_SHADOW_RECORD_BYTES) + 16u, 0u, 0u, constants[0].Get(), 0u, &projection);
-  const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
+  std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> om_uavs = {};
+  context->OMGetRenderTargetsAndUnorderedAccessViews(
+      0u,
+      nullptr,
+      nullptr,
+      0u,
+      static_cast<UINT>(om_uavs.size()),
+      om_uavs.data());
+  bool has_om_uav = false;
+  for (auto* uav : om_uavs) {
+    if (uav != nullptr) {
+      has_om_uav = true;
+      uav->Release();
+    }
+  }
   const std::array<ID3D11UnorderedAccessView*, 1> no_output = {};
+  if (has_om_uav) {
+    const auto saved = rendering::d3d11_compute_state::Capture(cmd_list);
+    context->CSSetShader(shader.Get(), nullptr, 0u);
+    context->CSSetConstantBuffers(11u, 1u, tile_constants.GetAddressOf());
+    context->CSSetShaderResources(0u, 1u, shadow_map.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0u, 1u, output.GetAddressOf(), nullptr);
+    context->Dispatch(SPOT_SHADOW_TEXELS / 8u, SPOT_SHADOW_TEXELS / 8u, 1u);
+    context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
+    rendering::d3d11_compute_state::Restore(cmd_list, saved);
+    return;
+  }
+
+  ID3D11ComputeShader* raw_cs = nullptr;
+  std::array<ID3D11ClassInstance*, 256> raw_classes = {};
+  UINT class_count = static_cast<UINT>(raw_classes.size());
+  context->CSGetShader(&raw_cs, raw_classes.data(), &class_count);
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> prev_cs;
+  prev_cs.Attach(raw_cs);
+  std::array<Microsoft::WRL::ComPtr<ID3D11ClassInstance>, 256> prev_classes;
+  for (UINT index = 0u; index < class_count; ++index) {
+    prev_classes[index].Attach(raw_classes[index]);
+  }
+  ID3D11Buffer* raw_cb11 = nullptr;
+  UINT cb11_first = 0u;
+  UINT cb11_count = 0u;
+  ranged->CSGetConstantBuffers1(11u, 1u, &raw_cb11, &cb11_first, &cb11_count);
+  Microsoft::WRL::ComPtr<ID3D11Buffer> prev_cb11;
+  prev_cb11.Attach(raw_cb11);
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> prev_srv0;
+  context->CSGetShaderResources(0u, 1u, &prev_srv0);
+  Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> prev_uav0;
+  context->CSGetUnorderedAccessViews(0u, 1u, &prev_uav0);
+
   context->CSSetShader(shader.Get(), nullptr, 0u);
   context->CSSetConstantBuffers(11u, 1u, tile_constants.GetAddressOf());
   context->CSSetShaderResources(0u, 1u, shadow_map.GetAddressOf());
   context->CSSetUnorderedAccessViews(0u, 1u, output.GetAddressOf(), nullptr);
   context->Dispatch(SPOT_SHADOW_TEXELS / 8u, SPOT_SHADOW_TEXELS / 8u, 1u);
   context->CSSetUnorderedAccessViews(0u, 1u, no_output.data(), nullptr);
-  rendering::d3d11_compute_state::Restore(cmd_list, saved);
+  if (prev_uav0 != nullptr) {
+    context->CSSetUnorderedAccessViews(0u, 1u, prev_uav0.GetAddressOf(), nullptr);
+  }
+  context->CSSetShaderResources(0u, 1u, prev_srv0.GetAddressOf());
+  if (prev_cb11 != nullptr) {
+    ranged->CSSetConstantBuffers1(11u, 1u, prev_cb11.GetAddressOf(), &cb11_first, &cb11_count);
+  } else {
+    context->CSSetConstantBuffers(11u, 1u, prev_cb11.GetAddressOf());
+  }
+  context->CSSetShader(prev_cs.Get(), (class_count > 0u ? raw_classes.data() : nullptr), class_count);
 }
 
 }  // namespace mgsv::atmosphere::fog

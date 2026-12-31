@@ -58,6 +58,16 @@ float2 SampleFogNoise3D(Texture3D<float2> noise_3d, SamplerState linear_wrap, fl
   return float2(banks, wisps);
 }
 
+float MistDiurnalWeight(float3 toward_sun) {
+  const float sun_elev = toward_sun.y;
+  // Bell curve peaking around pre-dawn / sunrise / sunset, burning off at hot clear midday.
+  const float golden = 1.0 - smoothstep(0.18, 0.52, sun_elev);
+  const float night_floor = (sun_elev < -0.10) ? 0.55 : 0.0;
+  const float humid_africa = (fog_location == 20u) ? 0.35 : 0.0;
+  const float weather_boost = 0.65 * saturate(fog_cloudiness);
+  return max(max(golden, night_floor), max(humid_africa, weather_boost));
+}
+
 // Computes the low-lying boundary-layer mist extinction (m^-1) at world_pos.
 // Pools in terrain valleys/riverbeds, hugs the sea at Mother Base, and persists
 // in humid Africa jungle canopy around dawn, dusk, and night.
@@ -67,13 +77,8 @@ float EvaluateMistExtinction(
     float2 noise_bw,
     float3 toward_sun) {
   if (fog_mist_strength <= 0.001) return 0.0;
-  const float sun_elev = toward_sun.y;
-  // Bell curve peaking around pre-dawn / sunrise / sunset, burning off at hot clear midday.
-  const float golden = 1.0 - smoothstep(0.18, 0.52, sun_elev);
-  const float night_floor = (sun_elev < -0.10) ? 0.55 : 0.0;
-  const float humid_africa = (fog_location == 20u) ? 0.35 : 0.0;
-  const float weather_boost = 0.65 * saturate(fog_cloudiness);
-  const float diurnal = max(max(golden, night_floor), max(humid_africa, weather_boost));
+  const float diurnal = MistDiurnalWeight(toward_sun);
+  if (diurnal <= 0.0) return 0.0;
 
   const bool has_terrain = (fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u;
   const float mist_scale_h = has_terrain ? 18.0 : 12.0;
@@ -108,16 +113,18 @@ float EvaluateSelfShadow(
   static const float TAP_DIST[3] = {8.0, 24.0, 56.0};
   static const float TAP_LEN[3] = {12.0, 20.0, 36.0};
   const float terrain_base = ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u) ? terrain_object.m_localParam[2].y : 0.0;
+  const float uneven = GlobalFogUnevenWeight();
+  const bool mist_active = (fog_mist_strength > 0.001) && (MistDiurnalWeight(toward_sun) > 0.0);
+  const bool need_noise = (uneven > 0.0) || (mist_active && fog_unevenness > 0.0);
   float tau = 0.0;
   [unroll]
   for (uint i = 0u; i < 3u; ++i) {
     const float3 sp = world_pos + toward_sun * TAP_DIST[i];
-    const float2 nb = SampleFogNoise3D(noise_3d, linear_wrap, sp, TAP_LEN[i]);
+    const float2 nb = need_noise ? SampleFogNoise3D(noise_3d, linear_wrap, sp, TAP_LEN[i]) : float2(0.5, 0.5);
     const float height_haze = exp(-fog_height_falloff * max(sp.y - terrain_base, 0.0));
-    const float uneven = GlobalFogUnevenWeight();
-    const float mod = max(1.0 + uneven * (1.25 * (nb.x - 0.5) + 0.70 * (nb.y - 0.5)), 0.08);
+    const float mod = uneven > 0.0 ? max(1.0 + uneven * (1.25 * (nb.x - 0.5) + 0.70 * (nb.y - 0.5)), 0.08) : 1.0;
     const float s_haze = fog_materials[0].x * height_haze * mod;
-    const float s_mist = EvaluateMistExtinction(sp, ground_concavity, nb, toward_sun);
+    const float s_mist = mist_active ? EvaluateMistExtinction(sp, ground_concavity, nb, toward_sun) : 0.0;
     tau += (s_haze + s_mist) * TAP_LEN[i];
   }
   return exp(-tau * 0.65);

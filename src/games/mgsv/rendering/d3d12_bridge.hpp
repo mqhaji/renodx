@@ -383,7 +383,11 @@ class Bridge {
   template <typename Record, typename Prepare, typename Complete>
   [[nodiscard]] bool ExecuteWork(ID3D11DeviceContext* context, const Scene& scene, WorkPool* pool,
                                  Record record, Prepare prepare, Complete complete, bool copied_output,
-                                 d3d12_timing::Stream stream) {
+                                 d3d12_timing::Stream stream, SubmissionTiming* submission_timing = nullptr) {
+    const auto started = (submission_timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
+    if (submission_timing != nullptr) {
+      *submission_timing = {};
+    }
     rejection = nullptr;
     if (failed || context == nullptr || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE
         || scene.id == 0u || scene.generation == 0u) {
@@ -419,6 +423,10 @@ class Bridge {
     Check(slot->commands->Reset(slot->allocator.Get(), nullptr), "Reset compute list");
     d3d12_timing::Collect(completed12);
     d3d12_capture::Collect(completed12);
+    const auto recording_started = (submission_timing != nullptr ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
+    if (submission_timing != nullptr) {
+      submission_timing->preparation_us = std::chrono::duration<double, std::micro>(recording_started - started).count();
+    }
     d3d12_timing::Scope timing(device12.Get(), queue12.Get(), slot->commands.Get(), stream);
     try {
       if (!record(Dispatch{.commands = slot->commands.Get(), .slot_index = index, .timing = &timing})) {
@@ -431,7 +439,10 @@ class Bridge {
     }
     timing.Finish();
     Check(slot->commands->Close(), "Close compute list");
-    Submit(context, slot, prepare, complete, true, copied_output, nullptr,
+    if (submission_timing != nullptr) {
+      submission_timing->recording_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - recording_started).count();
+    }
+    Submit(context, slot, prepare, complete, true, copied_output, submission_timing,
            (stream == d3d12_timing::Stream::DIFFUSE ? "diffuse" : "reconstruction"));
     return true;
   }

@@ -663,19 +663,42 @@ inline constexpr auto COMPOSE_CALLBACK = [](auto& command) {
       }
     }
   }
-  if (outputs == nullptr && layer_target != nullptr && !unknown_output_reported.test_and_set()) {
-    Log(reshade::log::level::warning, "the last pass draws into a target without UI textures; the UI in its layer is not shown");
+  bool flattened = false;
+  if (outputs == nullptr && layer_target != nullptr && texture != nullptr && image_view != nullptr) {
+    D3D11_TEXTURE2D_DESC image_description = {};
+    texture->GetDesc(&image_description);
+    if ((image_description.BindFlags & D3D11_BIND_RENDER_TARGET) != 0u) {
+      D3D11_SHADER_RESOURCE_VIEW_DESC srv_description = {};
+      image_view->GetDesc(&srv_description);
+      const D3D11_RENDER_TARGET_VIEW_DESC rtv_description = {
+          .Format = srv_description.Format,
+          .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D,
+          .Texture2D = {.MipSlice = 0u},
+      };
+      Microsoft::WRL::ComPtr<ID3D11Device> device;
+      context->GetDevice(&device);
+      Microsoft::WRL::ComPtr<ID3D11RenderTargetView> image_target;
+      if (device != nullptr && SUCCEEDED(device->CreateRenderTargetView(image.Get(), &rtv_description, &image_target))) {
+        Flatten(command.cmd_list, list, image.Get(), image_target.Get(), FlattenCause::DRAW);
+        flattened = true;
+      }
+    }
+    if (!flattened && !unknown_output_reported.test_and_set()) {
+      Log(reshade::log::level::warning, "the last pass draws into a target without UI textures; the UI in its layer is not shown");
+    }
   }
   const auto noise_view = lighting::shadows::GetNoiseView(command.cmd_list->get_device());
   list->displaced_inputs.Replace(context, {outputs != nullptr ? layer_view.Get() : nullptr, outputs != nullptr ? tint_view.Get() : nullptr, noise_view.Get()});
-  if (layer_target != nullptr) {
-    // Emptied after the draw, so from here on this list knows the layer is empty.
-    list->layer_image = std::move(image);
-    list->layer_image_target.Reset();
-    list->layer_filled = false;
+  if (!flattened) {
+    if (layer_target != nullptr) {
+      // Emptied after the draw, so from here on this list knows the layer is empty.
+      list->layer_image = std::move(image);
+      list->layer_image_target.Reset();
+      list->layer_filled = false;
+    }
+    list->composed_layer = std::move(layer_target);
+    list->composed_tint = std::move(tint_target);
   }
-  list->composed_layer = std::move(layer_target);
-  list->composed_tint = std::move(tint_target);
   if (outputs != nullptr) {
     const std::array<ID3D11RenderTargetView*, 3> targets = {output_target.Get(), outputs->color_target.Get(), outputs->share_target.Get()};
     context->OMSetRenderTargetsAndUnorderedAccessViews(static_cast<UINT>(targets.size()), targets.data(), list->depth.Get(), 0u, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);

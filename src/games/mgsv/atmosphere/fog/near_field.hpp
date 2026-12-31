@@ -54,6 +54,7 @@ struct State {
   uint32_t width = 0u;
   uint32_t height = 0u;
   uint64_t raw_scene = 0u;
+  uint64_t resolved_scene = 0u;
   bool raw_ready = false;
   bool resolved_ready = false;
   bool history_valid = false;
@@ -73,11 +74,23 @@ struct State {
   // Pending submission metadata captured during Prepare.
   bool prepared = false;
   uint32_t pending_next_slot = 0u;
+  uint64_t pending_scene = 0u;
+  float pending_exposure = 0.f;
   TemporalConstants pending_constants = {};
 };
 inline State state;
 
 inline std::atomic<bool> enabled = false;
+
+namespace internal {
+
+inline void ClearPublishedLocked() {
+  state.resolved_ready = false;
+  state.resolved_scene = 0u;
+  state.history_valid = false;
+}
+
+}  // namespace internal
 
 inline void Destroy() {
   bool needs_drain = false;
@@ -95,8 +108,7 @@ inline void Destroy() {
   state.height = 0u;
   state.raw_scene = 0u;
   state.raw_ready = false;
-  state.resolved_ready = false;
-  state.history_valid = false;
+  internal::ClearPublishedLocked();
   state.history_slot = 0u;
   state.last_exposure = 0.f;
   state.last_cut_generation = 0u;
@@ -108,6 +120,8 @@ inline void Destroy() {
   state.history = {};
   state.prev_depth = {};
   state.prepared = false;
+  state.pending_scene = 0u;
+  state.pending_exposure = 0.f;
 }
 
 inline CompositeViews GetCompositeViews() {
@@ -128,28 +142,44 @@ inline bool RunMarchD3D11(
     uint32_t render_height,
     const std::array<ID3D11ShaderResourceView*, 19>& inputs,
     uint64_t cut_generation) {
-  if (!enabled.load(std::memory_order_acquire) || bridge == nullptr || render_width == 0u || render_height == 0u) return false;
+  if (!enabled.load(std::memory_order_acquire) || bridge == nullptr || render_width == 0u || render_height == 0u) {
+    const std::unique_lock lock(state.mutex);
+    state.raw_ready = false;
+    internal::ClearPublishedLocked();
+    return false;
+  }
   const uint32_t half_w = (render_width + 1u) / 2u;
   const uint32_t half_h = (render_height + 1u) / 2u;
   std::unique_lock lock(state.mutex);
-  if (!enabled.load(std::memory_order_acquire)) return false;
+  if (!enabled.load(std::memory_order_acquire)) {
+    state.raw_ready = false;
+    internal::ClearPublishedLocked();
+    return false;
+  }
   rendering::live_shaders::Update(device11, "fog_near_march", __fog_near_march, &state.march_shader);
-  if (state.march_shader.shader == nullptr) return false;
+  if (state.march_shader.shader == nullptr) {
+    state.raw_ready = false;
+    internal::ClearPublishedLocked();
+    return false;
+  }
 
   if (state.width != half_w || state.height != half_h || state.raw_inscatter.shared.texture == nullptr) {
     if (state.raw_inscatter.shared.texture != nullptr || state.history[0] != nullptr) {
       lock.unlock();
       const bool drained = bridge->Drain();
       lock.lock();
-      if (!drained || !enabled.load(std::memory_order_acquire)) return false;
+      if (!drained || !enabled.load(std::memory_order_acquire)) {
+        state.raw_ready = false;
+        internal::ClearPublishedLocked();
+        return false;
+      }
     }
     state.raw_inscatter = {};
     state.raw_depth = {};
     state.resolved = {};
     state.history = {};
     state.prev_depth = {};
-    state.history_valid = false;
-    state.resolved_ready = false;
+    internal::ClearPublishedLocked();
     state.raw_ready = false;
     try {
       const auto make_target = [&](DXGI_FORMAT format, SharedTarget* out) {
@@ -172,6 +202,8 @@ inline bool RunMarchD3D11(
       state.raw_inscatter = {};
       state.raw_depth = {};
       state.resolved = {};
+      state.raw_ready = false;
+      internal::ClearPublishedLocked();
       static std::atomic_flag reported = {};
       if (!reported.test_and_set(std::memory_order_relaxed)) {
         reshade::log::message(reshade::log::level::warning,
@@ -198,10 +230,13 @@ inline bool RunMarchD3D11(
 
 // Prepares Block 1's D3D12 temporal/bilateral filter for this scene.
 inline bool Prepare(bridge_api::Bridge* bridge, uint64_t scene, bool consecutive, float exposure) {
-  if (!enabled.load(std::memory_order_acquire) || bridge == nullptr) return false;
   const std::unique_lock lock(state.mutex);
   state.prepared = false;
-  if (!state.raw_ready || state.raw_scene != scene || state.width == 0u || state.height == 0u) return false;
+  if (!enabled.load(std::memory_order_acquire) || bridge == nullptr
+      || !state.raw_ready || state.raw_scene != scene || state.width == 0u || state.height == 0u) {
+    internal::ClearPublishedLocked();
+    return false;
+  }
   if (state.temporal_pipeline.state == nullptr) {
     try {
       state.temporal_pipeline.Create(bridge->device12.Get(), __fog_near_temporal, 5u, 3u, 2u);
@@ -211,6 +246,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, uint64_t scene, bool consecutive
         reshade::log::message(reshade::log::level::warning,
                               (std::string("MgsvFog: near-field D3D12 temporal pipeline creation failed; falling back to froxels: ") + error.what()).c_str());
       }
+      internal::ClearPublishedLocked();
       return false;
     }
   }
@@ -218,15 +254,18 @@ inline bool Prepare(bridge_api::Bridge* bridge, uint64_t scene, bool consecutive
     try {
       for (size_t i = 0u; i < 2u; ++i) {
         state.history[i] = compute::CreateTexture(bridge->device12.Get(), state.width, state.height, DXGI_FORMAT_R16G16B16A16_FLOAT);
-        state.prev_depth[i] = compute::CreateTexture(bridge->device12.Get(), state.width, state.height, DXGI_FORMAT_R32_FLOAT);
+        state.prev_depth[i] = compute::CreateTexture(bridge->device12.Get(), state.width, state.height, DXGI_FORMAT_R16G16_FLOAT);
       }
     } catch (...) {
       state.history = {};
       state.prev_depth = {};
+      internal::ClearPublishedLocked();
       return false;
     }
   }
   state.pending_next_slot = state.history_slot ^ 1u;
+  state.pending_scene = scene;
+  state.pending_exposure = exposure;
   const float ratio = ((state.last_exposure > 1.0e-20f && exposure > 1.0e-20f) ? (exposure / state.last_exposure) : 1.f);
   state.pending_constants = {
       .width = state.width,
@@ -234,7 +273,7 @@ inline bool Prepare(bridge_api::Bridge* bridge, uint64_t scene, bool consecutive
       .history_valid = ((consecutive && state.history_valid) ? 1u : 0u),
       .exposure_ratio = ratio,
   };
-  state.last_exposure = exposure;
+  state.raw_ready = false;
   state.prepared = true;
   return true;
 }
@@ -278,6 +317,10 @@ inline void Finish(bool submitted) {
     state.history_slot = state.pending_next_slot;
     state.history_valid = true;
     state.resolved_ready = true;
+    state.resolved_scene = state.pending_scene;
+    state.last_exposure = state.pending_exposure;
+  } else {
+    internal::ClearPublishedLocked();
   }
 }
 

@@ -37,7 +37,7 @@ RWTexture2D<float2> output_depth_history : register(u1);
   float d_max = -1.0f;
   int2 fg_px = center_px;
   float cur_depth = 0.0f;
-  float cur_dist = 3.4e38f;
+  float cur_dist_sq = 3.4e38f;
 
   [unroll] for (int dy = -1; dy <= 1; ++dy) {
     [unroll] for (int dx = -1; dx <= 1; ++dx) {
@@ -52,13 +52,15 @@ RWTexture2D<float2> output_depth_history : register(u1);
         fg_px = px;
       }
       const float2 sample_out_pos = ((float2(px) + 0.5f) * inv_render - current_jitter_uv) * float2(output_size);
-      const float dist = length(sample_out_pos - out_center);
-      if (dist < cur_dist) {
-        cur_dist = dist;
+      const float2 delta = sample_out_pos - out_center;
+      const float dist_sq = dot(delta, delta);
+      if (dist_sq < cur_dist_sq) {
+        cur_dist_sq = dist_sq;
         cur_depth = d;
       }
     }
   }
+  const float cur_dist = sqrt(cur_dist_sq);
 
   float chosen_depth = cur_depth;
   float chosen_error = cur_dist;

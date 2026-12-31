@@ -44,13 +44,15 @@ float FogSlabThickness(float3 ray, float near_depth, float far_depth, float3 tow
                                        fog_object.m_localParam[0].y - terrain_base,
                                        mul(float4(ray, 0.0), fog_scene.m_view).y / ray_length, fog_height_falloff);
   mid_world = mul(float4(ray * (0.5 * (near_depth + far_depth)), 1.0), fog_scene.m_view).xyz;
-  mid_ground = SampleTerrainGroundAndConcavity(terrain_heights, linear_clamp, mid_world);
-  const float2 noise_bw = SampleFogNoise3D(noise, linear_wrap, mid_world, ds);
   const float uneven = GlobalFogUnevenWeight();
+  const bool mist_active = (fog_mist_strength > 0.001) && (MistDiurnalWeight(toward_sun) > 0.0);
+  const bool need_noise = (uneven > 0.0) || (mist_active && fog_unevenness > 0.0);
+  mid_ground = mist_active ? SampleTerrainGroundAndConcavity(terrain_heights, linear_clamp, mid_world) : float2(0.0, 0.0);
+  const float2 noise_bw = need_noise ? SampleFogNoise3D(noise, linear_wrap, mid_world, ds) : float2(0.5, 0.5);
   if (uneven > 0.0) {
     thickness *= max(1.0 + uneven * (1.25 * (noise_bw.x - 0.5) + 0.70 * (noise_bw.y - 0.5)), 0.08);
   }
-  const float sigma_mist = EvaluateMistExtinction(mid_world, mid_ground, noise_bw, toward_sun);
+  const float sigma_mist = mist_active ? EvaluateMistExtinction(mid_world, mid_ground, noise_bw, toward_sun) : 0.0;
   thickness += (sigma_mist * ds) / max(fog_materials[0].x, 1.0e-6);
   mid_sigma = (thickness * fog_materials[0].x) / ds;
   return thickness;

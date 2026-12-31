@@ -296,7 +296,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool physical = (fog_flags & FOG_FLAG_PHYSICAL_MEDIUM) != 0u && sky_values.Load(SKY_VALUES_DISCS).w > 0.5;
   if (!physical || fog_shadow_strength < 0.0 || t_end_z <= T_NEAR) {
     near_raw_out[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
-    near_depth_out[id.xy] = float4(t_end_z, max(raw_z, 0.0), 0.0, 0.0);
+    near_depth_out[id.xy] = float4(t_end_z, max(raw_z, 0.0), t_end_z, 0.0);
     return;
   }
 
@@ -340,6 +340,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float ratio = z_max / T_NEAR;
   const float terrain_base = ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u) ? terrain_object.m_localParam[2].y : 0.0;
   const float uneven = GlobalFogUnevenWeight();
+  const bool mist_active = (fog_mist_strength > 0.001) && (MistDiurnalWeight(toward_fog_light) > 0.0);
+  const bool need_noise = (uneven > 0.0) || (mist_active && fog_unevenness > 0.0);
   const float ss_z_near = max(0.25 * t_end_z, 1.0);
   const float ss_z_far = max(0.85 * t_end_z, ss_z_near + 0.5);
   float ss_near = 1.0;
@@ -378,11 +380,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 world_pos = mul(float4(view_pos, 1.0), fog_scene.m_view).xyz;
 
     // Exact optical-depth parity with FogSlabThickness at z_max so the far stitch is seamless.
-    const float2 ground_concavity = SampleTerrainGroundAndConcavity(terrain_heights, linear_clamp, world_pos);
-    const float2 noise_bw = SampleFogNoise3D(noise_3d, linear_wrap, world_pos, ds);
+    const float2 ground_concavity = mist_active ? SampleTerrainGroundAndConcavity(terrain_heights, linear_clamp, world_pos) : float2(0.0, 0.0);
+    const float2 noise_bw = need_noise ? SampleFogNoise3D(noise_3d, linear_wrap, world_pos, ds) : float2(0.5, 0.5);
     const float mod = uneven > 0.0 ? max(1.0 + uneven * (1.25 * (noise_bw.x - 0.5) + 0.70 * (noise_bw.y - 0.5)), 0.08) : 1.0;
     const float tau_haze = FogMediumThickness(fog_materials, d0, d1, fog_object.m_localParam[0].y - terrain_base, world_dir.y, fog_height_falloff) * fog_materials[0].x * mod;
-    const float sigma_mist = EvaluateMistExtinction(world_pos, ground_concavity, noise_bw, toward_fog_light);
+    const float sigma_mist = mist_active ? EvaluateMistExtinction(world_pos, ground_concavity, noise_bw, toward_fog_light) : 0.0;
     const float tau_step = tau_haze + sigma_mist * ds;
     if (tau_step <= 1.0e-7) continue;
     const float sigma_t = tau_step / ds;
@@ -398,7 +400,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       sun_vis *= lerp(1.0, TerrainSunVisibilityNear(world_pos, terrain_light, far_level, near_level), from_terrain);
     }
     sun_vis *= lerp(ss_near, ss_far, saturate((z_mid - ss_z_near) / max(ss_z_far - ss_z_near, 0.5)));
-    const float t_self = lerp(1.0, EvaluateSelfShadow(terrain_heights, noise_3d, linear_clamp, linear_wrap, world_pos, toward_fog_light, sigma_t, ground_concavity), fog_shadow_strength);
+    const float t_self = (fog_shadow_strength > 0.0) ? lerp(1.0, EvaluateSelfShadow(terrain_heights, noise_3d, linear_clamp, linear_wrap, world_pos, toward_fog_light, sigma_t, ground_concavity), fog_shadow_strength) : 1.0;
     const float sky_vis = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, z_mid));
 
     const float ms_vis = lerp(sun_vis, sqrt(max(sun_vis, 0.0)), 0.35);
@@ -426,5 +428,5 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float reproj_z = (accum_z_weight > 1.0e-7) ? clamp(accum_z / accum_z_weight, T_NEAR, t_end_z) : t_end_z;
   const float reproj_ndc = saturate(fog_scene.m_projectionParam.z / max(reproj_z, T_NEAR) + fog_scene.m_projectionParam.w);
   near_raw_out[id.xy] = float4(min(max(accum_light + fog_materials[7].xyz * (1.0 - accum_trans), 0.0), 65504.0), saturate(accum_trans));
-  near_depth_out[id.xy] = float4(t_end_z, reproj_ndc, 0.0, 0.0);
+  near_depth_out[id.xy] = float4(t_end_z, reproj_ndc, reproj_z, 0.0);
 }

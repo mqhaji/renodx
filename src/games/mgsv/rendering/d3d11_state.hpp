@@ -18,6 +18,8 @@
 
 #include <include/reshade.hpp>
 
+#include "cpu_timing.hpp"
+
 namespace mgsv::rendering::d3d11_compute_state {
 
 struct State {
@@ -61,6 +63,10 @@ inline State Capture(reshade::api::command_list* cmd_list) {
   if (cmd_list == nullptr || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return result;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   if (context == nullptr) return result;
+  cpu_timing::Scope timing_scope(cpu_timing::Bucket::COMPUTE_STATE_CAPTURE);
+  if (cpu_timing::IsImmediateStateSaved() && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    timing_scope.MarkRedundantCapture();
+  }
 
   // Capture the game's bindings once. Added work binds through the native context
   // or ReShade commands and does not change the game's tracked pipeline and
@@ -172,6 +178,7 @@ inline void Restore(reshade::api::command_list* cmd_list, const State& state) {
 
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   if (context == nullptr) return;
+  const cpu_timing::Scope timing_scope(cpu_timing::Bucket::COMPUTE_STATE_RESTORE);
   std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> samplers = {};
   std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> shader_resources = {};
   std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> vertex_shader_resources = {};
