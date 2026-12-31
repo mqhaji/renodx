@@ -23,9 +23,11 @@
 #include <include/reshade.hpp>
 
 #include "../engine/build.hpp"
+#include "../engine/frame_state.hpp"
 #include "../engine/image.hpp"
 #include "../engine/level_of_detail.hpp"
 #include "../engine/views.hpp"
+#include "../postprocess/depth_of_field/enhanced.hpp"
 #include "logging.hpp"
 #include "state.hpp"
 
@@ -273,13 +275,14 @@ inline void __fastcall HookDofDraw(void* effect, const float* parameters) {
   const auto scope = engine::views::GetDofScope();
   const auto& owner = scope.scope.owner;
   Plan plan;
+  bool main_view_match = false;
   {
     const std::shared_lock lock(sizing_state.mutex);
     // The depth-of-field scope identifies the view. The size checks confirm
     // its scene was built with the plan this backend currently applies.
-    if (scope.matches_view && scope.effect == reinterpret_cast<uintptr_t>(effect)
-        && owner.main_view && owner.active_member && owner.presentation_matches
-        && owner.backend == sizing_state.backend && owner.generation == sizing_state.presentation_generation
+    main_view_match = scope.matches_view && scope.effect == reinterpret_cast<uintptr_t>(effect)
+                      && owner.main_view && owner.active_member && owner.presentation_matches;
+    if (main_view_match && owner.backend == sizing_state.backend && owner.generation == sizing_state.presentation_generation
         && sizing_state.requested.render == sizing_state.actual
         && owner.render_size == std::array{sizing_state.actual.width, sizing_state.actual.height}) {
       plan = sizing_state.requested;
@@ -289,12 +292,18 @@ inline void __fastcall HookDofDraw(void* effect, const float* parameters) {
   active_dof = {};
   std::array<float, 9> copied;
   const float* draw_parameters = parameters;
+  constexpr size_t FLAGS_INDEX = 8u;
+  constexpr uint32_t SCATTER_FLAG = 8u;
+  constexpr uint32_t NEAR_RADIUS_CAP_FLAG = 1u;
+  constexpr float NEAR_RADIUS_CAP = 6.f;
+  const auto flags = std::bit_cast<uint32_t>(parameters[FLAGS_INDEX]);
+  if (main_view_match
+      && postprocess::depth_of_field::enhanced::TryBypassNativeDof(
+          owner.scene, owner.generation, parameters, !failed.load(std::memory_order_acquire))) {
+    active_dof = previous;
+    return;
+  }
   if (plan.IsScaled() && !failed.load(std::memory_order_acquire)) {
-    constexpr size_t FLAGS_INDEX = 8u;
-    constexpr uint32_t SCATTER_FLAG = 8u;
-    constexpr uint32_t NEAR_RADIUS_CAP_FLAG = 1u;
-    constexpr float NEAR_RADIUS_CAP = 6.f;
-    const auto flags = std::bit_cast<uint32_t>(parameters[FLAGS_INDEX]);
     if ((flags & SCATTER_FLAG) != 0u) {
       active_dof = {.plan = plan, .effect = scope.effect, .invocation = scope.invocation, .scene = owner.scene, .generation = owner.generation};
       std::memcpy(copied.data(), parameters, sizeof(copied));

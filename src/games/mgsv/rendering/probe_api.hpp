@@ -9,6 +9,7 @@
 #include <shared_mutex>
 
 #include "../../../utils/cross_addon.hpp"
+#include "cpu_timing.hpp"
 #include "d3d12_capture.hpp"
 #include "d3d12_dred.hpp"
 #include "d3d12_timing.hpp"
@@ -180,6 +181,9 @@ struct __declspec(uuid("5E2B9C41-7A3D-4F86-B10E-93C4D8A26F57")) Interface {
   void (*read_d3d12_capture)(d3d12_capture::Status* out) = nullptr;
   void (*set_handoff_callback)(HandoffCallback callback) = nullptr;
   BloomTuning bloom_tuning;
+  // Appended CPU contention/state/hook timing; see cpu_timing.hpp.
+  void (*request_cpu_timing)(uint32_t frames) = nullptr;
+  void (*read_cpu_timing)(cpu_timing::Report* out) = nullptr;
 };
 static renodx::utils::cross_addon::Shared<Interface> shared;
 

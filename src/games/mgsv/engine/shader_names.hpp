@@ -12,6 +12,9 @@
 namespace mgsv::engine::shaders {
 
 inline constexpr uint32_t BLUR_KAWASE_PS = 0x9BE51873u;                      // blur_kawase_ps.hlsl
+inline constexpr uint32_t COLOR_CORRECTION_1DLUT_PS = 0xE9FA14C5u;           // ColorCorrection_1DLUT_ps.hlsl
+inline constexpr uint32_t COLOR_CORRECTION_PS = 0xF50444CFu;                 // ColorCorrection_ps.hlsl
+inline constexpr uint32_t COLOR_DOWNSAMPLE_PS = 0xDCC53B84u;                 // ColorDownsample_ps.hlsl
 inline constexpr uint32_t COPY_REDUCTION_X4_PS = 0x72C1D157u;                // CopyReductionX4_ps.hlsl
 inline constexpr uint32_t COPY_RENDER_BUFFER_PS = 0x83272BCBu;               // CopyRenderBuffer_ps.hlsl
 inline constexpr uint32_t DOF_SCATTER_BAKE_FIRST_PS = 0xFE1DC3F8u;           // DOF_ScatterBakeFirst_ps.hlsl
@@ -21,7 +24,11 @@ inline constexpr uint32_t DOF_SCATTER_COMPOSITE_FINAL_PS = 0xFC5542BBu;      // 
 inline constexpr uint32_t DOF_SCATTER_COMPOSITE_NEAR_PS = 0xE2D609B1u;       // DOF_ScatterCompositeNear_ps.hlsl
 inline constexpr uint32_t DOF_SCATTER_GATHER1_PS = 0xE26983EEu;              // DOF_ScatterGather1_ps.hlsl
 inline constexpr uint32_t DOF_SCATTER_SPRITE_PS = 0xD05F5ABCu;               // DOF_ScatterSprite_ps.hlsl
+inline constexpr uint32_t DRAW2D_TPP_LENS_FLARE_ARC_ALPHA_PS = 0x3B66AF29u;  // Draw2D_TppLensFlareArcAlpha_ps.hlsl
+inline constexpr uint32_t DRAW2D_TPP_LENS_FLARE_ASY_FIELD_PS = 0x244B48DDu;  // Draw2D_TppLensFlareAsyField_ps.hlsl
+inline constexpr uint32_t DRAW2D_TPP_LENS_FLARE_FIELD_PS = 0x961995F6u;      // Draw2D_TppLensFlareField_ps.hlsl
 inline constexpr uint32_t DRAW2D_TPP_LENS_FLARE_PS = 0x93A0C8D8u;            // Draw2D_TppLensFlare_ps.hlsl
+inline constexpr uint32_t DRAW2D_TPP_LENS_FLARE_SHAPE_MSK_PS = 0xC8C0347Au;  // Draw2D_TppLensFlareShapeMsk_ps.hlsl
 inline constexpr uint32_t FXAA_PS = 0x900968FFu;                             // Fxaa.hlsl
 inline constexpr uint32_t GAMMA_CONTROL_PS = 0x1FF96E86u;                    // GammaControl_ps.hlsl
 inline constexpr uint32_t GBUFFER_MASKED_VELOCITY_PS = 0x58C10658u;          // GBufferMaskedVelocity_ps.hlsl
@@ -30,6 +37,8 @@ inline constexpr uint32_t GBUFFER_VELOCITY_PS = 0x9815404Fu;                 // 
 inline constexpr uint32_t GBUFFER_VELOCITY_VS = 0x1D2531B7u;                 // GBufferVelocity_vs.hlsl
 inline constexpr uint32_t MOTION_BLUR_BAKE_VELOCITY_DEPTH_PS = 0x512E2B48u;  // MotionBlurBakeVelocityDepth_ps.hlsl
 inline constexpr uint32_t MOTION_BLUR_MCGUIRE_PS = 0xBFC7D3C2u;              // MotionBlurMcGuire_ps.hlsl
+inline constexpr uint32_t PRIMITIVE_TPP_DROPLETS_PS = 0x9DCDE1E2u;           // Primitive_TppDroplets_ps.hlsl
+inline constexpr uint32_t PRIMITIVE_TPP_RESIDUAL_WATER_PS = 0x5C94CE28u;     // Primitive_TppResidualWater_ps.hlsl
 inline constexpr uint32_t SSLENS_FLARE_PASS1_PS = 0x1AC1A5EFu;               // SSLensFlarePass1_ps.hlsl
 inline constexpr uint32_t SSLENS_FLARE_PASS2_PS = 0x265053A6u;               // SSLensFlarePass2_ps.hlsl
 inline constexpr uint32_t TONEMAP_1DLUT_PS = 0xC0C26E46u;                    // Tonemap_1DLUT_ps.hlsl

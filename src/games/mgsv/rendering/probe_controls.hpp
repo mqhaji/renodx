@@ -21,6 +21,7 @@
 #include "../engine/sky_state.hpp"
 #include "../engine/views.hpp"
 #include "camera_state.hpp"
+#include "cpu_timing.hpp"
 #include "d3d12_bridge.hpp"
 #include "d3d12_capture.hpp"
 #include "d3d12_dred.hpp"
@@ -198,6 +199,8 @@ inline void UseProbe(bool attach) {
     shared.data->read_dred = d3d12_dred::Read;
     shared.data->request_d3d12_capture = d3d12_capture::Request;
     shared.data->read_d3d12_capture = d3d12_capture::ReadStatus;
+    shared.data->request_cpu_timing = cpu_timing::Request;
+    shared.data->read_cpu_timing = cpu_timing::Read;
     shared.data->set_handoff_callback = +[](HandoffCallback callback) {
       registered_handoff.store(callback, std::memory_order_release);
       if (callback == nullptr) {
@@ -228,6 +231,8 @@ inline void UseProbe(bool attach) {
       shared.data->read_dred = nullptr;
       shared.data->request_d3d12_capture = nullptr;
       shared.data->read_d3d12_capture = nullptr;
+      shared.data->request_cpu_timing = nullptr;
+      shared.data->read_cpu_timing = nullptr;
       shared.data->set_handoff_callback = nullptr;
     }
     shared.UnregisterModule();

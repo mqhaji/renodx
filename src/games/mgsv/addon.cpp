@@ -250,6 +250,7 @@ void OnPresent(
   bool tone_map_renodx = false;
   bool bloom_fft = false;
   bool bloom_disabled = false;
+  bool dof_enhanced = false;
   bool d3d12_shaders = false;
   bool near_field_active = false;
   mgsv::atmosphere::fog::Controls fog_controls;
@@ -272,6 +273,10 @@ void OnPresent(
                 && shader_injection.bloom_strength > 0.f && reconstruction_enabled
                 && shader_injection.d3d12_shaders_available >= 0.5f;
     bloom_disabled = !renodx::utils::settings::IsPresetOff() && shader_injection.bloom_strength <= 0.f;
+    dof_enhanced = mgsv::postprocess::depth_of_field::enhanced::mode >= 0.5f
+                   && reconstruction_enabled && shader_injection.d3d12_shaders_available >= 0.5f
+                   && !mgsv::reconstruction::resolution::failed.load(std::memory_order_acquire)
+                   && !mgsv::reconstruction::dispatch::submission_failure_pending.load(std::memory_order_acquire);
     const bool atmosphere_enhanced = shader_injection.atmosphere_mode >= 0.5f;
     fog_volumetric = atmosphere_enhanced;
     sky_enhanced = atmosphere_enhanced;
@@ -318,6 +323,14 @@ void OnPresent(
       mgsv::rendering::producer_records::enabled.store(lighting_enabled, std::memory_order_release);
       mgsv::postprocess::bloom::fft::active.store(bloom_fft, std::memory_order_release);
       mgsv::postprocess::bloom::disabled.store(bloom_disabled, std::memory_order_release);
+      const bool was_dof_enhanced = mgsv::postprocess::depth_of_field::enhanced::active.exchange(dof_enhanced, std::memory_order_acq_rel);
+      if (was_dof_enhanced != dof_enhanced) {
+        mgsv::postprocess::depth_of_field::history_invalidated.store(true, std::memory_order_release);
+      }
+      if (!dof_enhanced && mgsv::postprocess::depth_of_field::enhanced::HasRuntimeResources()) {
+        mgsv::reconstruction::dx12::Drain();
+        mgsv::postprocess::depth_of_field::enhanced::Destroy();
+      }
       mgsv::lighting::indirect_lighting_enhanced.store(lighting_enabled, std::memory_order_release);
       mgsv::materials::capture::SetEnabled(queue->get_immediate_command_list(), lighting_enabled);
       mgsv::atmosphere::sky::main_block_enabled.store(lighting_enabled, std::memory_order_release);
@@ -451,6 +464,7 @@ void OnPresent(
   }
 
   mgsv::presentation::output::ui_compose::OnPresent(queue, swapchain);
+  mgsv::rendering::cpu_timing::OnPresent();
 }
 
 void OnDestroyDevice(reshade::api::device* device) {
@@ -516,6 +530,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       // controls among them in Effects; each other feature appends its section.
       mgsv::settings::AppendSettings(&settings, &shader_injection, &output_state);
       mgsv::postprocess::bloom::AppendSettings(&settings, &shader_injection);
+      mgsv::postprocess::depth_of_field::AppendSettings(&settings);
       mgsv::lighting::shadows::AppendSettings(&settings, &shader_injection, &shadow_settings);
       mgsv::reconstruction::settings::AppendSettings(&settings, &shader_injection, &reconstruction_settings);
       mgsv::presentation::AppendSettings(&settings, &presentation_settings);
@@ -682,7 +697,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
           }
           // Not a saved setting: 1 fills upscaled scenes without reconstructing them.
           if (key == "ReconstructionFillOnly") {
-            reconstruction::input_capture::probe_fill_only.store(value >= 0.5f, std::memory_order_release);
+            const bool fill_only = (value >= 0.5f);
+            reconstruction::input_capture::probe_fill_only.store(fill_only, std::memory_order_release);
+            mgsv::postprocess::depth_of_field::enhanced::fill_only.store(fill_only, std::memory_order_release);
             return true;
           }
           // Not a saved setting: 0 adds the game's far depth-of-field layer unsteadied.

@@ -34,6 +34,7 @@
 #include "../engine/post_filter.hpp"
 #include "../engine/river_scroll.hpp"
 #include "../postprocess/bloom/fft.hpp"
+#include "../postprocess/depth_of_field/enhanced.hpp"
 #include "../postprocess/scene_pyramid.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
@@ -80,11 +81,16 @@ struct Runtime {
   compute::Pipeline encode;
   compute::Pipeline temporal_depth;
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> depth_history;
+  Microsoft::WRL::ComPtr<ID3D12Resource> native_aligned_depth;
   UINT depth_history_width = 0u;
   UINT depth_history_height = 0u;
   uint32_t depth_history_slot = 0u;
   bool depth_history_valid = false;
   std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> retained_aligned_depth;
+  rendering::d3d12_bridge::Bridge::WorkPool fallback_dof_pool;
+  std::array<compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> fallback_dof_frames;
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> retained_fallback_output;
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> retained_fallback_depth;
   std::array<compute::Frame, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> frames;
   UINT width = 0u;
   UINT height = 0u;
@@ -192,6 +198,7 @@ inline void Drain() {
 
 inline void Destroy() {
   Drain();
+  postprocess::depth_of_field::enhanced::Destroy();
   postprocess::bloom::fft::Destroy();
   postprocess::scene_pyramid::Destroy();
   runtime = {};
@@ -341,16 +348,20 @@ template <typename Record>
     runtime.height = height;
     logging::Info("created shared reconstruction inputs size=", width, "x", height);
   }
-  if (postprocess::scene_pyramid::NeedsShaderReload() || postprocess::bloom::fft::NeedsShaderReload()) {
+  if (postprocess::scene_pyramid::NeedsShaderReload() || postprocess::bloom::fft::NeedsShaderReload()
+      || postprocess::depth_of_field::enhanced::NeedsShaderReload()) {
     Drain();
     postprocess::scene_pyramid::InvalidatePipeline();
     postprocess::bloom::fft::InvalidatePipelines();
+    postprocess::depth_of_field::enhanced::InvalidatePipelines();
   }
   if (postprocess::scene_pyramid::NeedsResize(inputs.output.width, inputs.output.height)
-      || postprocess::bloom::fft::NeedsResize(inputs.output.width, inputs.output.height)) {
+      || postprocess::bloom::fft::NeedsResize(inputs.output.width, inputs.output.height)
+      || postprocess::depth_of_field::enhanced::NeedsResize(inputs.output.width, inputs.output.height)) {
     Drain();
     postprocess::bloom::fft::InvalidateSize();
     postprocess::scene_pyramid::InvalidateSize();
+    postprocess::depth_of_field::enhanced::InvalidateSize();
   }
   if (analytical && runtime.motion_debug.texture == nullptr) {
     runtime.motion_debug = CreateInput(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height);
@@ -464,6 +475,9 @@ template <typename Record>
     runtime.rain_layer_import = std::move(imported);
     runtime.rain_layer_source = d3d11_rain_texture;
   }
+  postprocess::depth_of_field::enhanced::SceneParams dof_params;
+  const bool run_enhanced_dof = postprocess::depth_of_field::enhanced::TryGetBypassedParams(
+      inputs.camera.scene, inputs.camera.owner_generation, &dof_params);
   ID3D12Resource* aligned_depth_d3d12 = nullptr;
   rendering::d3d12_bridge::SharedImage aligned_depth_import;
   if (inputs.output.aligned_depth.handle != 0u && inputs.output.aligned_depth_shared != nullptr) {
@@ -475,15 +489,24 @@ template <typename Record>
         D3D11_BIND_UNORDERED_ACCESS, inputs.output.aligned_depth_shared.get());
     if (!aligned_depth_import.direct) throw std::runtime_error("Aligned output depth was not directly shared");
     aligned_depth_d3d12 = aligned_depth_import.resource.Get();
+  }
+  if (aligned_depth_d3d12 != nullptr || run_enhanced_dof) {
     if (runtime.depth_history_width != inputs.output.width || runtime.depth_history_height != inputs.output.height) {
       Drain();
       auto prev = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_FLOAT);
       auto next = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_FLOAT);
       runtime.depth_history = {std::move(prev), std::move(next)};
+      runtime.native_aligned_depth.Reset();
       runtime.depth_history_width = inputs.output.width;
       runtime.depth_history_height = inputs.output.height;
       runtime.depth_history_slot = 0u;
       runtime.depth_history_valid = false;
+    }
+    if (aligned_depth_d3d12 == nullptr) {
+      if (runtime.native_aligned_depth == nullptr) {
+        runtime.native_aligned_depth = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32_FLOAT);
+      }
+      aligned_depth_d3d12 = runtime.native_aligned_depth.Get();
     }
   }
   rendering::d3d12_timing::CpuSubmission::EndPart("input preparation");
@@ -576,9 +599,16 @@ template <typename Record>
           dispatch.commands->SetComputeRootConstantBufferView(1u, depth_constants_address);
           dispatch.commands->Dispatch((inputs.output.width + 7u) / 8u, (inputs.output.height + 7u) / 8u, 1u);
           dispatch.Mark("temporal depth");
-          compute::Transition(dispatch.commands, aligned_depth_d3d12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+          compute::Transition(dispatch.commands, aligned_depth_d3d12, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                              run_enhanced_dof ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON);
           compute::Transition(dispatch.commands, prev_history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
           compute::Transition(dispatch.commands, next_history, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+          if (run_enhanced_dof) {
+            postprocess::depth_of_field::enhanced::Record(
+                runtime.bridge->device12.Get(), dispatch.commands, &frame, evaluation.output,
+                aligned_depth_d3d12, inputs, dof_params, inputs.output.width, inputs.output.height, dispatch.timing);
+            compute::Transition(dispatch.commands, aligned_depth_d3d12, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+          }
           rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_aligned_depth", aligned_depth_d3d12, D3D12_RESOURCE_STATE_COMMON);
         }
         // Shared resources always return to COMMON before D3D11 resumes.
@@ -601,7 +631,12 @@ template <typename Record>
   rendering::d3d12_timing::CpuSubmission::AddPart("bridge slot", submission_timing.preparation_us / 1000.);
   rendering::d3d12_timing::CpuSubmission::AddPart("method recording", submission_timing.recording_us / 1000.);
   // Mostly the D3D11 signal, which makes the driver submit what the frame has queued so far.
-  rendering::d3d12_timing::CpuSubmission::AddPart("queue calls", submission_timing.queue_us / 1000.);
+  rendering::d3d12_timing::CpuSubmission::AddPart("signal11", submission_timing.signal11_us / 1000.);
+  rendering::d3d12_timing::CpuSubmission::AddPart("wait12", submission_timing.wait12_us / 1000.);
+  rendering::d3d12_timing::CpuSubmission::AddPart("execute12", submission_timing.execute12_us / 1000.);
+  rendering::d3d12_timing::CpuSubmission::AddPart("signal12", submission_timing.signal12_us / 1000.);
+  rendering::d3d12_timing::CpuSubmission::AddPart("wait11", submission_timing.wait11_us / 1000.);
+  rendering::d3d12_timing::CpuSubmission::AddPart("return_copy", submission_timing.return_copy_us / 1000.);
   if (!succeeded && runtime.bridge->rejection != nullptr) {
     // A rejected submission never reached the method's callback, so only this
     // scene fails and its history restarts. If the bridge is marked failed
@@ -621,6 +656,57 @@ template <typename Record>
     runtime.depth_history_valid = false;
   }
   return succeeded;
+}
+
+// Runs Enhanced DoF on the CopyNative fallback output when a scene had its
+// native scatter chain bypassed but reconstruction was replayed or rejected.
+inline void ApplyFallbackDof(ID3D11DeviceContext* context, const ValidatedFrameInputs& inputs,
+                             const postprocess::depth_of_field::enhanced::SceneParams& params) {
+  if (runtime.bridge == nullptr || context == nullptr
+      || inputs.output.resource.handle == 0u || inputs.output.shared_texture == nullptr
+      || inputs.output.aligned_depth.handle == 0u || inputs.output.aligned_depth_shared == nullptr) return;
+  try {
+    auto* output_tex = reinterpret_cast<ID3D11Texture2D*>(inputs.output.resource.handle);      // NOLINT(performance-no-int-to-ptr)
+    auto* depth_tex = reinterpret_cast<ID3D11Texture2D*>(inputs.output.aligned_depth.handle);  // NOLINT(performance-no-int-to-ptr)
+    D3D11_TEXTURE2D_DESC output_desc = {};
+    D3D11_TEXTURE2D_DESC depth_desc = {};
+    output_tex->GetDesc(&output_desc);
+    depth_tex->GetDesc(&depth_desc);
+    auto output_import = rendering::d3d12_bridge::SharedImage(
+        runtime.bridge->device11.Get(), runtime.bridge->device12.Get(), output_tex, output_desc,
+        D3D11_BIND_UNORDERED_ACCESS, inputs.output.shared_texture.get());
+    auto depth_import = rendering::d3d12_bridge::SharedImage(
+        runtime.bridge->device11.Get(), runtime.bridge->device12.Get(), depth_tex, depth_desc,
+        D3D11_BIND_SHADER_RESOURCE, inputs.output.aligned_depth_shared.get());
+    if (!output_import.direct || !depth_import.direct) {
+      logging::Warn("enhanced DoF fallback skipped: shared textures are not directly importable");
+      return;
+    }
+    const bool submitted = runtime.bridge->ExecuteWork(
+        context, {.id = inputs.camera.scene, .generation = inputs.camera.owner_generation},
+        &runtime.fallback_dof_pool,
+        [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
+          auto& frame = runtime.fallback_dof_frames[dispatch.slot_index];
+          frame.Reset(runtime.bridge->device12.Get());
+          runtime.retained_fallback_output[dispatch.slot_index] = output_import.resource;
+          runtime.retained_fallback_depth[dispatch.slot_index] = depth_import.resource;
+          compute::Transition(dispatch.commands, output_import.resource.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          compute::Transition(dispatch.commands, depth_import.resource.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          postprocess::depth_of_field::enhanced::Record(
+              runtime.bridge->device12.Get(), dispatch.commands, &frame,
+              output_import.resource.Get(), depth_import.resource.Get(), inputs, params,
+              inputs.output.width, inputs.output.height, dispatch.timing);
+          compute::Transition(dispatch.commands, output_import.resource.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+          compute::Transition(dispatch.commands, depth_import.resource.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+          return true;
+        },
+        [] {}, [] {}, false, rendering::d3d12_timing::Stream::RECONSTRUCTION);
+    if (!submitted && runtime.bridge->rejection != nullptr) {
+      logging::Warn("enhanced DoF fallback submission rejected scene=", inputs.camera.scene, " reason=", runtime.bridge->rejection);
+    }
+  } catch (const std::exception& error) {
+    logging::Warn("enhanced DoF fallback failed: ", error.what());
+  }
 }
 
 }  // namespace mgsv::reconstruction::dx12

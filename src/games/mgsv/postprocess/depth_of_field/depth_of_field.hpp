@@ -22,10 +22,12 @@
 #include <include/reshade.hpp>
 
 #include "../../../../utils/command_action.hpp"
+#include "../../../../utils/settings.hpp"
 #include "../../engine/frame_state.hpp"
 #include "../../engine/shader_names.hpp"
 #include "../../reconstruction/state.hpp"
 #include "../../rendering/d3d11_resources.hpp"
+#include "enhanced.hpp"
 
 // Steady far-blur edges under temporal reconstruction (see the reconstruction
 // guide): DOF_ScatterCompositeFar draws into a private image, and the final
@@ -35,6 +37,27 @@ namespace mgsv::postprocess::depth_of_field {
 
 // Probe switch for side-by-side checks; not a setting.
 inline std::atomic<bool> steady_far_edges = true;
+// Set across DoF implementation transitions so stale far-coverage history is
+// not blended back in when returning to Vanilla without a camera cut.
+inline std::atomic<bool> history_invalidated = false;
+
+inline void AppendSettings(renodx::utils::settings::Settings* registry) {
+  if (std::ranges::any_of(*registry, [](auto* setting) { return setting->key == "FxDepthOfFieldType"; })) return;
+  const auto position = std::ranges::find_if(*registry, [](auto* setting) { return setting->key == "FxMotionBlurStrength"; });
+  registry->insert(
+      position,
+      new renodx::utils::settings::Setting{
+          .key = "FxDepthOfFieldType",
+          .binding = &enhanced::mode,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 1.f,
+          .label = "Depth of Field",
+          .section = "Effects",
+          .tooltip = "Vanilla preserves the game's scatter sprites. Enhanced runs a tiled disc gather on D3D12 using temporal output-size depth and skips the native 200-draw chain.",
+          .labels = {"Vanilla", "Enhanced"},
+          .on_change_value = [](float, float current) { reshade::log::message(reshade::log::level::info, current >= 0.5f ? "Depth of Field: Enhanced" : "Depth of Field: Vanilla"); },
+      });
+}
 
 inline constexpr UINT HISTORY_CONSTANT_SLOT = 6u;  // The port's b6: .x = 1, .y = weight of this frame's coverage.
 inline constexpr UINT FAR_LAYER_SLOT = 2u;         // t2 the far layer, t3 its coverage history.
@@ -223,7 +246,8 @@ inline constexpr auto COMPOSITE_CALLBACK = [](auto& command) {
     const bool history_ready = EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage", &resources.cover)
                                && EnsureImage(device.Get(), size, DXGI_FORMAT_R16_FLOAT, "far coverage history", &resources.history);
     const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
-    const bool use_history = history_ready && (resources.last_cut_generation == cut_generation);
+    const bool history_was_invalidated = history_invalidated.exchange(false, std::memory_order_acq_rel);
+    const bool use_history = history_ready && !history_was_invalidated && (resources.last_cut_generation == cut_generation);
     resources.last_cut_generation = cut_generation;
     constants = (use_history ? resources.with_history : resources.without_history);
     list->inputs.Replace(context, {list->far_layer.Get(), (history_ready ? resources.history.input.Get() : nullptr)});

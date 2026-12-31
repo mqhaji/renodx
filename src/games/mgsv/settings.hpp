@@ -393,6 +393,7 @@ inline void ApplyPresetOff(renodx::utils::settings::Settings* registry, ShaderIn
       {"ColorGradeSceneScaling", 0.f},
       {"FxBloomStrength", 100.f},
       {"FxBloomType", 0.f},
+      {"FxDepthOfFieldType", 0.f},
       {"FxFilmGrainStrength", 0.f},
       {"FxDitherStrength", 0.f},
       {"FxFireMode", 0.f},

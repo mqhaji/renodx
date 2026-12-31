@@ -30,6 +30,7 @@
 #include "../engine/exposure.hpp"
 #include "../engine/render_targets.hpp"
 #include "../engine/views.hpp"
+#include "../postprocess/depth_of_field/enhanced.hpp"
 #include "../rendering/camera_state.hpp"
 #include "../rendering/d3d11_state.hpp"
 #include "../rendering/d3d12_bridge.hpp"
@@ -346,6 +347,25 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
 // One scene's reconstruction, from the cut where its post-processing starts
 // until the list holding it executes. The COM references keep the scene's
 // inputs and output alive until then.
+struct EnhancedDofRegistration {
+  uint64_t token = 0u;
+  EnhancedDofRegistration() = default;
+  explicit EnhancedDofRegistration(uint64_t token) : token(token) {}
+  EnhancedDofRegistration(const EnhancedDofRegistration&) = delete;
+  EnhancedDofRegistration& operator=(const EnhancedDofRegistration&) = delete;
+  EnhancedDofRegistration(EnhancedDofRegistration&& other) noexcept : token(std::exchange(other.token, 0u)) {}
+  EnhancedDofRegistration& operator=(EnhancedDofRegistration&& other) noexcept {
+    if (this != &other) {
+      postprocess::depth_of_field::enhanced::UnregisterScene(token);
+      token = std::exchange(other.token, 0u);
+    }
+    return *this;
+  }
+  ~EnhancedDofRegistration() {
+    postprocess::depth_of_field::enhanced::UnregisterScene(token);
+  }
+};
+
 struct SceneJob {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> color_srv;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> velocity_srv;
@@ -359,6 +379,7 @@ struct SceneJob {
   // The job only fills the output from the native image: the scene had no
   // motion vectors or camera, or the job was canceled.
   bool fill_only = false;
+  EnhancedDofRegistration enhanced_dof_registration;
 };
 
 // Decides what the scene gets where its post-processing starts, and schedules
@@ -500,6 +521,12 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
                 postprocess::bloom::fft::ClearOutput(context);
               }
               scene->post_output->CopyNative(context);
+              postprocess::depth_of_field::enhanced::SceneParams dof_params;
+              if (execution.state_saved && scene->inputs.device == runtime_device && !scene->fill_only
+                  && postprocess::depth_of_field::enhanced::TryGetBypassedParams(
+                      scene->inputs.camera.scene, scene->inputs.camera.owner_generation, &dof_params)) {
+                dx12::ApplyFallbackDof(context, scene->inputs, dof_params);
+              }
             } },
           // No D3D12 hand-off is possible inside another deferred list, so
           // the scene is reported as a submission failure.
@@ -576,6 +603,8 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
   }
   if (fill_only) return;
   state::frame_state.reconstruction_scheduled = true;
+  scene->enhanced_dof_registration = EnhancedDofRegistration(
+      postprocess::depth_of_field::enhanced::RegisterScene(scope.owner.scene, scope.owner.generation));
   if (!logged_immediate_dispatch.load(std::memory_order_relaxed)) {
     logging::Info("scheduled temporal dispatch frame=", inputs.frame_token);
   }

@@ -681,6 +681,9 @@ struct Output {
     if (level > MAX_SURFACE_REDUCTION) return nullptr;
     auto surface = std::make_shared<Surface>();
     surface->original = original;
+    if (engine::render_targets::ReadSceneRole(original) == engine::render_targets::SHRINK_HALF_COLOR) {
+      surface->role = Surface::Role::FLARE_LAYER;
+    }
     surface->native_size = {.width = description.Width, .height = description.Height};
     description.Width = std::max(1u, target.width >> level);
     description.Height = std::max(1u, target.height >> level);
@@ -709,6 +712,9 @@ struct Output {
       surface->texture = texture;
     }
     surfaces.push_back(surface);
+    if (role != nullptr) {
+      *role = surface->role;
+    }
     return surface;
   }
 
@@ -797,7 +803,8 @@ struct Output {
       return result;
     }
     auto role = Surface::Role::DATA;
-    const auto surface = GetSurface(original.Get(), false, recording_frame, producer, &role);
+    const bool shrink_input = engine::render_targets::ReadSceneRole(original.Get()) == engine::render_targets::SHRINK_HALF_COLOR;
+    const auto surface = GetSurface(original.Get(), shrink_input, recording_frame, producer, &role);
     if (surface == nullptr) return result;
     if (result.role != Surface::Role::SCENE_COLOR) {
       result.role = role;

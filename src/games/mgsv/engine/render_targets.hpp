@@ -73,11 +73,13 @@ inline constexpr GUID BLOOM_IMAGE_GUID = {
 inline constexpr uint8_t BLOOM_IMAGE_NEW = 1u;
 inline constexpr uint8_t BLOOM_IMAGE_CLEARED = 2u;
 // Scene roles ReadSceneRole reports: the engine's scene color and its
-// TEMPORARY_OUTPUT copy, the image DoF and motion blur copy the scene into, or
-// the image the exposure meter copies its source into.
+// TEMPORARY_OUTPUT copy, the image DoF and motion blur copy the scene into,
+// the image the exposure meter copies its source into, or the half-resolution
+// 2D shrink layer (camera droplets and lens flares).
 inline constexpr uint8_t SCENE_IMAGE = 1u;
 inline constexpr uint8_t SCENE_COPY = 2u;
 inline constexpr uint8_t EXPOSURE_SOURCE = 3u;
+inline constexpr uint8_t SHRINK_HALF_COLOR = 4u;
 
 // The fog volume's cells per slice side to side. Created enlarged at startup
 // so switching Fog or Lighting does not require a restart, unless disabled via
@@ -160,6 +162,13 @@ inline constexpr std::array<FloatTarget, 16> FLOAT_TARGETS = {{
 }};
 // The exposure meter's first image. It is float already and keeps its format.
 inline constexpr uint64_t EXPOSURE_SOURCE_NAME = 0x80726D23BE27ull;
+// Half-resolution 2D shrink layer (SHRINK_HALF_COLOR and its _SRGB alias).
+// Keeps its native BGRA8 format; tagged so output-size routing recognizes it
+// across clears, droplet/flare draws, and the Stage 13 composite.
+inline constexpr std::array<uint64_t, 2> SHRINK_HALF_COLOR_NAMES = {
+    0xE3841F80191Cull,
+    0x9E1698F56665ull,
+};
 // The frame targets by name hash, in FrameTarget order.
 inline constexpr std::array<uint64_t, std::tuple_size_v<FrameImageArray>> FRAME_TARGETS = {
     0x90EBFD910903ull,  // PRIMARY_COLOR_BUFFER: scene color. Post passes bind this entry's view.
@@ -287,6 +296,7 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
   const auto* float_target = FindFloatTarget(target_name);
   const auto frame_target = std::ranges::find(FRAME_TARGETS, target_name);
   const bool is_exposure_source = target_name == EXPOSURE_SOURCE_NAME;
+  const bool is_shrink_half_color = std::ranges::find(SHRINK_HALF_COLOR_NAMES, target_name) != SHRINK_HALF_COLOR_NAMES.end();
   const bool is_shareable = shareable_targets_enabled.load(std::memory_order_acquire)
                             && std::ranges::find(SHAREABLE_TARGETS, target_name) != SHAREABLE_TARGETS.end();
   // A private image already asks for the float code; it still gets its tags below.
@@ -325,7 +335,7 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
       reshade::log::message(reshade::log::level::warning, "MgsvTargets: the engine's fog volume is not the expected 512 x 256 image; it keeps its size.");
     }
   }
-  if (!is_float && frame_target == FRAME_TARGETS.end() && !is_exposure_source && !is_shareable) return;
+  if (!is_float && frame_target == FRAME_TARGETS.end() && !is_exposure_source && !is_shrink_half_color && !is_shareable) return;
 
   // RenderTargetDx11 keeps engine ("gn") texture and shader view objects, which
   // hold the D3D11 resource and view.
@@ -344,6 +354,9 @@ inline void __fastcall HookInitialize(void* target, const Parameter* parameter, 
   }
   if (is_exposure_source) {
     resource->SetPrivateData(SCENE_ROLE_GUID, sizeof(EXPOSURE_SOURCE), &EXPOSURE_SOURCE);
+  }
+  if (is_shrink_half_color) {
+    resource->SetPrivateData(SCENE_ROLE_GUID, sizeof(SHRINK_HALF_COLOR), &SHRINK_HALF_COLOR);
   }
   if (is_shareable || is_float) {
     D3D11_TEXTURE2D_DESC description = {};

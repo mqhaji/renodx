@@ -40,6 +40,7 @@
 #include "../../engine/draw_2d.hpp"
 #include "../../engine/render_targets.hpp"
 #include "../../engine/shader_names.hpp"
+#include "../../rendering/cpu_timing.hpp"
 #include "../../rendering/submission.hpp"
 #include "../logging.hpp"
 #include "../resolution.hpp"
@@ -238,7 +239,12 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
         }
       }
     }
-    if (renodx::utils::hash::ComputeCRC32(code.data(), code.size()) == engine::shaders::DRAW2D_TPP_LENS_FLARE_PS) {
+    const uint32_t shader_hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
+    if (shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_PS
+        || shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_ARC_ALPHA_PS
+        || shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_SHAPE_MSK_PS
+        || shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_FIELD_PS
+        || shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_ASY_FIELD_PS) {
       flags |= LENS_FLARE_SHADER_FLAG;
     }
     auto* pixel = reinterpret_cast<ID3D11PixelShader*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
@@ -404,11 +410,17 @@ inline Recording GetUiRoute(reshade::api::command_list* command_list) {
   return route;
 }
 
-inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = nullptr) {
+inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = nullptr, const Recording* resolved_route = nullptr) {
   // Resolve ownership before changing any bindings. An unfinished older scene
   // must keep its own route even if another worker has published the next one.
   Recording route;
-  auto output = GetActive(command_list, &route);
+  std::shared_ptr<Output> output;
+  if (resolved_route != nullptr && resolved_route->output != nullptr) {
+    route = *resolved_route;
+    output = route.output;
+  } else {
+    output = GetActive(command_list, &route);
+  }
   auto* draw = command_list->get_private_data<DrawState>();
   if (draw == nullptr || draw->bindings.output != nullptr) return false;
   if (output == nullptr && pass != nullptr && (pass->display_output || (pass->shader_hash == 0u && draw->ui_draw))) {
@@ -504,24 +516,48 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
     saved->srvs[index].Attach(inputs[index]);
   }
   bool qualified_flare = true;
-  if (pass != nullptr && pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_PS && output->IsScaled()) {
-    Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
-    if (inputs[1] != nullptr) {
-      inputs[1]->GetResource(&depth_resource);
-    }
-    qualified_flare = depth_resource != nullptr && depth_resource == output->geometry_depth && targets[0] != nullptr;
-    if (qualified_flare) {
-      Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-      Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-      targets[0]->GetResource(&resource);
-      if (!output->IsSceneTarget(resource.Get())) {
-        D3D11_TEXTURE2D_DESC description = {};
-        if (SUCCEEDED(resource.As(&texture))) {
-          texture->GetDesc(&description);
+  if (pass != nullptr && output->IsScaled()) {
+    const bool depth_tested_flare = pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_PS
+                                    || pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_ARC_ALPHA_PS
+                                    || pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_SHAPE_MSK_PS;
+    const bool shrink_layer_draw = pass->shader_hash == engine::shaders::PRIMITIVE_TPP_DROPLETS_PS
+                                   || pass->shader_hash == engine::shaders::PRIMITIVE_TPP_RESIDUAL_WATER_PS
+                                   || pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_FIELD_PS
+                                   || pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_ASY_FIELD_PS;
+    if (depth_tested_flare) {
+      Microsoft::WRL::ComPtr<ID3D11Resource> depth_resource;
+      if (inputs[1] != nullptr) {
+        inputs[1]->GetResource(&depth_resource);
+      }
+      qualified_flare = depth_resource != nullptr && depth_resource == output->geometry_depth && targets[0] != nullptr;
+      if (qualified_flare) {
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        targets[0]->GetResource(&resource);
+        if (!output->IsSceneTarget(resource.Get())) {
+          D3D11_TEXTURE2D_DESC description = {};
+          if (SUCCEEDED(resource.As(&texture))) {
+            texture->GetDesc(&description);
+          }
+          qualified_flare = description.Width == (output->render_width >> 1u) && description.Height == (output->render_height >> 1u);
+          if (!qualified_flare) {
+            resolution::Fail("unsupported depth-tested lens-flare target");
+          }
         }
-        qualified_flare = description.Width == (output->render_width >> 1u) && description.Height == (output->render_height >> 1u);
-        if (!qualified_flare) {
-          resolution::Fail("unsupported depth-tested lens-flare target");
+      }
+    } else if (shrink_layer_draw) {
+      qualified_flare = targets[0] != nullptr;
+      if (qualified_flare) {
+        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        targets[0]->GetResource(&resource);
+        if (!output->IsSceneTarget(resource.Get())
+            && engine::render_targets::ReadSceneRole(resource.Get()) != engine::render_targets::SHRINK_HALF_COLOR) {
+          D3D11_TEXTURE2D_DESC description = {};
+          if (SUCCEEDED(resource.As(&texture))) {
+            texture->GetDesc(&description);
+          }
+          qualified_flare = description.Width == (output->render_width >> 1u) && description.Height == (output->render_height >> 1u);
         }
       }
     }
@@ -616,6 +652,18 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
       saved->inputs_changed = true;
     }
   }
+  // ColorDownsample reads the native TEMPORARY_OUTPUT replica in Stage 12
+  // (before Tonemap's CopyResource). Redirect it to the reconstructed, exposed
+  // scene output while keeping its fixed 256x144 destination untouched.
+  const bool color_downsample = pass != nullptr && pass->shader_hash == engine::shaders::COLOR_DOWNSAMPLE_PS;
+  if (color_downsample && inputs[0] != nullptr && inputs[0] == saved->srvs[0].Get()) {
+    Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+    inputs[0]->GetResource(&resource);
+    if (engine::render_targets::ReadSceneRole(resource.Get()) == engine::render_targets::SCENE_IMAGE) {
+      inputs[0] = output->srv.Get();
+      saved->inputs_changed = true;
+    }
+  }
   // These passes must read a redirected t0. Other slots can still hold scene or
   // depth views from an earlier draw, and CopyRenderBuffer reads only t0, so
   // those slots must not qualify an unrelated copy's destination.
@@ -665,10 +713,11 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
         if (!already_cleared) {
           pending_clears[i] = GetRecordedClear(target_resource.Get(), route.owner.scene, route.owner.generation);
         }
-        if (!already_cleared && !pending_clears[i].has_value() && pass != nullptr && pass->shader_hash == engine::shaders::DRAW2D_TPP_LENS_FLARE_PS) {
+        if (!already_cleared && !pending_clears[i].has_value() && pass != nullptr && pass->role == Surface::Role::FLARE_LAYER) {
           // A blended layer must not start with undefined color or alpha.
           std::ostringstream reason;
-          reason << "native lens-flare layer clear was not observed; scene=" << route.owner.scene
+          reason << "native shrink/flare layer clear was not observed; pass=" << pass->name
+                 << " scene=" << route.owner.scene
                  << " generation=" << route.owner.generation << " target=" << target_resource.Get()
                  << " deferred=" << (context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED);
           resolution::Fail(reason.str().c_str());
@@ -713,7 +762,10 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
     if (tests != nullptr) {
       tests->GetDesc(&test_description);
     }
-    if (test_description.DepthEnable == FALSE && test_description.StencilEnable == FALSE) {
+    const bool depth_unused = (test_description.DepthEnable == FALSE
+                               || (test_description.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO && test_description.DepthFunc == D3D11_COMPARISON_ALWAYS))
+                              && test_description.StencilEnable == FALSE;
+    if (depth_unused) {
       // An unused native depth target must not force a resize or accompany
       // the enlarged color target. End restores the original binding.
       depth.Reset();
@@ -726,7 +778,17 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
         texture->GetDesc(&extent);
       }
       auto& routed_output = *saved->output;
-      if (extent.Width != routed_output.target.width || extent.Height != routed_output.target.height) {
+      // Primitive_TppDroplets_vs and Primitive_TppResidualWater_vs write
+      // constant z = 1.0 against the clear-only half-res SHRINK_HALF_DEPTH
+      // buffer; unbind it cleanly.
+      if (pass != nullptr
+          && (pass->shader_hash == engine::shaders::PRIMITIVE_TPP_DROPLETS_PS
+              || pass->shader_hash == engine::shaders::PRIMITIVE_TPP_RESIDUAL_WATER_PS)
+          && test_description.StencilEnable == FALSE
+          && extent.Width == (routed_output.render_width >> 1u)
+          && extent.Height == (routed_output.render_height >> 1u)) {
+        depth.Reset();
+      } else if (extent.Width != routed_output.target.width || extent.Height != routed_output.target.height) {
         if (resource != routed_output.native_depth || routed_output.output_depth == nullptr) {
           if (!resolution::failed.load(std::memory_order_acquire)) {
             logging::Warn("unqualified active depth/stencil pass=", (pass != nullptr ? pass->name : "scene"),
@@ -948,12 +1010,16 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
       const D3D11_BOX region = {.left = source_offset, .top = 0u, .front = 0u, .right = source_offset + bytes, .bottom = 1u, .back = 1u};
       context1->CopySubresourceRegion1(destination, 0u, destination_offset, 0u, 0u, source, 0u, &region, 0u);
     };
+    const bool patch_dof_cutoff = pass != nullptr
+                                  && (pass->shader_hash == engine::shaders::DOF_SCATTER_BAKE_FIRST_PS
+                                      || pass->shader_hash == engine::shaders::DOF_SCATTER_COMPOSITE_NEAR_PS
+                                      || pass->shader_hash == engine::shaders::DOF_SCATTER_COMPOSITE_FAR_PS);
     // Start from the native buffer, including its selected range, then replace
     // only the dimensions/offsets this shader reads. Most fields stay untouched.
     for (size_t i = 0u; i < saved->constants.size(); ++i) {
       if ((constant_mask & (1u << i)) == 0u) continue;
       if (i == 1u && pass != nullptr && pass->keep_scene_size) continue;
-      if (i == 2u && (pass == nullptr || (pass->shader_hash != engine::shaders::DOF_SCATTER_BAKE_FIRST_PS && pass->shader_hash != engine::shaders::BLUR_KAWASE_PS && !patch_fixed_bloom))) continue;
+      if (i == 2u && (pass == nullptr || (!patch_dof_cutoff && pass->shader_hash != engine::shaders::BLUR_KAWASE_PS && !patch_fixed_bloom))) continue;
       const UINT slot = CONSTANT_BINDINGS[i].slot;
       context1->PSGetConstantBuffers1(slot, 1u, &saved->constants[i], &saved->first_constants[i], &saved->constant_counts[i]);
       if (saved->constants[i] == nullptr) {
@@ -1042,7 +1108,7 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
           }
         }
       } else {
-        // Only the first scatter bake's cutoff follows output width.
+        // The scatter bake and near/far composites' cutoff follows output width.
         copy_bytes(draw->output_constants[i].Get(), offset + OBJECT_LAST_PARAM_OFFSET, patch.Get(), offsetof(SizePatch, dof_cutoff), 4u);
       }
       saved->changed_constants |= 1u << i;
@@ -1061,6 +1127,78 @@ inline bool Begin(reshade::api::command_list* command_list, const Pass* pass = n
                     " buffer=", native_size.width, "x", native_size.height,
                     " -> ", output_size.width, "x", output_size.height);
     }
+    context->RSSetViewports(saved->viewport_count, viewports.data());
+    context->RSSetScissorRects(saved->scissor_count, scissors.data());
+  } else if (saved->output->IsScaled() && color_downsample) {
+    // TEMPORARY_QUATER_RGBA32_0 keeps its fixed 256x144 backing size and VS
+    // b0[2].xy, while DropletsFilter always samples with viewportScaling=0.125.
+    // Scale the write viewport from render >> shift to min(rt, output >> shift)
+    // so droplets sample the same screen region as native output resolution.
+    saved->viewport_count = static_cast<UINT>(saved->viewports.size());
+    saved->scissor_count = static_cast<UINT>(saved->scissors.size());
+    context->RSGetViewports(&saved->viewport_count, saved->viewports.data());
+    context->RSGetScissorRects(&saved->scissor_count, saved->scissors.data());
+    if (saved->viewport_count != 1u || targets[0] == nullptr) {
+      resolution::Fail("unsupported color downsample viewport layout");
+      *saved = {};
+      return false;
+    }
+    Microsoft::WRL::ComPtr<ID3D11Resource> target_resource;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> target_texture;
+    D3D11_TEXTURE2D_DESC target_description = {};
+    targets[0]->GetResource(&target_resource);
+    if (SUCCEEDED(target_resource.As(&target_texture))) {
+      target_texture->GetDesc(&target_description);
+    }
+    if (target_description.Width == 0u || target_description.Height == 0u) {
+      resolution::Fail("unsupported color downsample target");
+      *saved = {};
+      return false;
+    }
+    const auto rt_width = static_cast<float>(target_description.Width);
+    const auto rt_height = static_cast<float>(target_description.Height);
+    auto viewports = saved->viewports;
+    auto scissors = saved->scissors;
+    const auto original_viewport = viewports[0];
+    bool matched_shift = false;
+    if (original_viewport.TopLeftX == 0.f && original_viewport.TopLeftY == 0.f) {
+      for (uint32_t shift = 1u; shift <= 8u; ++shift) {
+        const uint32_t render_w = std::max(1u, saved->output->render_width >> shift);
+        const uint32_t render_h = std::max(1u, saved->output->render_height >> shift);
+        if (original_viewport.Width == static_cast<float>(render_w)
+            && original_viewport.Height == static_cast<float>(render_h)) {
+          viewports[0].Width = static_cast<float>(std::clamp(std::max(1u, saved->output->target.width >> shift), 1u, target_description.Width));
+          viewports[0].Height = static_cast<float>(std::clamp(std::max(1u, saved->output->target.height >> shift), 1u, target_description.Height));
+          matched_shift = true;
+          break;
+        }
+      }
+    }
+    if (!matched_shift) {
+      const float scale_x = static_cast<float>(saved->output->target.width) / static_cast<float>(saved->output->render_width);
+      const float scale_y = static_cast<float>(saved->output->target.height) / static_cast<float>(saved->output->render_height);
+      viewports[0].Width = std::clamp(original_viewport.Width * scale_x, 1.f, rt_width);
+      viewports[0].Height = std::clamp(original_viewport.Height * scale_y, 1.f, rt_height);
+      viewports[0].TopLeftX = std::clamp(original_viewport.TopLeftX * scale_x, 0.f, rt_width - viewports[0].Width);
+      viewports[0].TopLeftY = std::clamp(original_viewport.TopLeftY * scale_y, 0.f, rt_height - viewports[0].Height);
+    }
+    const float scissor_scale_x = (original_viewport.Width > 0.f ? (viewports[0].Width / original_viewport.Width) : 1.f);
+    const float scissor_scale_y = (original_viewport.Height > 0.f ? (viewports[0].Height / original_viewport.Height) : 1.f);
+    for (UINT i = 0u; i < saved->scissor_count; ++i) {
+      if (original_viewport.TopLeftX == 0.f && original_viewport.TopLeftY == 0.f
+          && scissors[i].left == 0 && scissors[i].top == 0
+          && scissors[i].right == static_cast<LONG>(original_viewport.Width)
+          && scissors[i].bottom == static_cast<LONG>(original_viewport.Height)) {
+        scissors[i].right = static_cast<LONG>(viewports[0].Width);
+        scissors[i].bottom = static_cast<LONG>(viewports[0].Height);
+      } else {
+        scissors[i].left = std::clamp(static_cast<LONG>(std::floor(static_cast<float>(scissors[i].left) * scissor_scale_x)), 0L, static_cast<LONG>(target_description.Width));
+        scissors[i].top = std::clamp(static_cast<LONG>(std::floor(static_cast<float>(scissors[i].top) * scissor_scale_y)), 0L, static_cast<LONG>(target_description.Height));
+        scissors[i].right = std::clamp(static_cast<LONG>(std::ceil(static_cast<float>(scissors[i].right) * scissor_scale_x)), 0L, static_cast<LONG>(target_description.Width));
+        scissors[i].bottom = std::clamp(static_cast<LONG>(std::ceil(static_cast<float>(scissors[i].bottom) * scissor_scale_y)), 0L, static_cast<LONG>(target_description.Height));
+      }
+    }
+    saved->rectangles_changed = true;
     context->RSSetViewports(saved->viewport_count, viewports.data());
     context->RSSetScissorRects(saved->scissor_count, scissors.data());
   }
@@ -1207,11 +1345,13 @@ inline bool OnClearRenderTarget(reshade::api::command_list* command_list, reshad
   const auto plan = (output == nullptr ? resolution::Read() : resolution::Plan{});
   if (output == nullptr && !plan.IsScaled()) return false;
   const auto resource = command_list->get_device()->get_resource_from_view(view);
+  const bool shrink_target = resource.handle != 0u
+                             && engine::render_targets::ReadSceneRole(reinterpret_cast<ID3D11Resource*>(resource.handle)) == engine::render_targets::SHRINK_HALF_COLOR;  // NOLINT(performance-no-int-to-ptr)
   if (output == nullptr && resource.handle != 0u) {
     auto ui_route = GetUiRoute(command_list);
     if (ui_route.output != nullptr) {
       auto* native_resource = reinterpret_cast<ID3D11Resource*>(resource.handle);  // NOLINT(performance-no-int-to-ptr)
-      bool matched = ui_route.output->IsSceneTarget(native_resource);
+      bool matched = ui_route.output->IsSceneTarget(native_resource) || shrink_target;
       if (!matched) {
         auto role = Surface::Role::DATA;
         if (ui_route.output->GetSurface(native_resource, false, recording_frame, nullptr, &role) != nullptr) {
@@ -1245,7 +1385,7 @@ inline bool OnClearRenderTarget(reshade::api::command_list* command_list, reshad
   if (resolution::active_dof.IsScaled() && !dof && !output->IsSceneTarget(reinterpret_cast<ID3D11Resource*>(resource.handle))) return false;  // NOLINT(performance-no-int-to-ptr)
   // Mirror clears for known output targets. A clear alone cannot identify a
   // post-processing surface; its first qualified draw can use the saved clear.
-  auto mapped = output->MapTarget(reinterpret_cast<ID3D11RenderTargetView*>(view.handle), dof, !dof,  // NOLINT(performance-no-int-to-ptr)
+  auto mapped = output->MapTarget(reinterpret_cast<ID3D11RenderTargetView*>(view.handle), dof || shrink_target, !dof && !shrink_target,  // NOLINT(performance-no-int-to-ptr)
                                   recording_frame, route.producer.get());
   if (mapped.view != nullptr) {
     Microsoft::WRL::ComPtr<ID3D11Resource> mapped_resource;
@@ -1386,9 +1526,18 @@ inline constexpr auto PASSES = std::to_array<Pass>({
     {.shader_hash = engine::shaders::MOTION_BLUR_MCGUIRE_PS, .observation_bit = 4u, .name = "motion blur", .resize_targets = true, .role = Surface::Role::SCENE_COLOR},
     {.shader_hash = engine::shaders::TONEMAP_PS, .observation_bit = 8u, .name = "tonemap"},
     {.shader_hash = engine::shaders::TONEMAP_1DLUT_PS, .observation_bit = 8u, .name = "tonemap"},
+    {.shader_hash = engine::shaders::COLOR_CORRECTION_PS, .observation_bit = 8u, .name = "color correction"},
+    {.shader_hash = engine::shaders::COLOR_CORRECTION_1DLUT_PS, .observation_bit = 8u, .name = "color correction"},
     {.shader_hash = engine::shaders::FXAA_PS, .observation_bit = 16u, .name = "FXAA / grain"},
     {.shader_hash = engine::shaders::GAMMA_CONTROL_PS, .observation_bit = 32u, .name = "display output", .display_output = true},
     {.shader_hash = engine::shaders::DRAW2D_TPP_LENS_FLARE_PS, .observation_bit = 4096u, .name = "depth-tested lens flares", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
+    {.shader_hash = engine::shaders::DRAW2D_TPP_LENS_FLARE_ARC_ALPHA_PS, .observation_bit = 4096u, .name = "depth-tested lens flares", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
+    {.shader_hash = engine::shaders::DRAW2D_TPP_LENS_FLARE_SHAPE_MSK_PS, .observation_bit = 4096u, .name = "depth-tested lens flares", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
+    {.shader_hash = engine::shaders::DRAW2D_TPP_LENS_FLARE_FIELD_PS, .observation_bit = 4096u, .name = "lens flare wash", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
+    {.shader_hash = engine::shaders::DRAW2D_TPP_LENS_FLARE_ASY_FIELD_PS, .observation_bit = 4096u, .name = "lens flare wash", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
+    {.shader_hash = engine::shaders::PRIMITIVE_TPP_DROPLETS_PS, .observation_bit = 32768u, .name = "camera rain droplets", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
+    {.shader_hash = engine::shaders::COLOR_DOWNSAMPLE_PS, .observation_bit = 65536u, .name = "droplet color downsample", .require_scene_input = true},
+    {.shader_hash = engine::shaders::PRIMITIVE_TPP_RESIDUAL_WATER_PS, .observation_bit = 131072u, .name = "camera residual water", .resize_targets = true, .role = Surface::Role::FLARE_LAYER},
 });
 
 inline constexpr Pass DRAW_2D_PASS = {.shader_hash = 0u, .observation_bit = 64u, .name = "2D / UI"};
@@ -1400,17 +1549,19 @@ inline constexpr auto DRAW_CALLBACK = [](auto& command) {
   auto* draw = command.cmd_list->template get_private_data<DrawState>();
   if (pass.shader_hash == 0u && (draw == nullptr || !draw->draw_2d || draw->flare_sprite)) return renodx::utils::command_action::CallbackResult<Context>{};
   if (pass.shader_hash == 0u && resolution::active_dof.IsScaled()) return renodx::utils::command_action::CallbackResult<Context>{};
+  const rendering::cpu_timing::Scope output_size_cpu_scope(rendering::cpu_timing::Bucket::OUTPUT_SIZE_DRAW);
   if (pass.shader_hash == 0u && (IsInterfaceDraw(*draw) || draw->target_marker) && !ui_visible.load(std::memory_order_relaxed)) {
     // Hide the game's UI before any binding changes; DoF and flare sprites were excluded above. The rain cover
     // capture fills its image with the same 2D shaders in its own view, so only main-view or view-less draws are skipped.
     const auto owner = engine::views::GetScope().owner;
     if (owner.scene == 0u || owner.main_view) return renodx::utils::command_action::CallbackResult<Context>{.bypass = true};
   }
+  Recording dof_route;
+  bool has_dof_route = false;
   if (pass.dof_pass && draw != nullptr) {
-    Recording route;
-    const auto output = GetActive(command.cmd_list, &route);
+    const auto output = GetActive(command.cmd_list, &dof_route);
     if (output != nullptr && output->IsScaled()) {
-      if (!resolution::active_dof.Matches(route.owner)) return renodx::utils::command_action::CallbackResult<Context>{};
+      if (!resolution::active_dof.Matches(dof_route.owner)) return renodx::utils::command_action::CallbackResult<Context>{};
       if (pass.shader_hash == engine::shaders::DOF_SCATTER_BAKE_FIRST_PS) {
         draw->dof_active = false;
         auto* context = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
@@ -1422,12 +1573,15 @@ inline constexpr auto DRAW_CALLBACK = [](auto& command) {
         }
         if (resource == output->source) {
           draw->dof_token = resolution::active_dof.invocation;
-          draw->dof_frame = route.frame;
+          draw->dof_frame = dof_route.frame;
           draw->dof_active = true;
         }
       }
       if (!draw->dof_active || draw->dof_token != resolution::active_dof.invocation
-          || draw->dof_frame != route.frame) return renodx::utils::command_action::CallbackResult<Context>{};
+          || draw->dof_frame != dof_route.frame) return renodx::utils::command_action::CallbackResult<Context>{};
+      has_dof_route = true;
+    } else if (output != nullptr) {
+      has_dof_route = true;
     }
   }
   // Display conversion closes the open route. Parallel workers can still use
@@ -1461,7 +1615,7 @@ inline constexpr auto DRAW_CALLBACK = [](auto& command) {
       state.active_owner = {};
     }
   };
-  if (!Begin(command.cmd_list, &pass)) {
+  if (!Begin(command.cmd_list, &pass, (has_dof_route ? &dof_route : nullptr))) {
     if (!pass.display_output) return renodx::utils::command_action::CallbackResult<Context>{};
     // Startup can reach display conversion before reconstruction has valid
     // inputs. Finish its bookkeeping after the native draw even in that case.
