@@ -61,10 +61,11 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .section = "Output",
               .tooltip = "Sets the value of peak white in nits",
               .min = 48.f,
-              .max = 4000.f,
+              .max = 10000.f,
               .is_enabled = [shader_injection, output_state]() {
                 return mgsv::presentation::output::IsHDROutputSelected(*output_state) && shader_injection->tone_map_type != 0.f;
               },
+              .is_logarithmic = true,
           },
           output_state->game_nits_setting = new renodx::utils::settings::Setting{
               .key = "ToneMapGameNits",

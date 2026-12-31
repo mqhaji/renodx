@@ -28,6 +28,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
     cfg.highlights = RENODX_TONE_MAP_HIGHLIGHTS;
     cfg.shadows = use_gamma_correction ? (GAMMA_CORRECTION_SHADOWS * RENODX_TONE_MAP_SHADOWS) : RENODX_TONE_MAP_SHADOWS;
     cfg.flare = use_gamma_correction ? (GAMMA_CORRECTION_FLARE + RENODX_TONE_MAP_FLARE) : RENODX_TONE_MAP_FLARE;
+    cfg.highlight_rolloff = 1.0f;
     cfg.white_clip = TONEMAP_LUT_WHITE_CLIP;
     cfg.saturation = RENODX_TONE_MAP_SATURATION;
     cfg.blowout = RENODX_TONE_MAP_BLOWOUT;
