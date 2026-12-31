@@ -18,7 +18,7 @@ float FogParticleSunVisibility(float2 pixel, float view_depth, float2 render_siz
   // screen spans 15/16 of the tile's width and 63/64 of its height. A tile's
   // rows run up the screen, as view space does.
   const float2 in_tile = 0.5 + (pixel / render_size - 0.5) * float2(15.0 / 16.0, -63.0 / 64.0);
-  const float coordinate = clamp(128.0 * slice_scale * log2(max(view_depth, 1.0e-4)) + 0.5, 0.0, 127.0);
+  const float coordinate = clamp(127.0 * slice_scale * log2(max(view_depth, 1.0e-4)) + 0.5, 0.0, 127.0);
   const float lower = floor(coordinate);
   const float upper = min(lower + 1.0, 127.0);
   return lerp(

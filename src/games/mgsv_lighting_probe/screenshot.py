@@ -5,9 +5,10 @@
   python -I screenshot.py --d3d12-manifest <manifest.json> [--full] [--npy] [--exposure <ev>]
 
 HDR back buffers (scRGB float, HDR10 PQ) scale 203 nits to 1.0, apply x / sqrt(1 + x^2),
-and sRGB-encode. Pre-tonemap captures (`pre_tonemap: true`) interpret the bytes directly
-as linear scene RGB scaled by 2 ** exposure. Frames wider than 2560 are halved unless
---full is given.
+and sRGB-encode. Pre-tonemap captures (`pre_tonemap: true`, `t0` at `Tonemap_0xE04D1471` /
+`Tonemap_1DLUT_0xC0C26E46`) are extended sRGB-encoded and are decoded to linear BT.709 before
+`.npy` export, stats, and preview tonemapping. D3D12 compute intermediates remain linear.
+Frames wider than 2560 are halved unless --full is given.
 """
 import argparse
 import json
@@ -27,6 +28,14 @@ BT2020_TO_BT709 = np.array(
 def srgb_encode(linear):
     linear = np.clip(linear, 0.0, 1.0)
     return np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1.0 / 2.4) - 0.055)
+
+
+def srgb_decode_safe(encoded):
+    x = encoded.astype(np.float32, copy=False)
+    a = np.abs(x)
+    high = np.power(np.maximum((a + 0.055) / 1.055, 0.0), 2.4)
+    lin = np.where(a <= 0.04045, a / 12.92, high)
+    return (np.sign(x) * lin).astype(np.float32)
 
 
 def pq_to_nits(encoded):
@@ -119,10 +128,11 @@ def convert_screenshot(path, full=False, save_npy=False, exposure_ev=0.0):
     source_tag = f" [{source}]" if source else ""
 
     if pre_tonemap:
-        linear, is_u8_like = decode_linear_rgb(raw, width, height, fmt)
+        encoded, is_u8_like = decode_linear_rgb(raw, width, height, fmt)
+        linear = srgb_decode_safe(encoded)
         if save_npy:
             np.save(path.with_suffix(".npy"), linear)
-        rgb_u8 = (np.clip(linear, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8) if is_u8_like else tonemap_to_u8(linear, exposure_ev)
+        rgb_u8 = (np.clip(encoded, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8) if is_u8_like else tonemap_to_u8(linear, exposure_ev)
         save_png(rgb_u8, path.with_suffix(".png"), full=full)
         print_stats(f"{path.name} (pre-tonemap {width}x{height} fmt={fmt}){source_tag}", linear)
         return

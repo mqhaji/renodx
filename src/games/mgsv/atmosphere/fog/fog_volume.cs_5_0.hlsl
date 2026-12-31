@@ -132,8 +132,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
   const float debug_scale = max(fog_scene.m_fogParam[1].y * max(fog_post_exposure_scale, 1e-6), 1e-6);
   float3 light = 0.0;
   float3 accumulated_local = 0.0;
-  float3 reached = 1.0;
-  float reached_alpha = 1.0;
+  float reached_scalar = 1.0;
+  float3 reached_legacy = 1.0;
+  float tau_total = 0.0;
   float optical_distance = 0.0;
 
   EstimateRange range_here = RangeAround(0u, cells, block, thread.xy, thread_index);
@@ -155,7 +156,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
       const float3 world = mul(float4(FogViewPosition(clip, slice == 0u ? 0.5 : sqrt(near_depth * far_depth)), 1.0), fog_scene.m_view).xyz;
       const float3 view = mul((float3x3)previous_scene.m_view, world - previous_scene.m_view[3].xyz);
       const float2 fraction = view.xy / (max(view.z, 1.0e-4) * previous_scene.m_projectionParam.xy * FOG_CLIP_SCALE) * 0.5 + 0.5;
-      const float coordinate = max(FOG_SLICES * previous_scene.m_fogParam[1].x * log2(max(view.z, 1.0e-4)) + 0.5, 0.0);
+      const float coordinate = max((FOG_SLICES - 1.0) * previous_scene.m_fogParam[1].x * log2(max(view.z, 1.0e-4)) + 0.5, 0.0);
       if (view.z > 0.0 && all(fraction >= 0.0) && all(fraction <= 1.0) && coordinate <= FOG_SLICES - 1.0) {
         const float lower = floor(coordinate);
         const float upper = min(lower + 1.0, FOG_SLICES - 1.0);
@@ -189,22 +190,26 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
       if (local_lights) {
         local_light_output[texel] = float4(local_source, 0.0);
       }
-      optical_distance += own_st.y;
-      const float transmittance = exp(-optical_distance * fog_materials[0].x);
+      float transmittance;
       if (physical) {
+        tau_total += own_st.y;
+        transmittance = exp(-tau_total);
+        const float slab = reached_scalar - transmittance;
         const float cell_adaptation = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, FogSliceDepth(float(slice) + 0.5)));
         const float sky_vis = min(sky_lit, cell_adaptation);
         const float t_self = own_st.z;
-        const float slab = reached_alpha - transmittance;
         const float ms_vis = lerp(lit, sqrt(max(lit, 0.0)), 0.35);
         light += (source.sunlit * (lit * t_self) + source.sunlit_ms * (ms_vis * sqrt(max(t_self, 0.0))) + source.skylit * sky_vis) * slab;
-        accumulated_local += local_source * fog_local_lights / max(fog_materials[0].x, 1.0e-6) * slab;
-        reached_alpha = transmittance;
+        accumulated_local += local_source * fog_local_lights / max(source.scattering, 1.0e-12) * slab;
+        reached_scalar = transmittance;
       } else {
+        optical_distance += own_st.y;
+        transmittance = exp(-optical_distance * fog_materials[0].x);
         const float3 passed = exp(-source.scattering * optical_distance);
-        light += (source.sunlit * lerp(1.0, lit, direct) + source.skylit) / max(source.scattering, 1.0e-6) * (reached - passed);
-        accumulated_local += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * (reached - passed);
-        reached = passed;
+        const float3 slab = reached_legacy - passed;
+        light += (source.sunlit * lerp(1.0, lit, direct) + source.skylit) / max(source.scattering, 1.0e-6) * slab;
+        accumulated_local += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * slab;
+        reached_legacy = passed;
       }
       float4 result = float4(min(max(light + accumulated_local + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / max(fog_scene.m_fogParam[1].y, 1.0e-6), 65504.0), saturate(transmittance));
       if (fog_debug_view == 1u) {

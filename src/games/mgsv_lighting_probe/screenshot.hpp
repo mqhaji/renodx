@@ -28,7 +28,7 @@
 // Falls back to the UI-free scene published by `ui_compose` when ReShade FX
 // does not run, or the pre-overlay back buffer if `ui_compose` is inactive.
 // Other APIs fall back to ReShade's screenshot copy. `pre_tonemap = true`
-// captures the linear scene color input at the tonemap draw. Bytes go to
+// captures the sRGB-encoded scene color input at the tonemap draw. Bytes go to
 // <path>.bin with <path>.json.
 namespace mgsv_probe::screenshot {
 

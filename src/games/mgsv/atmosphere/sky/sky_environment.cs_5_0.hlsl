@@ -228,7 +228,13 @@ float4 FarFog(float3 direction) {
   const bool fog_pass_bound = fog_cells_x != 0u;
   const bool has_sun = ((fog_flags & 1u) != 0u) || (!fog_pass_bound && length(sun_toward_light.xyz) > 1e-4);
   const float3 toward_sun = has_sun ? normalize(mul(float4(sun_toward_light.xyz, 0.0), sun_view).xyz) : fog_object_rows[10].xyz;
-  const float3 beam_irradiance = has_sun ? (3.14159265 * sun_light_color.xyz * m_exposure.z) : 0.0;
+  const float cloud_mean = CloudShadowMean(cloud_shadow_map);
+  bool use_raw_cloud_gaps = false;
+  const float3 beam_irradiance = has_sun
+                                     ? (fog_pass_bound
+                                            ? AtmosphereVolumetricBeam(sun_light_color.xyz, fog_beam_share, fog_cloudiness, cloud_mean, toward_sun, fog_materials, m_exposure.z, use_raw_cloud_gaps)
+                                            : (3.14159265 * sun_light_color.xyz * m_exposure.z))
+                                     : 0.0;
   const float3 tint = SkyTint(sky_values, sky_materials);
   const float3 sky_mean = min((sky_values.Load(SKY_VALUES_MEAN).rgb + SKY_FLOOR_COLOR * sky_materials[7].x) * m_exposure.z, 65504.0) * tint;
   const float4 measured = ground_color.Load(int3(0, 0, 0));
@@ -240,23 +246,27 @@ float4 FarFog(float3 direction) {
   const float lights_match = AtmosphereLightsMatch((fog_flags & 1u) != 0u, fog_object_rows[10].xyz, toward_sun);
   const float from_maps = fog_shadow_strength * lights_match;
   if (!(m_fogParam[1].x > 1.0e-6)) return float4(0.0, 0.0, 0.0, 1.0);
-  // Sixteen stretches, each eight of the volume's slices, lit as its middle.
+  // Sixteen stretches covering the volume's full range up to FogSliceDepth(127).
   float3 light = 0.0;
   float reached = 1.0;
   float thickness = 0.0;
   float near = 0.0;
   [loop]
   for (uint stretch = 1u; stretch <= 16u; ++stretch) {
-    const float far = exp2(float(stretch) * (127.0 / 2048.0) / m_fogParam[1].x);
+    const float far = exp2(float(stretch) / 16.0 / m_fogParam[1].x);
     thickness += FogMediumThickness(fog_materials, near, far, m_eyepos.y - terrain_object_rows[11].y, direction.y, fog_height_falloff);
     const float passed = exp(-thickness * fog_materials[0].x);
-    const float lit = lerp(1.0, CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun), from_maps);
-    light += (source.sunlit * lit + source.sunlit_ms * lerp(1.0, lit, 0.5) + source.skylit) * (reached - passed);
+    const float slab = reached - passed;
+    const float cloud_vis = use_raw_cloud_gaps
+                                ? smoothstep(0.42, 0.92, CloudShadowRawWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun))
+                                : CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun);
+    const float lit = lerp(1.0, cloud_vis, from_maps);
+    const float ms_vis = lerp(lit, sqrt(max(lit, 0.0)), 0.35);
+    light += (source.sunlit * lit + source.sunlit_ms * ms_vis + source.skylit) * slab;
     reached = passed;
     near = far;
   }
-  const float transmittance = saturate(reached);
-  return float4(max(light + fog_materials[7].xyz * (1.0 - transmittance), 0.0), transmittance);
+  return float4(max(light + fog_materials[7].xyz * (1.0 - reached), 0.0), saturate(reached));
 }
 
 SkyLight GetSkyLight(float3 direction) {

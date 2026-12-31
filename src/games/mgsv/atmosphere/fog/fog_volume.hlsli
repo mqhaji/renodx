@@ -7,7 +7,7 @@
 // The volume holds 128 depth slices as a 32 x 4 grid of tiles. Readers address
 // a tile by fractions that put the screen's edges half a native cell (1/32 and
 // 1/128 of the tile) inside it, whatever the tile's resolution; cells beyond
-// lie outside the screen. Slice s is at view depth 2^(s / 128 / k), with k in
+// lie outside the screen. Slice s is at view depth 2^(s / 127 / k), with k in
 // m_fogParam[1].x, and holds the light gathered from the camera to that depth.
 
 #include "../../rendering/random.hlsli"
@@ -103,7 +103,7 @@ float2 FogClip(float2 tile_fraction) {
 }
 
 float FogSliceDepth(float slice) {
-  return exp2(slice / FOG_SLICES / fog_scene.m_fogParam[1].x);
+  return exp2(slice / (FOG_SLICES - 1.0) / fog_scene.m_fogParam[1].x);
 }
 
 // The view-space position at a clip position and view depth.

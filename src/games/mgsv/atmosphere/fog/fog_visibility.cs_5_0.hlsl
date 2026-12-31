@@ -28,7 +28,7 @@ Texture3D<float2> noise : register(t11);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState less_linear_clamp : register(s1);
 SamplerState linear_wrap : register(s2);
-// x: sun visibility, y: cell slab thickness, z: sky visibility, w: self-shadow transmittance.
+// x: sun visibility, y: cell optical depth (physical) or optical thickness (legacy), z: sky visibility, w: self-shadow transmittance.
 RWTexture2D<float4> estimate : register(u0);
 
 static const uint TAPS = 4u;
@@ -53,6 +53,11 @@ float FogSlabThickness(float3 ray, float near_depth, float far_depth, float3 tow
     thickness *= max(1.0 + uneven * (1.25 * (noise_bw.x - 0.5) + 0.70 * (noise_bw.y - 0.5)), 0.08);
   }
   const float sigma_mist = mist_active ? EvaluateMistExtinction(mid_world, mid_ground, noise_bw, toward_sun) : 0.0;
+  if ((fog_flags & FOG_FLAG_PHYSICAL_MEDIUM) != 0u) {
+    const float tau_step = thickness * fog_materials[0].x + sigma_mist * ds;
+    mid_sigma = tau_step / ds;
+    return tau_step;
+  }
   thickness += (sigma_mist * ds) / max(fog_materials[0].x, 1.0e-6);
   mid_sigma = (thickness * fog_materials[0].x) / ds;
   return thickness;

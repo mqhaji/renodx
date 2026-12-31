@@ -63,11 +63,17 @@ void main(uint3 id: SV_DispatchThreadID) {
   // constant share goes evenly in every direction, as the third term's does,
   // and the rest by the lobe.
   const float sharpness = FogLobeSharpness(rain_cover, linear_clamp);
-  const float lamp_forward = max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z));
-  const float lamp_even = 0.0795774683 * (lamp_forward * fog_materials[0].y + fog_materials[3].w);
+  const bool physical = (fog_flags & FOG_FLAG_PHYSICAL_MEDIUM) != 0u;
+  const float3 omega = physical ? AtmosphereMediumDustAlbedo(fog_materials, AtmosphereMediumDensity(fog_materials)) : 1.0;
+  // Physical mode uses RGB Mie and dust albedo omega, keeping clear-air isotropic
+  // haze beta_U weighted by omega so night lamp cones remain visible when beta_M is tiny.
+  const float3 lamp_forward = physical ? (omega * max(fog_materials[2].xyz, 0.0)) : max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z));
+  const float3 lamp_even = physical ? (omega * (0.0795774683 * (max(fog_materials[2].xyz, 0.0) * fog_materials[0].y + max(fog_materials[3].w, 0.0))))
+                                    : (0.0795774683 * (max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z)) * fog_materials[0].y + fog_materials[3].w));
+  const float3 lamp_rayleigh = physical ? (omega * AtmospherePhysicalRayleigh(fog_materials[3].xyz)) : fog_materials[3].xyz;
   // What the slab's fog takes from a lamp's light per unit of distance on its
   // way to the ray, as the volume's transmittance counts it.
-  const float lamp_extinction = fog_materials[0].x * sun_estimate[id.xy].y / max(slab_end - slab_start, 1.0e-6);
+  const float lamp_extinction = (physical ? sun_estimate[id.xy].y : (fog_materials[0].x * sun_estimate[id.xy].y)) / max(slab_end - slab_start, 1.0e-6);
 
   // 3. The bin's lights. The four points move every frame: the first of them
   // starts at a share of the span's first quarter, and across the cell they
@@ -232,7 +238,7 @@ void main(uint3 id: SV_DispatchThreadID) {
     }
     // The light's constants give its light on a surface facing it as the
     // light shaders count it, which is the light arriving over pi.
-    local_source += (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + fog_materials[3].xyz * light_blue)
+    local_source += (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + lamp_rayleigh * light_blue)
                     * (FogLightVector(index, 4u).xyz * (shares * asfloat(binned.y)) * (3.14159265359 * FogLightVector(index, 8u).y * fog_scene.m_exposure.z * inverse_square * 0.25));
   }
   // Kept within half floats: a bright lamp next to the camera can pass them.

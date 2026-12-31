@@ -121,21 +121,25 @@ float3 EvaluateLocalLightsOverStep(
     float2 pixel_sides,
     float pixel_radius_scale,
     float sigma_t,
+    float3 source_scattering,
     float lamp_sharpness,
     float jitter_y) {
   const uint2 cells = uint2(fog_cells_x, fog_cells_y);
   const float2 tile_fraction = saturate((clip / FOG_CLIP_SCALE) * 0.5 + 0.5);
   const uint2 cell = min(uint2(tile_fraction * float2(cells)), cells - 1u);
-  const uint slice0 = uint(clamp(ceil(FOG_SLICES * fog_scene.m_fogParam[1].x * log2(max(z0, 1.0e-4))), 0.0, FOG_SLICES - 1.0));
-  const uint slice1 = uint(clamp(ceil(FOG_SLICES * fog_scene.m_fogParam[1].x * log2(max(z1, 1.0e-4))), 0.0, FOG_SLICES - 1.0));
+  const uint slice0 = uint(clamp(ceil((FOG_SLICES - 1.0) * fog_scene.m_fogParam[1].x * log2(max(z0, 1.0e-4))), 0.0, FOG_SLICES - 1.0));
+  const uint slice1 = uint(clamp(ceil((FOG_SLICES - 1.0) * fog_scene.m_fogParam[1].x * log2(max(z1, 1.0e-4))), 0.0, FOG_SLICES - 1.0));
   const uint bin0 = slice0 / FOG_BIN_SLICES;
   const uint bin1 = slice1 / FOG_BIN_SLICES;
   const uint2 bin_count = FogBins(cells);
   const uint2 screen_bin = cell / FOG_BIN_CELLS;
   const uint screen_offset = screen_bin.y * bin_count.x + screen_bin.x;
 
-  const float lamp_forward = max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z));
-  const float lamp_even = 0.0795774683 * (lamp_forward * fog_materials[0].y + fog_materials[3].w);
+  const float3 omega = AtmosphereMediumDustAlbedo(fog_materials, AtmosphereMediumDensity(fog_materials));
+  // Matches fog_local_lights.cs_5_0.hlsl physical mode (RGB Mie, dust albedo omega, isotropic beta_U).
+  const float3 lamp_forward = omega * max(fog_materials[2].xyz, 0.0);
+  const float3 lamp_even = omega * (0.0795774683 * (max(fog_materials[2].xyz, 0.0) * fog_materials[0].y + max(fog_materials[3].w, 0.0)));
+  const float3 lamp_rayleigh = omega * AtmospherePhysicalRayleigh(fog_materials[3].xyz);
   const float slab_len = max(d1 - d0, 1.0e-4);
   float3 sum = 0.0;
   [loop]
@@ -260,11 +264,11 @@ float3 EvaluateLocalLightsOverStep(
         }
         shares += share * exp(-sigma_t * distance);
       }
-      sum += (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + fog_materials[3].xyz * light_blue)
+      sum += (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + lamp_rayleigh * light_blue)
              * (FogLightVector(index, 4u).xyz * (shares * asfloat(binned.y)) * (3.14159265359 * FogLightVector(index, 8u).y * fog_scene.m_exposure.z * inverse_square * 0.25));
     }
   }
-  return sum / max(fog_materials[0].x, 1.0e-6);
+  return sum / max(source_scattering, 1.0e-12);
 }
 
 [numthreads(8, 8, 1)]
@@ -379,7 +383,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 view_pos = view_ray_unit_z * z_mid;
     const float3 world_pos = mul(float4(view_pos, 1.0), fog_scene.m_view).xyz;
 
-    // Exact optical-depth parity with FogSlabThickness at z_max so the far stitch is seamless.
+    // Uses FogMediumThickness and EvaluateMistExtinction matching Tier A's density model.
     const float2 ground_concavity = mist_active ? SampleTerrainGroundAndConcavity(terrain_heights, linear_clamp, world_pos) : float2(0.0, 0.0);
     const float2 noise_bw = need_noise ? SampleFogNoise3D(noise_3d, linear_wrap, world_pos, ds) : float2(0.5, 0.5);
     const float mod = uneven > 0.0 ? max(1.0 + uneven * (1.25 * (noise_bw.x - 0.5) + 0.70 * (noise_bw.y - 0.5)), 0.08) : 1.0;
@@ -410,7 +414,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (do_local_lights) {
       step_source += EvaluateLocalLightsOverStep(
                          view_dir, ray_len_scale, d0, d1, z0, z1, clip,
-                         pixel_sides, pixel_radius_scale, sigma_t, sharpness, jitter_2d.y)
+                         pixel_sides, pixel_radius_scale, sigma_t, source.scattering, sharpness, jitter_2d.y)
                      * fog_local_lights;
     }
 

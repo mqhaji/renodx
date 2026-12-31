@@ -134,11 +134,21 @@ float3 AtmosphereVolumetricBeam(
   return 3.14159265 * unwithheld * (exposure * transmission);
 }
 
+// Replaces the game's non-physical 3-channel fog Rayleigh coefficient with
+// CIE 1931 physical Rayleigh from SkyRealAir(), preserving its peak weight.
+float3 AtmospherePhysicalRayleigh(float3 game_rayleigh) {
+  const SkyAir air = SkyRealAir();
+  const float3 real_r_rgb = max(mul(air.rayleigh, air.colors), 0.0);
+  const float game_peak = max(game_rayleigh.r, max(game_rayleigh.g, game_rayleigh.b));
+  const float real_peak = max(real_r_rgb.r, max(real_r_rgb.g, real_r_rgb.b));
+  return real_r_rgb * (game_peak / max(real_peak, 1.0e-12));
+}
+
 // Unified physical medium source lit by the physical sky mean, ground bounce,
 // and the direct sun/moon beam irradiance (PI * sun_light_color * exposure, or
-// 0 without a shadowed beam). Uses HG-Draine Mie phase (Jendersie & d'Eon 2023)
-// plus 2-octave Wrenninge (2013) multi-scattering weighted smoothly by optical
-// density so clear air stays crisp while dense fog and sandstorms stay luminous.
+// 0 without a shadowed beam). Uses HG-Draine Mie phase (Jendersie & d'Eon 2023),
+// analytic 4-band solar Rayleigh transmittance with 300 DU ozone, and 2-octave
+// Wrenninge (2013) multi-scattering normalized to a consistent scalar sigma_t.
 FogSource AtmospherePhysicalFogSource(
     float4 fog_materials[8],
     float4 sky_materials[8],
@@ -150,7 +160,16 @@ FogSource AtmospherePhysicalFogSource(
     float sharpness,
     float exposure,
     bool sharp_peak) {
-  const float d0 = max(fog_materials[0].x, 1e-12);
+  const SkyAir air = SkyRealAir();
+  const float3 lum = float3(0.2126, 0.7152, 0.0722);
+  const float3 real_r_rgb = max(mul(air.rayleigh, air.colors), 0.0);
+  const float game_peak = max(fog_materials[3].x, max(fog_materials[3].y, fog_materials[3].z));
+  const float real_peak = max(real_r_rgb.r, max(real_r_rgb.g, real_r_rgb.b));
+  const float rayleigh_strength = game_peak / max(real_peak, 1.0e-12);
+  const float3 beta_r = real_r_rgb * rayleigh_strength;
+  const float3 total_scat = max(fog_materials[2].xyz, 0.0) + beta_r + max(fog_materials[3].w, 0.0);
+  const float sigma_t = max(fog_materials[0].x, max(total_scat.r, max(total_scat.g, total_scat.b)));
+  const float inv_sigma_t = 1.0 / max(sigma_t, 1.0e-12);
   const float density = AtmosphereMediumDensity(fog_materials);
   const float3 omega = AtmosphereMediumDustAlbedo(fog_materials, density);
   const float cosine = dot(toward_beam, view_dir);
@@ -158,14 +177,37 @@ FogSource AtmospherePhysicalFogSource(
   const float mie_phase = AtmospherePhaseMieHGDraine(cosine, droplet_um, sharp_peak);
   const float rayleigh_phase = 0.0596831031 * (1.0 + cosine * cosine);
   const float iso_phase = 0.0795774683;
-  const float3 phase_weighted = (fog_materials[2].xyz * mie_phase + fog_materials[3].xyz * rayleigh_phase + fog_materials[3].w * iso_phase) / d0;
-  const float3 s1 = omega * phase_weighted * beam_irradiance;
+
+  // Analytic 4-band ground-level SkyRealAir() transmittance along toward_beam.y
+  // (Chapman-erfcx airmass for Rayleigh/aerosol plus 25 km ozone shell secant).
+  const float mu = max(toward_beam.y, 0.0);
+  const float u_r = mu * sqrt(SKY_GROUND_RADIUS / (2.0 * SKY_RAYLEIGH_HEIGHT));
+  const float u_m = mu * sqrt(SKY_GROUND_RADIUS / (2.0 * SKY_AEROSOL_HEIGHT));
+  const float m_r = sqrt(0.5 * SKY_PI * SKY_GROUND_RADIUS / SKY_RAYLEIGH_HEIGHT)
+                    * (2.911 / (1.911 * 1.77245385 * u_r + sqrt(SKY_PI * u_r * u_r + 2.911 * 2.911)));
+  const float m_m = sqrt(0.5 * SKY_PI * SKY_GROUND_RADIUS / SKY_AEROSOL_HEIGHT)
+                    * (2.911 / (1.911 * 1.77245385 * u_m + sqrt(SKY_PI * u_m * u_m + 2.911 * 2.911)));
+  const float r_ratio = SKY_GROUND_RADIUS / (SKY_GROUND_RADIUS + 25.0);
+  const float m_o = rsqrt(max(1.0 - r_ratio * r_ratio * (1.0 - mu * mu), 1.0e-6));
+  const float4 t_sun = exp(-(air.rayleigh * (SKY_RAYLEIGH_HEIGHT * m_r)
+                             + (SKY_AEROSOL_SCATTERING / SKY_AEROSOL_ALBEDO) * (SKY_AEROSOL_HEIGHT * m_m)
+                             + air.ozone * (15.0 * m_o)));
+  const float3 sun_4b = max(mul(t_sun, air.colors), 0.0);
+  const float3 ray_4b = max(mul(t_sun * air.rayleigh, air.colors), 0.0);
+  const float3 ray_solar = ray_4b * (rayleigh_strength * dot(beam_irradiance, lum) / max(dot(sun_4b, lum), 1.0e-6));
+  const float3 toward_sun = sky_values.Load(SKY_VALUES_SUN).xyz;
+  const float is_solar = smoothstep(-0.10, -0.02, toward_sun.y) * smoothstep(0.0, 0.5, dot(toward_beam, toward_sun));
+  const float3 ray_scatter = lerp(beta_r * beam_irradiance, ray_solar, is_solar);
+
+  // Consistent scalar-transmittance RTE source terms normalized by sigma_t.
+  const float3 s1 = omega * (fog_materials[2].xyz * mie_phase * beam_irradiance + ray_scatter * rayleigh_phase) * inv_sigma_t;
 
   // Octave 1 multi-scattering (Wrenninge 2013: a = 0.5, broadened phase g = 0.45)
-  // scaled by density so thick fog and sandstorms stay luminous with soft fill.
+  // gated on density and direct scattering albedo so zero-beta media do not emit.
   const float ms_phase = AtmospherePhaseHG(cosine, 0.45);
-  const float ms_weight = 0.5 * saturate(0.20 + 0.80 * density);
-  const float3 s_ms = ms_weight * (omega * omega) * lerp(iso_phase, ms_phase, 0.65) * beam_irradiance;
+  const float ms_weight = 0.5 * density;
+  const float3 direct_albedo = saturate((max(fog_materials[2].xyz, 0.0) + beta_r) * inv_sigma_t);
+  const float3 s_ms = ms_weight * (omega * omega) * direct_albedo * lerp(iso_phase, ms_phase, 0.65) * beam_irradiance;
 
   const float3 tint = SkyTint(sky_values, sky_materials);
   const float3 sky_mean = min((sky_values.Load(SKY_VALUES_MEAN).rgb + SKY_FLOOR_COLOR * sky_materials[7].x) * exposure, 65504.0) * tint;
@@ -175,13 +217,14 @@ FogSource AtmospherePhysicalFogSource(
   // the downward hemisphere toward scattered sky light.
   const float3 sky_half = (3.0 / 7.0) * sky_mean;
   const float3 downward = lerp(ground_radiance, sky_half, 0.65 * density);
-  const float3 s_amb = omega * (sky_half + 0.5 * downward);
+  const float3 scat_albedo = saturate(total_scat * inv_sigma_t);
+  const float3 s_amb = omega * scat_albedo * (sky_half + 0.5 * downward);
 
   FogSource source;
   source.sunlit = s1;
   source.sunlit_ms = s_ms;
   source.skylit = s_amb;
-  source.scattering = fog_materials[0].x;
+  source.scattering = sigma_t;
   return source;
 }
 
