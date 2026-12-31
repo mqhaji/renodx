@@ -2812,6 +2812,18 @@
       </table></div>
       </div>
       <div class="table-card">
+      <h3>Depth of field: all four branches &amp; Enhanced DoF</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th><code>flags &amp; 0x1B</code></th><th>Native path</th><th>CoC source &amp; RenoDX Enhanced behavior</th></tr></thead>
+        <tbody>
+          <tr><td class="events"><code>0x08</code></td><td>Full Scatter (<code>DrawScatterDof</code>)</td><td>Thin-lens <code>(z - focus_z) / z * coc_scale</code> clamped to <code>[-255, 255]</code> (1280-wide px); peak clamp <code>32.0</code>. Enhanced runs on D3D12 with exact parity &amp; bilateral upsampling.</td></tr>
+          <tr><td class="events"><code>0x18</code></td><td>Limited Scatter (<code>QualityType == 1</code>)</td><td>Same scatter shaders, clamped to <code>3/10</code> px with adaptive aperture table &amp; peak clamp <code>0</code>. Enhanced promotes <code>g_enableScatterDof</code> &amp; <code>EnableFilter</code> around <code>MainExec</code> so lower presets still run full Extra-High quality.</td></tr>
+          <tr><td class="events"><code>0x00</code> / <code>0x01</code></td><td>Gather (<code>2F19E0 &rarr; 2F1850</code>)</td><td><code>DepthOfFieldBlurRatio</code> (<code>0x5EC078C1</code>) + <code>DOF_0_ImageBlend</code> (or <code>_NoFrontBokeh</code> if bit 0 set alone). Enhanced uses full <code>255</code> limits (near=0 for <code>0x01</code>).</td></tr>
+          <tr><td class="events"><code>0x03</code> / <code>0x02</code></td><td>Simplified near + Gather far (<code>2F5740 &rarr; 2F19E0 &rarr; 2F2FF0</code>) / near-only (<code>2F5740 &rarr; 2F55A0</code>)</td><td><code>DOF_OnlyNear_CoCInitialization</code> (<code>0x0696F0F9</code>): linear near CoC <code>1 - saturate((z - params[3]) / params[4])</code> over <code>NEAR_RADIUS_CAP = 6.0</code>. Enhanced supports both <code>0x03</code> (combined) and <code>0x02</code> (near-only); <code>MainExec</code> always writes bits <code>0|1</code> together.</td></tr>
+        </tbody>
+      </table></div>
+      </div>
+      <div class="table-card">
       <h3>Flare-layer composition</h3>
       <div class="table-wrap"><table>
         <thead><tr><th>Event IDs</th><th>Native shader stage</th><th>Invocations</th></tr></thead>
@@ -3045,6 +3057,8 @@
       <div class="table-wrap"><table>
         <thead><tr><th>Path</th><th>Shader or boundary</th><th>Established behavior</th></tr></thead>
         <tbody>
+          <tr><td>Depth of field (all 4 branches &amp; presets)</td><td><code>DOF_Scatter*</code>, <code>DOF_0_*</code>, <code>DOF_OnlyNear_*</code></td><td><code>PluginDepthOfField::MainExec</code> (<code>0x1401DD1F0</code>) writes <code>flags</code>: <code>0x08</code> full scatter (<code>g_enableScatterDof</code> or <code>cam+0x100</code> bit 8), <code>0x18</code> limited scatter (<code>QualityType == 1</code>, clamps CoC to <code>3/10</code>), <code>0x00</code> gather, and <code>0x03</code> simplified near + gather far (<code>cam+0x100</code> bit 6). <code>0x01</code> and <code>0x02</code> require an alternate flag writer. Under Enhanced DoF, RenoDX promotes <code>g_enableScatterDof</code> and <code>g_DOFSettings.EnableFilter</code> (leaving user DoF Off intact) and handles all 4 branches at Extra-High quality on D3D12. <a href="render-engine.html#divergences">Render divergences</a> &middot; <a href="render-engine.html#c-plugindepthoffield">DoF reading</a></td></tr>
+          <tr><td>Graphics settings &amp; quality tiers</td><td><code>DOF</code>, <code>PluginToneMap</code>, <code>PluginMotionBlur</code>, <code>PluginFxaa</code>, <code>PluginSsao</code>, <code>PluginSao</code>, <code>EffectSetting</code></td><td>Post Processing, Lighting, Shadows, Effects, AO, and Motion Blur select shader families, pass counts, and atlas/LOD scales at runtime. Cutscenes (<code>scene context != 2</code>) bypass gameplay&#39;s DoF Off setting. <a href="render-engine.html#divergences">Full divergence table</a></td></tr>
           <tr><td>Late color grading</td><td><code>Tonemap 0xE04D1471</code><br><code>ColorCorrection 0xF50444CF</code><br><code>Tonemap_1DLUT 0xC0C26E46</code></td><td>The postfilter plugin's last exec slot draws the late pass before main-view UI: Tonemap with tonemapping on (all captures), ColorCorrection with it off. The <code>_1DLUT</code> variants need a work-buffer flag that every color-correction run sets and nothing leaves cleared, so they can run only before the first color-correction pass. <a href="render-engine.html#c-pluginpostfilter">Executable reading</a></td></tr>
           <tr><td>Bloom reduction</td><td><code>CopyReductionX4 0x72C1D157</code></td><td>The tonemap plugin always reduces with CopyReductionX4, twice. <code>CopyReductionX2</code> is in the shader catalog, but no code in the executable references it.</td></tr>
           <tr><td>Flare sprites</td><td><code>0x93A0C8D8</code></td><td>Depth-tested sprites use a separate scene layer. Native clear retention and owner-qualified composition handle parallel workers.</td></tr>
@@ -3087,7 +3101,7 @@
       <h3>Still open</h3>
       <ul>
         <li><strong>Who records a job's draws.</strong> The probe's hook on <code>RenderPlugin::_Exec</code> (<code>0x1BED80</code>) observes which plugin branches each job, but a job records on a pool thread with no plugin marks, so a second owner such as <code>ALPHA_MODEL</code> in the second primitives pass is still matched. Plugin order and parents are game data, so a patch or scene could reorder them.</li>
-        <li><strong>Paths no capture has taken.</strong> Cutscene depth of field and the gather and near-only paths; tonemapping off (the <code>ColorCorrection</code> late pass); sandstorm and fog weather; the <code>_MD</code> and <code>_NoIR</code> composition variants; the <code>TPPA1</code> and <code>TPPA2</code> reflection traces; night-vision goggles; optical camouflage; the wormhole; the 24-hour ocean.</li>
+        <li><strong>Paths no capture has taken.</strong> Native gather/near-only DoF execution (all four branch flag mappings and CoC formulas are now settled from retail decompile and shader ASMs); tonemapping off (the <code>ColorCorrection</code> late pass); sandstorm and fog weather; the <code>_MD</code> and <code>_NoIR</code> composition variants; the <code>TPPA1</code> and <code>TPPA2</code> reflection traces; night-vision goggles; optical camouflage; the wormhole; the 24-hour ocean.</li>
         <li><strong>Other views.</strong> Only the rain view has been captured. Mirrors, the ocean-wave and water-ripple views, the avatar photo, and the cigarette hologram build their own views, and their order against the main view is unknown.</li>
         <li><strong>Post-processing at output size.</strong> With reconstruction active, bloom, Tonemap, and GammaControl run at the output size on RenoDX's own resources, so the captures do not show which game views those passes replace. A one-frame DevKit snapshot at native size covered that chain.</li>
         <li><strong>Unknown switches.</strong> The writers of the camera flags that gate tonemap, depth of field, and FXAA; the primitive flags that force the second pass; how the effects-quality index maps to the settings menu.</li>

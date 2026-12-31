@@ -79,12 +79,20 @@ The fullscreen lens-flare pair (`SSLensFlare.shdr`, `0x1AC1A5EF` and `0x265053A6
 | 16 | 1 | Copy DoF scene/intermediate | `0x29E24855` / `0x83272BCB` (`CopyRenderBuffer`) | `3840×2160` | Off |
 | 17 | 1 | Compose final DoF | `0xD13AA25C` / `0xFC5542BB` (`DOF_ScatterCompositeFinal`) | `3840×2160` | Off |
 
-### The other three DoF paths (cataloged, uncaptured)
+### All four DoF branches (settled from retail decompile &amp; shader ASMs)
 
-The shader catalog contains two other complete DoF families besides the scatter path; the executable's fourth branch's exact flag-to-shader mapping is not fully traced `[game files]`, `[decompile]`:
+`PluginDepthOfField::MainExec` (`0x1401DD1F0`) fills `parameters[0..8]` at `plugin+0x70`: `[0]` = `coc_scale` (1280-wide px), `[1]` = `focus_z`, `[3..4]` = `camera+0x138/0x13c` (simplified near start &amp; range), `[5..6]` = `max_near/max_far` (`g_nearCocLimitSize` / `g_farCocLimitSize` = `255.0` at `0x1429E538C/90`, clamped to `3.0/10.0` at `0x1429E5394/98` when `QualityType == 1`, or `1000.0` when `isIgnoreDofCameraSetting` sets `plugin+0xa0`), `[8]` = `flags`. Retail adaptive aperture keys (`QualityType == 1`) are `360→2.5`, `300→25.0`, `33→15.0`, `21→3.0` (`0x1429E539C..B8`). `MainExec` always writes bits `0|1` together (`camera+0x100 & 0x40`), so `0x1` and `0x2` require an alternate flag writer `[decompile]`, `[shader]`:
 
-- **Gather / simplified (`DOF_0_*`, 10 PS/VS pairs)**: `DOF_0_BlurLensFarMultiPass` (`0x005A2BF9`), `DOF_0_BlurLensNearMultiPass` (`0x3646EF33`), `DOF_0_BlurRatio_Downsample` (`0x333D6AE8`), `DOF_0_DebugImageBlend` (`0x63C7B1A9`), `DOF_0_ImageBlend` (`0xFEAA226C`), `DOF_0_ImageBlend_NoFrontBokeh` (`0x8CF2B325`), `DOF_0_OnlyNear_ImageBlend` (`0x6D728961`), `DOF_0_UpSample` (`0xCE32B8E9`), `DOF_0_UpSample_Blend` (`0x1D896946`), `DOF_0_UpSample_Blend_Far` (`0x80CC4D2B`) `[game files]`.
-- **Near-only (`DOF_OnlyNear_*`, 5 PS/VS pairs)**: `DOF_OnlyNear_CoCInitialization` (`0x0696F0F9`), `DOF_OnlyNear_NearCoC` (`0xFBD7D684`), `DOF_OnlyNear_SmallBlur` (`0x891143DF`), `DOF_OnlyNear_LargeBlur` (`0x9BD22083`), `DOF_OnlyNear_Composition` (`0xE9E2D20F`) `[game files]`.
+| `flags & 0x1B` | Dispatcher path (`0x1402F1780`) | Reachable from `MainExec`? | CoC formula &amp; shaders |
+|---|---|---|---|
+| `0x08` | Full Scatter (`0x1402F3220`) | Yes (`g_enableScatterDof` or `cam+0x100` bit 8) | Thin-lens `((z - focus_z) / z) * coc_scale`, peak clamp `32.0` (`0x142106D40`). Uses the 199-draw `DOF_Scatter*` chain above. |
+| `0x18` | Limited Scatter (`0x1402F3220`) | Yes (`QualityType == 1`, no scatter override) | Same scatter shaders, CoC clamped to `3/10`, adaptive aperture curve, peak clamp `0`. |
+| `0x00` | Gather (`0x1402F19E0 → 0x1402F1850`) | Yes (`QualityType != 1`, no scatter, bit 6 clear) | `DepthOfFieldBlurRatio` (`0x5EC078C1`): `(z - focus_z) / z`, mapped by `CalcBlendParameter` (`0x1402F1560`), blended via `DOF_0_ImageBlend` (`0xFEAA226C`). |
+| `0x01` | Gather no-front-bokeh (`0x1402F19E0 → 0x1402F1850`) | No (needs bit 0 without bit 1) | Skips near blur in `0x1402F19E0`; blends via `DOF_0_ImageBlend_NoFrontBokeh` (`0x8CF2B325`). |
+| `0x03` | Combined (`0x1402F5740 → 0x1402F19E0 → 0x1402F2FF0`) | Yes (`QualityType != 1`, no scatter, `cam+0x100` bit 6) | Near blur via `DOF_OnlyNear_CoCInitialization` (`0x0696F0F9`): `1 - saturate((z - params[3]) / params[4])`; far via Gather; blended with `DOF_0_OnlyNear_ImageBlend` (`0x6D728961`). |
+| `0x02` | Simplified near-only (`0x1402F5740 → 0x1402F55A0`) | No (needs bit 1 without bit 0) | `Simplified_DoF` (`DOF_OnlyNear_*` 5 PS/VS pairs) blended via `DOF_OnlyNear_Composition` (`0xE9E2D20F`). |
+
+Under RenoDX **Enhanced DoF** (`FxDepthOfFieldType = 1`), `resolution::HookDofMainExec` temporarily promotes `g_enableScatterDof` (`0x142B74EF0`) and `g_DOFSettings.EnableFilter` (`0x142B74F6C`) to `1` while leaving `g_DOFSettings.UserEnable` (`0x142B74F74`) untouched, so lower Post Processing presets still run at Extra-High quality (and cutscenes at `scene context != 2` still run DoF) while gameplay DoF Off is respected. `enhanced.hpp` also bypasses and executes all four branches on D3D12 (including `DOF_OnlyNear_*` linear near CoC math) so non-scatter calls never trip the upscaling fallback. (`DOF_0_DebugImageBlend` `0x63C7B1A9` is created at `DgResources+0x1c` but never bound.) `[decompile]`, `[shader]`
 
 After DoF, the `DRAW2D_SHRINK` half-size child layer (which also carries lens rain droplets `Primitive_TppDroplets` `0x9DCDE1E2` and sprite lens flares such as `Draw2D_TppLensFlare` `0x93A0C8D8`) composites into the scene via `CopyRenderBuffer` (`0x83272BCB`) with blend `(One, SrcAlpha; Zero, SrcAlpha)` `[decompile]`, `[capture]`.
 
@@ -235,7 +243,6 @@ Separate sibling families `Draw2D_TppDamageDirection_ps` (`0xDF4A0F02`) and `Dra
 ## Open questions
 
 - The exact handle-to-bytecode mapping across the four late-filter selector handles (`Tonemap` `0xE04D1471`, `Tonemap_1DLUT` `0xC0C26E46`, `ColorCorrection` `0xF50444CF`, `ColorCorrection_1DLUT` `0xE9FA14C5`) `[decompile]`.
-- Exact flag-to-shader-handle mapping for the fourth branch in `PluginDepthOfField::MainExec` (`0x1401DD1F0`) and `DepthOfFieldDx11::Draw` (`0x1402F1780`) `[decompile]`.
 - Whether all UI models use priority bytes higher than camera filters' `0–10`, and the live blend states and draw order of camera filters, `DamageDirection2`, subtitles, video, iDroid map, `DRAW2D_FRONTMOST`, and Phantom Cigar hologram `[capture]`.
 - Whether any UI model's `CreatePacketBufferForBackBuffer` (`0x141DC1800`) samples the finished scene image `[decompile]`.
 - Which effects, if any, set primitive flag `0x100000` (`PRIMITIVES_UNFILTERED`) during retail gameplay `[capture]`.
