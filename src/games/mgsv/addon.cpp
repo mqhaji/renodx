@@ -121,6 +121,7 @@
 #include "rendering/nrd.hpp"
 #include "rendering/probe_controls.hpp"
 #include "rendering/producer_records.hpp"
+#include "rendering/rain_layer.hpp"
 #include "rendering/scene_copy.hpp"
 #include "rendering/submission.hpp"
 #include "rendering/surface_record.hpp"
@@ -226,6 +227,7 @@ void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   mgsv::reconstruction::dispatch::ResetTemporalState("input swapchain retired");
   mgsv::reconstruction::output_size::Reset();
   mgsv::rendering::submission::CancelJobs();
+  mgsv::rendering::rain_layer::Destroy();
 }
 
 void OnPresent(
@@ -352,6 +354,10 @@ void OnPresent(
       if (mgsv::water::enhanced.exchange(water_enhanced, std::memory_order_acq_rel) && !water_enhanced) {
         mgsv::water::Destroy();
       }
+      static bool rain_layer_recon_was_enabled = false;
+      if (std::exchange(rain_layer_recon_was_enabled, reconstruction_enabled) && !reconstruction_enabled) {
+        mgsv::rendering::rain_layer::Destroy();
+      }
       mgsv::rendering::texture_maps::MakeMissing(queue->get_immediate_command_list());
       mgsv::engine::river_scroll::AdvanceClock();
       // Flowing water's motion vectors and the rain on rivers need the engine's
@@ -367,6 +373,13 @@ void OnPresent(
         if (mgsv::rendering::surface_record::state.image.output != nullptr) {
           const std::array<float, 4> no_water = {};
           reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native())->ClearUnorderedAccessViewFloat(mgsv::rendering::surface_record::state.image.output.Get(), no_water.data());  // NOLINT(performance-no-int-to-ptr)
+        }
+      }
+      {
+        const std::shared_lock rain_lock(mgsv::rendering::rain_layer::state.mutex);
+        if (mgsv::rendering::rain_layer::state.rtv != nullptr) {
+          const std::array<float, 4> no_rain = {};
+          reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native())->ClearRenderTargetView(mgsv::rendering::rain_layer::state.rtv.Get(), no_rain.data());  // NOLINT(performance-no-int-to-ptr)
         }
       }
       mgsv::engine::fxaa::skipped.store(reconstruction_enabled, std::memory_order_relaxed);
@@ -468,6 +481,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   mgsv::lighting::shadows::terrain::Destroy();
   mgsv::rendering::terrain::Destroy();
   mgsv::water::Destroy();
+  mgsv::rendering::rain_layer::Destroy();
   mgsv::rendering::inputs::OnDestroyDevice(device);
   ResetLightingRecords(device);
   mgsv::lighting::indirect::Destroy(device);

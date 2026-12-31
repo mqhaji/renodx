@@ -605,7 +605,9 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       shaders.emplace(hash, renodx::mods::shader::CustomShader{
                                 .crc32 = hash,
                                 .code = shader.code,
-                                .on_draw = &mgsv::effects::liquids::OnLiquidDraw,
+                                .on_draw = [is_rain_streak = shader.is_rain_streak](auto* cmd_list) {
+                                  return mgsv::effects::liquids::OnLiquidDraw(cmd_list, is_rain_streak);
+                                },
                                 .on_drawn = &mgsv::effects::liquids::OnLiquidDrawn,
                             });
     }

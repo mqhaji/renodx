@@ -59,7 +59,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
   }
   const bool succeeded = dx12::Execute(inputs, !resources.initialized, [&](const dx12::Evaluation& evaluation) {
     if (resources.pipeline.state == nullptr) {
-      resources.pipeline.Create(evaluation.device, __mgsv_taa, 5u, 2u, 2u);
+      resources.pipeline.Create(evaluation.device, __mgsv_taa, 6u, 2u, 2u);
       logging::Info("created D3D12 TAA pipeline");
     }
     if (resources.width != inputs.render_width || resources.height != inputs.render_height) {
@@ -83,7 +83,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
         .current_frame_blend = state::GetCurrentFrameBlend(),
         .current_to_previous_clip = inputs.camera.current_to_previous_clip,
     };
-    const UINT first = evaluation.frame->Allocate(7u);
+    const UINT first = evaluation.frame->Allocate(8u);
     // Without history, the resolve reads the current linear input as its
     // history, which seeds it without copying an image.
     auto* previous = (has_history ? resources.history[1u - resources.index].Get() : evaluation.color);
@@ -98,8 +98,18 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     for (UINT index = 0u; index < srvs.size(); ++index) {
       evaluation.device->CreateShaderResourceView(srvs[index], nullptr, evaluation.frame->Cpu(first + index));
     }
-    evaluation.device->CreateUnorderedAccessView(current, nullptr, nullptr, evaluation.frame->Cpu(first + 5u));
-    evaluation.device->CreateUnorderedAccessView(evaluation.output, nullptr, nullptr, evaluation.frame->Cpu(first + 6u));
+    const D3D12_SHADER_RESOURCE_VIEW_DESC rain_null_srv = {
+        .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MipLevels = 1u},
+    };
+    evaluation.device->CreateShaderResourceView(
+        evaluation.rain_layer,
+        (evaluation.rain_layer != nullptr ? nullptr : &rain_null_srv),
+        evaluation.frame->Cpu(first + 5u));
+    evaluation.device->CreateUnorderedAccessView(current, nullptr, nullptr, evaluation.frame->Cpu(first + 6u));
+    evaluation.device->CreateUnorderedAccessView(evaluation.output, nullptr, nullptr, evaluation.frame->Cpu(first + 7u));
     dx12::compute::Transition(evaluation.commands, current, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (has_history) {
       dx12::compute::Transition(evaluation.commands, previous, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

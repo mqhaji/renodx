@@ -113,6 +113,8 @@ inline void Destroy() {
     state.spot_shadows = {};
     state.spot_shadow_records.Reset();
     state.spot_shadow_records_input.Reset();
+    state.particle_spot_shadow_records.Reset();
+    state.particle_spot_shadow_records_input.Reset();
     state.spot_shadow_tiles = {};
     state.spot_shadow_scene = 0u;
     state.spot_shadow_count = 0u;
@@ -341,7 +343,9 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       records_view.Buffer.NumElements = sizeof(no_records) / 16u;
       failed = failed
                || FAILED(device->CreateBuffer(&records, &records_data, state.spot_shadow_records.ReleaseAndGetAddressOf()))
-               || FAILED(device->CreateShaderResourceView(state.spot_shadow_records.Get(), &records_view, state.spot_shadow_records_input.ReleaseAndGetAddressOf()));
+               || FAILED(device->CreateShaderResourceView(state.spot_shadow_records.Get(), &records_view, state.spot_shadow_records_input.ReleaseAndGetAddressOf()))
+               || FAILED(device->CreateBuffer(&records, &records_data, state.particle_spot_shadow_records.ReleaseAndGetAddressOf()))
+               || FAILED(device->CreateShaderResourceView(state.particle_spot_shadow_records.Get(), &records_view, state.particle_spot_shadow_records_input.ReleaseAndGetAddressOf()));
       for (uint32_t tile = 0u; tile < SPOT_SHADOWS && !failed; ++tile) {
         const std::array<uint32_t, 4> index = {tile};
         const D3D11_BUFFER_DESC constants = {.ByteWidth = sizeof(index), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -566,8 +570,10 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     state.visibility[result].input->GetResource(&visibility);
     context->CopyResource(state.particle_visibility.Get(), visibility.Get());
     state.particle_visibility_filled = true;
-    // A tile is good for the frame its light drew in: empty the records, so
-    // a light that stops drawing leaves no shadow behind.
+    // Keep a copy of this frame's spot-shadow records for forward rain draws,
+    // then empty the working buffer so a light that stops drawing leaves no
+    // shadow behind.
+    context->CopyResource(state.particle_spot_shadow_records.Get(), state.spot_shadow_records.Get());
     const std::array<float, SPOT_SHADOWS * SPOT_SHADOW_RECORD_BYTES / 4u> no_records = {};
     context->UpdateSubresource(state.spot_shadow_records.Get(), 0u, nullptr, no_records.data(), 0u, 0u);
 

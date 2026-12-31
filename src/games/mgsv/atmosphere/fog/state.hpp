@@ -149,6 +149,10 @@ struct State {
   rendering::d3d11_resources::Image spot_shadows;
   Microsoft::WRL::ComPtr<ID3D11Buffer> spot_shadow_records;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> spot_shadow_records_input;
+  // Copy of this frame's spot-shadow records kept for forward rain draws,
+  // since spot_shadow_records is cleared right after the fog passes run.
+  Microsoft::WRL::ComPtr<ID3D11Buffer> particle_spot_shadow_records;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> particle_spot_shadow_records_input;
   std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, SPOT_SHADOWS> spot_shadow_tiles;
   uint64_t spot_shadow_scene = 0u;
   UINT spot_shadow_count = 0u;

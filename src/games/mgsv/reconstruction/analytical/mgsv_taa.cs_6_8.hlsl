@@ -13,8 +13,10 @@ Texture2D<float4> previous_history_texture : register(t1);
 Texture2D<float2> velocity_texture : register(t2);
 Texture2D<float4> depth_texture : register(t3);
 Texture2D<float4> motion_debug_texture : register(t4);
+Texture2D<float4> rain_layer_input : register(t5);
 
 SamplerState point_sampler : register(s0);
+SamplerState linear_clamp : register(s1);
 
 groupshared float3 current_tile[100];
 
@@ -331,5 +333,16 @@ float ComputeHistoryBlend(float3 history_color, float3 clip_min, float3 clip_max
   const float safe_alpha = isfinite(raw_current.a) ? raw_current.a : 0.f;
   current_history_output[dispatch_thread_id.xy] = float4(linear_output, safe_alpha);
   const float exposure_scale = (diagnostic_view >= 2.5f ? 1.f : post_scene_exposure_scale);
-  encoded_scene_output[dispatch_thread_id.xy] = float4(EncodeSceneColor(linear_output * exposure_scale), safe_alpha);
+  float3 encoded_color = EncodeSceneColor(linear_output * exposure_scale);
+  if (diagnostic_view < 2.5f) {
+    uint rain_w = 0u, rain_h = 0u;
+    rain_layer_input.GetDimensions(rain_w, rain_h);
+    if (rain_w > 0u && rain_h > 0u) {
+      const float3 rain_encoded = rain_layer_input.SampleLevel(linear_clamp, uv + current_jitter_uv, 0.0f).rgb;
+      if (all(isfinite(rain_encoded))) {
+        encoded_color = min(encoded_color + max(0.f.xxx, rain_encoded), 65504.f);
+      }
+    }
+  }
+  encoded_scene_output[dispatch_thread_id.xy] = float4(encoded_color, safe_alpha);
 }

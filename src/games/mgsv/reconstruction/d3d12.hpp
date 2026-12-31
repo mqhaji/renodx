@@ -37,6 +37,7 @@
 #include "../postprocess/scene_pyramid.hpp"
 #include "../rendering/d3d12_compute.hpp"
 #include "../rendering/d3d12_timing.hpp"
+#include "../rendering/rain_layer.hpp"
 #include "../rendering/surface_record.hpp"
 #include "frame_inputs.hpp"
 #include "logging.hpp"
@@ -71,6 +72,9 @@ struct Runtime {
   InputTexture color;
   InputTexture motion;
   InputTexture depth;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> rain_layer_source;
+  rendering::d3d12_bridge::SharedImage rain_layer_import;
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, rendering::d3d12_bridge::Bridge::MAX_IN_FLIGHT> retained_rain_layer;
   InputTexture motion_debug;
   Microsoft::WRL::ComPtr<ID3D12Resource> exposure;
   compute::Pipeline encode;
@@ -227,6 +231,7 @@ struct Evaluation {
   ID3D12Resource* color;
   ID3D12Resource* motion;
   ID3D12Resource* depth;
+  ID3D12Resource* rain_layer = nullptr;
   ID3D12Resource* motion_debug;
   ID3D12Resource* exposure;
   ID3D12Resource* output;
@@ -235,6 +240,7 @@ struct Evaluation {
   float post_scene_exposure_scale = 1.f;
   bool reset = false;
   bool history_valid = false;
+  bool has_rain_layer = false;
   // GPU timing of this recording, active only on a diagnostic request.
   rendering::d3d12_timing::Scope* timing;
 };
@@ -246,7 +252,8 @@ inline void RecordPostProcess(const Evaluation& evaluation, ID3D12Resource* line
                               UINT output_width, UINT output_height) {
   if (!postprocess::bloom::fft::active.load(std::memory_order_acquire)) return;
   postprocess::scene_pyramid::Record(evaluation.device, evaluation.commands, evaluation.frame,
-                                     linear_output, evaluation.color, output_width, output_height,
+                                     linear_output, evaluation.color, evaluation.rain_layer,
+                                     output_width, output_height,
                                      evaluation.current_jitter_uv, evaluation.post_scene_exposure_scale,
                                      evaluation.timing);
   postprocess::bloom::fft::Record(evaluation.device, evaluation.device11, evaluation.commands, evaluation.frame,
@@ -261,12 +268,19 @@ inline void Encode(const Evaluation& evaluation, ID3D12Resource* linear_output) 
   if (evaluation.timing != nullptr) {
     evaluation.timing->Mark("evaluate");
   }
-  const UINT first = evaluation.frame->Allocate(3u);
+  const UINT first = evaluation.frame->Allocate(4u);
   evaluation.device->CreateShaderResourceView(linear_output, nullptr, evaluation.frame->Cpu(first));
   // Only alpha is read from the shared color input. The game's depth of field
   // reads that alpha, and this avoids a second copy of the scene to keep it.
   evaluation.device->CreateShaderResourceView(evaluation.color, nullptr, evaluation.frame->Cpu(first + 1u));
-  evaluation.device->CreateUnorderedAccessView(evaluation.output, nullptr, nullptr, evaluation.frame->Cpu(first + 2u));
+  const D3D12_SHADER_RESOURCE_VIEW_DESC rain_null_srv = {
+      .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+      .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+      .Texture2D = {.MipLevels = 1u},
+  };
+  evaluation.device->CreateShaderResourceView(evaluation.rain_layer, (evaluation.rain_layer != nullptr ? nullptr : &rain_null_srv), evaluation.frame->Cpu(first + 2u));
+  evaluation.device->CreateUnorderedAccessView(evaluation.output, nullptr, nullptr, evaluation.frame->Cpu(first + 3u));
   runtime.encode.Bind(evaluation.commands, *evaluation.frame, first);
   evaluation.commands->SetComputeRootConstantBufferView(1u, evaluation.constants);
   const auto target = evaluation.output->GetDesc();
@@ -302,7 +316,7 @@ template <typename Record>
         .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE,
     };
     Check(device->CreateBuffer(&description, nullptr, &constants), "Create reconstruction constants");
-    encode.Create(bridge.device12.Get(), __encode_reconstruction, 2u, 1u);
+    encode.Create(bridge.device12.Get(), __encode_reconstruction, 3u, 1u);
     temporal_depth.Create(bridge.device12.Get(), __temporal_depth, 3u, 2u, 1u);
     runtime.prepare = std::move(prepare);
     runtime.constants = std::move(constants);
@@ -319,6 +333,9 @@ template <typename Record>
     runtime.color = std::move(color);
     runtime.motion = std::move(motion);
     runtime.depth = std::move(depth);
+    runtime.rain_layer_source.Reset();
+    runtime.rain_layer_import = {};
+    runtime.retained_rain_layer = {};
     runtime.motion_debug = {};
     runtime.width = width;
     runtime.height = height;
@@ -423,6 +440,30 @@ template <typename Record>
   context->CSSetUnorderedAccessViews(0u, static_cast<UINT>(uavs.size()), uavs.data(), nullptr);
   const std::array<ID3D11ShaderResourceView*, 5> empty = {};
   context->CSSetShaderResources(0u, static_cast<UINT>(empty.size()), empty.data());
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> d3d11_rain_texture;
+  std::shared_ptr<rendering::SharedTexture> rain_allocation;
+  {
+    const std::shared_lock lock(rendering::rain_layer::state.mutex);
+    if (rendering::rain_layer::state.width == width
+        && rendering::rain_layer::state.height == height
+        && rendering::rain_layer::state.active_scene == inputs.camera.scene
+        && rendering::rain_layer::state.texture != nullptr
+        && rendering::rain_layer::state.allocation != nullptr) {
+      d3d11_rain_texture = rendering::rain_layer::state.texture;
+      rain_allocation = rendering::rain_layer::state.allocation;
+    }
+  }
+  const bool has_rain_layer = (d3d11_rain_texture != nullptr);
+  if (has_rain_layer && runtime.rain_layer_source.Get() != d3d11_rain_texture.Get()) {
+    D3D11_TEXTURE2D_DESC rain_desc = {};
+    d3d11_rain_texture->GetDesc(&rain_desc);
+    auto imported = rendering::d3d12_bridge::SharedImage(
+        bridge.device11.Get(), bridge.device12.Get(), d3d11_rain_texture.Get(), rain_desc,
+        D3D11_BIND_SHADER_RESOURCE, rain_allocation.get());
+    if (!imported.direct) throw std::runtime_error("Rain layer was not directly shared");
+    runtime.rain_layer_import = std::move(imported);
+    runtime.rain_layer_source = d3d11_rain_texture;
+  }
   ID3D12Resource* aligned_depth_d3d12 = nullptr;
   rendering::d3d12_bridge::SharedImage aligned_depth_import;
   if (inputs.output.aligned_depth.handle != 0u && inputs.output.aligned_depth_shared != nullptr) {
@@ -483,6 +524,7 @@ template <typename Record>
         };
         dispatch.commands->CopyTextureRegion(&destination, 0u, 0u, 0u, &source, nullptr);
         compute::Transition(dispatch.commands, runtime.exposure.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        runtime.retained_rain_layer[dispatch.slot_index] = (has_rain_layer ? runtime.rain_layer_import.resource : nullptr);
         const Evaluation evaluation = {
             .device = runtime.bridge->device12.Get(),
             .device11 = runtime.bridge->device11.Get(),
@@ -491,6 +533,7 @@ template <typename Record>
             .color = dispatch.input,
             .motion = runtime.motion.shared.resource.Get(),
             .depth = runtime.depth.shared.resource.Get(),
+            .rain_layer = (has_rain_layer ? runtime.rain_layer_import.resource.Get() : nullptr),
             .motion_debug = (analytical ? runtime.motion_debug.shared.resource.Get() : nullptr),
             .exposure = runtime.exposure.Get(),
             .output = dispatch.output,
@@ -499,9 +542,10 @@ template <typename Record>
             .post_scene_exposure_scale = post_scene_exposure_scale,
             .reset = reset,
             .history_valid = (!reset && inputs.camera.camera_reprojection_valid),
+            .has_rain_layer = has_rain_layer,
             .timing = dispatch.timing,
         };
-        for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug}) {
+        for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.rain_layer, evaluation.motion_debug}) {
           if (input != nullptr) {
             compute::Transition(dispatch.commands, input, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
           }
@@ -539,7 +583,7 @@ template <typename Record>
         }
         // Shared resources always return to COMMON before D3D11 resumes.
         compute::Transition(dispatch.commands, dispatch.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-        for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.motion_debug, evaluation.exposure}) {
+        for (auto* input : {evaluation.color, evaluation.motion, evaluation.depth, evaluation.rain_layer, evaluation.motion_debug, evaluation.exposure}) {
           if (input != nullptr) {
             compute::Transition(dispatch.commands, input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
           }
@@ -547,6 +591,9 @@ template <typename Record>
         rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_color", evaluation.color, D3D12_RESOURCE_STATE_COMMON);
         rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_motion", evaluation.motion, D3D12_RESOURCE_STATE_COMMON);
         rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_depth", evaluation.depth, D3D12_RESOURCE_STATE_COMMON);
+        if (evaluation.has_rain_layer) {
+          rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_rain_layer", evaluation.rain_layer, D3D12_RESOURCE_STATE_COMMON);
+        }
         rendering::d3d12_capture::Capture(runtime.bridge->device12.Get(), dispatch.commands, "recon_encoded_output", evaluation.output, D3D12_RESOURCE_STATE_COMMON);
       },
       runtime.color.allocation.get(), inputs.output.shared_texture.get(),

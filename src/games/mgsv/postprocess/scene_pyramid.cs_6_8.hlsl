@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+#include "../shared.h"
+
 // Single-pass SM 6.8 linear HDR scene mip pyramid (1/2, 1/4, 1/8, 1/16) built
 // from Block 2's full-resolution reconstruction output. Reused by near-field
 // optical glare/FFT bloom and upcoming Block 2 post-processing (Depth of Field).
@@ -18,6 +20,7 @@ cbuffer ScenePyramidConstants : register(b0) {
 
 Texture2D<float4> linear_scene : register(t0);
 Texture2D<float4> scene_alpha_input : register(t1);
+Texture2D<float4> rain_layer_input : register(t2);
 SamplerState point_clamp : register(s0);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> out_mip0 : register(u0);
@@ -60,7 +63,16 @@ float3 SampleExposedWithHeadroom(float2 uv) {
       }
     }
   }
-  return SanitizeAndGuardFp16(raw_unexposed * (exposure_scale * headroom));
+  float3 exposed = SanitizeAndGuardFp16(raw_unexposed * (exposure_scale * headroom));
+  uint rain_w = 0u, rain_h = 0u;
+  rain_layer_input.GetDimensions(rain_w, rain_h);
+  if (rain_w > 0u && rain_h > 0u) {
+    const float3 rain_encoded = rain_layer_input.SampleLevel(linear_clamp, uv + jitter_uv, 0.0f).rgb;
+    if (all(isfinite(rain_encoded)) && any(rain_encoded > 1.0e-6f)) {
+      exposed = SanitizeAndGuardFp16(renodx::color::srgb::Decode(renodx::color::srgb::Encode(exposed) + max(0.0f, rain_encoded)));
+    }
+  }
+  return exposed;
 }
 
 [numthreads(64, 1, 1)] void main(
