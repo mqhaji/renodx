@@ -123,7 +123,8 @@ float3 EvaluateLocalLightsOverStep(
     float sigma_t,
     float3 source_scattering,
     float lamp_sharpness,
-    float jitter_y) {
+    float jitter_y,
+    float mist_frac) {
   const uint2 cells = uint2(fog_cells_x, fog_cells_y);
   const float2 tile_fraction = saturate((clip / FOG_CLIP_SCALE) * 0.5 + 0.5);
   const uint2 cell = min(uint2(tile_fraction * float2(cells)), cells - 1u);
@@ -140,6 +141,7 @@ float3 EvaluateLocalLightsOverStep(
   const float3 lamp_forward = omega * max(fog_materials[2].xyz, 0.0);
   const float3 lamp_even = omega * (0.0795774683 * (max(fog_materials[2].xyz, 0.0) * fog_materials[0].y + max(fog_materials[3].w, 0.0)));
   const float3 lamp_rayleigh = omega * AtmospherePhysicalRayleigh(fog_materials[3].xyz);
+  const float3 inv_scat = 1.0 / max(source_scattering, 1.0e-12);
   const float slab_len = max(d1 - d0, 1.0e-4);
   float3 sum = 0.0;
   [loop]
@@ -221,6 +223,19 @@ float3 EvaluateLocalLightsOverStep(
                                    : 0.0795774683 * (1.0 - lobe_sharpness * lobe_sharpness) / ((1.0 - lobe_sharpness * mean_cosine) * (1.0 - lobe_sharpness * mean_cosine));
       const float light_blue = span > 1.0e-3 ? 0.0596831031 * (1.5 + 0.5 * (sines.y * cosines.y - sines.x * cosines.x) / span)
                                              : 0.0596831031 * (1.0 + mean_cosine * mean_cosine);
+      float3 lamp_phase = (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + lamp_rayleigh * light_blue) * inv_scat;
+      if (mist_frac > 0.001) {
+        // Matches fog_local_lights.cs_5_0.hlsl fixed water-droplet lobe (k = 0.78).
+        const float mk = behind ? -0.78 : 0.78;
+        const float2 mh = sqrt((1.0 + mk) / (1.0 - mk)) * sines / max(1.0 + cosines, 1.0e-6);
+        const float mist_lobe = span > 1.0e-3
+                                    ? 0.0795774683 / span
+                                          * (mk * (sines.y / (1.0 - mk * cosines.y) - sines.x / (1.0 - mk * cosines.x))
+                                             + 2.0 * rsqrt(1.0 - mk * mk)
+                                                   * atan((mh.y - mh.x) / (1.0 + mh.x * mh.y)))
+                                    : 0.0795774683 * (1.0 - mk * mk) / ((1.0 - mk * mean_cosine) * (1.0 - mk * mean_cosine));
+        lamp_phase = lerp(lamp_phase, 0.15 * 0.0795774683 + 0.85 * mist_lobe, mist_frac);
+      }
 
       const float3 axis = FogLightVector(index, 5u).xyz;
       const float3 cone = FogLightVector(index, 7u).xyz;
@@ -264,11 +279,11 @@ float3 EvaluateLocalLightsOverStep(
         }
         shares += share * exp(-sigma_t * distance);
       }
-      sum += (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + lamp_rayleigh * light_blue)
+      sum += lamp_phase
              * (FogLightVector(index, 4u).xyz * (shares * asfloat(binned.y)) * (3.14159265359 * FogLightVector(index, 8u).y * fog_scene.m_exposure.z * inverse_square * 0.25));
     }
   }
-  return sum / max(source_scattering, 1.0e-12);
+  return sum;
 }
 
 [numthreads(8, 8, 1)]
@@ -344,7 +359,14 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float ratio = z_max / T_NEAR;
   const float terrain_base = ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u) ? terrain_object.m_localParam[2].y : 0.0;
   const float uneven = GlobalFogUnevenWeight();
-  const bool mist_active = (fog_mist_strength > 0.001) && (MistDiurnalWeight(toward_fog_light) > 0.0);
+  const float3 mist_state = EvaluateMistState(toward_fog_light);
+  const bool mist_active = (mist_state.z > 0.5);
+  FogSource mist_source = (FogSource)0;
+  if (mist_active) {
+    mist_source = AtmosphereWaterMistSource(
+        sky_materials, sky_values,
+        world_dir, toward_beam, beam_irradiance, ground_radiance, fog_scene.m_exposure.z, true);
+  }
   const bool need_noise = (uneven > 0.0) || (mist_active && fog_unevenness > 0.0);
   const float ss_z_near = max(0.25 * t_end_z, 1.0);
   const float ss_z_far = max(0.85 * t_end_z, ss_z_near + 0.5);
@@ -388,9 +410,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float2 noise_bw = need_noise ? SampleFogNoise3D(noise_3d, linear_wrap, world_pos, ds) : float2(0.5, 0.5);
     const float mod = uneven > 0.0 ? max(1.0 + uneven * (1.25 * (noise_bw.x - 0.5) + 0.70 * (noise_bw.y - 0.5)), 0.08) : 1.0;
     const float tau_haze = FogMediumThickness(fog_materials, d0, d1, fog_object.m_localParam[0].y - terrain_base, world_dir.y, fog_height_falloff) * fog_materials[0].x * mod;
-    const float sigma_mist = mist_active ? EvaluateMistExtinction(world_pos, ground_concavity, noise_bw, toward_fog_light) : 0.0;
-    const float tau_step = tau_haze + sigma_mist * ds;
+    const float y_near = fog_object.m_localParam[0].y + world_dir.y * d0;
+    const float y_far = fog_object.m_localParam[0].y + world_dir.y * d1;
+    const float sigma_mist = mist_active ? EvaluateMistExtinction(y_near - ground_concavity.x, y_far - ground_concavity.x, ground_concavity.y, noise_bw, mist_state) : 0.0;
+    const float tau_mist = sigma_mist * ds;
+    const float tau_step = tau_haze + tau_mist;
     if (tau_step <= 1.0e-7) continue;
+    const float mist_frac = saturate(tau_mist / tau_step);
     const float sigma_t = tau_step / ds;
 
     float sun_vis = 1.0;
@@ -408,19 +434,23 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float sky_vis = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, z_mid));
 
     const float ms_vis = lerp(sun_vis, sqrt(max(sun_vis, 0.0)), 0.35);
-    float3 step_source = source.sunlit * (sun_vis * t_self)
-                         + source.sunlit_ms * (ms_vis * sqrt(max(t_self, 0.0)))
-                         + source.skylit * sky_vis;
+    const float3 haze_contrib = source.sunlit * (sun_vis * t_self)
+                                + source.sunlit_ms * (ms_vis * sqrt(max(t_self, 0.0)))
+                                + source.skylit * sky_vis;
+    const float3 mist_contrib = mist_source.sunlit * (sun_vis * t_self)
+                                + mist_source.sunlit_ms * (ms_vis * (1.0 - t_self) * sqrt(max(t_self, 0.0)))
+                                + mist_source.skylit * sky_vis;
+    float3 step_source = lerp(haze_contrib, mist_contrib, mist_frac);
     if (do_local_lights) {
       step_source += EvaluateLocalLightsOverStep(
                          view_dir, ray_len_scale, d0, d1, z0, z1, clip,
-                         pixel_sides, pixel_radius_scale, sigma_t, source.scattering, sharpness, jitter_2d.y)
+                         pixel_sides, pixel_radius_scale, sigma_t, source.scattering, sharpness, jitter_2d.y, mist_frac)
                      * fog_local_lights;
     }
 
     const float step_trans = exp(-tau_step);
     const float slab = accum_trans * (1.0 - step_trans);
-    const float3 step_contrib = step_source * slab;
+    const float3 step_contrib = (step_source + fog_materials[7].xyz * (1.0 - mist_frac)) * slab;
     accum_light += step_contrib;
     const float step_w = dot(step_contrib, float3(0.2126, 0.7152, 0.0722));
     accum_z += z_mid * step_w;
@@ -431,6 +461,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 
   const float reproj_z = (accum_z_weight > 1.0e-7) ? clamp(accum_z / accum_z_weight, T_NEAR, t_end_z) : t_end_z;
   const float reproj_ndc = saturate(fog_scene.m_projectionParam.z / max(reproj_z, T_NEAR) + fog_scene.m_projectionParam.w);
-  near_raw_out[id.xy] = float4(min(max(accum_light + fog_materials[7].xyz * (1.0 - accum_trans), 0.0), 65504.0), saturate(accum_trans));
+  near_raw_out[id.xy] = float4(min(max(accum_light, 0.0), 65504.0), saturate(accum_trans));
   near_depth_out[id.xy] = float4(t_end_z, reproj_ndc, reproj_z, 0.0);
 }

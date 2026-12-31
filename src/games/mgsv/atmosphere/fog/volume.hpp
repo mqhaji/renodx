@@ -470,6 +470,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         .cloudiness = sky_now.cloudiness,
         .beam_share = sky_now.beam_share,
         .location = sky_now.location,
+        .toward_sun = {sky_now.toward_sun[0], sky_now.toward_sun[1], sky_now.toward_sun[2], (sky_now.updates > 0u ? 1.f : 0.f)},
     };
     context->UpdateSubresource(state.pass_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
 

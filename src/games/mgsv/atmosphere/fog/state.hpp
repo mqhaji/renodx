@@ -80,6 +80,7 @@ struct PassConstants {
   float cloudiness = 0.f;
   float beam_share = 1.f;
   uint32_t location = 0u;
+  std::array<float, 4> toward_sun = {0.f, 1.f, 0.f, 0.f};
 };
 inline constexpr uint32_t FLAG_SHADOW_MAPS = 1u;
 inline constexpr uint32_t FLAG_CLOUD_SHADOW = 2u;

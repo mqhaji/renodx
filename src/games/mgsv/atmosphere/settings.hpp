@@ -58,7 +58,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 100.f,
               .label = "Ground / Valley Mist",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "Low-lying mist that pools in valleys and riverbeds, over the sea at Mother Base, and in humid jungle canopy around dawn, dusk, and night, burning off at clear midday. 0% leaves only the global haze.",
+              .tooltip = "Water-droplet boundary-layer mist that pools in concave valleys overnight and at dawn (burning off in dry afternoons), forms a shallow sea-spray layer above Mother Base's ocean, intensifies in clouds and rain, and stays suppressed in sandstorms. 0% leaves only the global haze.",
               .max = 100.f,
               .format = "%.0f%%",
               .parse = [](float value) { return value * 0.01f; },

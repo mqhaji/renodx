@@ -38,6 +38,19 @@ cbuffer FogPass : register(b10) {
   float fog_cloudiness;
   float fog_beam_share;
   uint fog_location;
+  float4 fog_toward_sun;  // xyz: true sun direction (y up, +x east), w: 1 when valid.
+}
+
+// Exact 12-bit packing of (t_self, mist_frac) into R32F estimate.w (integers
+// in [0, 2^24 - 1] are exact IEEE-754 float32 values with no NaN/denorm risk).
+float PackSelfAndMist(float t_self, float mist_frac) {
+  return floor(saturate(t_self) * 4095.0 + 0.5) + floor(saturate(mist_frac) * 4095.0 + 0.5) * 4096.0;
+}
+
+void UnpackSelfAndMist(float packed, out float t_self, out float mist_frac) {
+  const float hi = floor(max(packed, 0.0) * (1.0 / 4096.0));
+  mist_frac = saturate(hi * (1.0 / 4095.0));
+  t_self = saturate((max(packed, 0.0) - hi * 4096.0) * (1.0 / 4095.0));
 }
 
 float FogNearFieldMaxDepth(float slice_scale) {

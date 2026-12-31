@@ -228,4 +228,34 @@ FogSource AtmospherePhysicalFogSource(
   return source;
 }
 
+// Liquid water-droplet boundary-layer mist source (achromatic conservative
+// Mie scattering, omega = 1.0, effective droplet diameter ~8 um). Normalized
+// per unit mist extinction for linear optical-depth mixing with
+// AtmospherePhysicalFogSource in two-species scalar-transmittance RTE.
+FogSource AtmosphereWaterMistSource(
+    float4 sky_materials[8],
+    Texture2D<float4> sky_values,
+    float3 view_dir,
+    float3 toward_beam,
+    float3 beam_irradiance,
+    float3 ground_radiance,
+    float exposure,
+    bool sharp_peak) {
+  const float cosine = dot(toward_beam, view_dir);
+  const float mie_phase = AtmospherePhaseMieHGDraine(cosine, 8.0, sharp_peak);
+  const float ms_phase = AtmospherePhaseHG(cosine, 0.45);
+  const float iso_phase = 0.0795774683;
+
+  const float3 tint = SkyTint(sky_values, sky_materials);
+  const float3 sky_mean = min((sky_values.Load(SKY_VALUES_MEAN).rgb + SKY_FLOOR_COLOR * sky_materials[7].x) * exposure, 65504.0) * tint;
+  const float3 sky_half = (3.0 / 7.0) * sky_mean;
+
+  FogSource mist;
+  mist.sunlit = mie_phase * beam_irradiance;
+  mist.sunlit_ms = 0.5 * lerp(iso_phase, ms_phase, 0.65) * beam_irradiance;
+  mist.skylit = sky_half + 0.5 * ground_radiance;
+  mist.scattering = 1.0;
+  return mist;
+}
+
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_MEDIUM_HLSLI_

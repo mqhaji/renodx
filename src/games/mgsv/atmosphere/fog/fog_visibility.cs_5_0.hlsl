@@ -28,36 +28,44 @@ Texture3D<float2> noise : register(t11);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState less_linear_clamp : register(s1);
 SamplerState linear_wrap : register(s2);
-// x: sun visibility, y: cell optical depth (physical) or optical thickness (legacy), z: sky visibility, w: self-shadow transmittance.
+// x: sun visibility, y: cell optical depth (physical) or optical thickness (legacy), z: sky visibility, w: packed (self-shadow transmittance, mist optical-depth fraction).
 RWTexture2D<float4> estimate : register(u0);
 
 static const uint TAPS = 4u;
 static const float LIGHT_WIDTH = 0.0093;
 
-float FogSlabThickness(float3 ray, float near_depth, float far_depth, float3 toward_sun, out float3 mid_world, out float2 mid_ground, out float mid_sigma) {
+float FogSlabThickness(float3 ray, float near_depth, float far_depth, float3 toward_sun, out float3 mid_world, out float2 mid_ground, out float mid_sigma, out float mist_frac) {
   const float ray_length = length(ray);
   const float d_near = near_depth * ray_length;
   const float d_far = far_depth * ray_length;
   const float ds = max(d_far - d_near, 1.0e-4);
+  const float climb = mul(float4(ray, 0.0), fog_scene.m_view).y / ray_length;
   const float terrain_base = ((fog_flags & FOG_FLAG_TERRAIN_MAP) != 0u) ? terrain_object.m_localParam[2].y : 0.0;
   float thickness = FogMediumThickness(fog_materials, d_near, d_far,
                                        fog_object.m_localParam[0].y - terrain_base,
-                                       mul(float4(ray, 0.0), fog_scene.m_view).y / ray_length, fog_height_falloff);
+                                       climb, fog_height_falloff);
   mid_world = mul(float4(ray * (0.5 * (near_depth + far_depth)), 1.0), fog_scene.m_view).xyz;
   const float uneven = GlobalFogUnevenWeight();
-  const bool mist_active = (fog_mist_strength > 0.001) && (MistDiurnalWeight(toward_sun) > 0.0);
+  const float3 mist_state = EvaluateMistState(toward_sun);
+  const bool mist_active = (mist_state.z > 0.5);
   const bool need_noise = (uneven > 0.0) || (mist_active && fog_unevenness > 0.0);
   mid_ground = mist_active ? SampleTerrainGroundAndConcavity(terrain_heights, linear_clamp, mid_world) : float2(0.0, 0.0);
   const float2 noise_bw = need_noise ? SampleFogNoise3D(noise, linear_wrap, mid_world, ds) : float2(0.5, 0.5);
   if (uneven > 0.0) {
     thickness *= max(1.0 + uneven * (1.25 * (noise_bw.x - 0.5) + 0.70 * (noise_bw.y - 0.5)), 0.08);
   }
-  const float sigma_mist = mist_active ? EvaluateMistExtinction(mid_world, mid_ground, noise_bw, toward_sun) : 0.0;
+  const float y_near = fog_object.m_localParam[0].y + climb * d_near;
+  const float y_far = fog_object.m_localParam[0].y + climb * d_far;
+  const float sigma_mist = mist_active ? EvaluateMistExtinction(y_near - mid_ground.x, y_far - mid_ground.x, mid_ground.y, noise_bw, mist_state) : 0.0;
   if ((fog_flags & FOG_FLAG_PHYSICAL_MEDIUM) != 0u) {
-    const float tau_step = thickness * fog_materials[0].x + sigma_mist * ds;
+    const float tau_haze = thickness * fog_materials[0].x;
+    const float tau_mist = sigma_mist * ds;
+    const float tau_step = tau_haze + tau_mist;
+    mist_frac = (tau_step > 1.0e-7) ? saturate(tau_mist / tau_step) : 0.0;
     mid_sigma = tau_step / ds;
     return tau_step;
   }
+  mist_frac = 0.0;
   thickness += (sigma_mist * ds) / max(fog_materials[0].x, 1.0e-6);
   mid_sigma = (thickness * fog_materials[0].x) / ds;
   return thickness;
@@ -107,10 +115,11 @@ float SunVisibility(float3 view_position) {
   float3 mid_world = 0.0;
   float2 mid_ground = 0.0;
   float mid_sigma = 0.0;
-  const float thickness = FogSlabThickness(FogViewPosition(FogClip((cell + 0.5) / cells), 1.0), near_depth, far_depth, toward_fog_light, mid_world, mid_ground, mid_sigma);
+  float mist_frac = 0.0;
+  const float thickness = FogSlabThickness(FogViewPosition(FogClip((cell + 0.5) / cells), 1.0), near_depth, far_depth, toward_fog_light, mid_world, mid_ground, mid_sigma, mist_frac);
 
   if (fog_shadow_strength <= 0.0) {
-    estimate[id.xy] = float4(1.0, thickness, 1.0, 1.0);
+    estimate[id.xy] = float4(1.0, thickness, 1.0, PackSelfAndMist(1.0, mist_frac));
     return;
   }
 
@@ -244,5 +253,5 @@ float SunVisibility(float3 view_position) {
     const float ss_vis = ScreenSpaceSunVisibility(scene_depth, FogViewPosition(ss_clip, ss_z), toward_sun_view, frac(offset.z + 0.5), depth_w, depth_h);
     lit_avg *= lerp(1.0, ss_vis, fog_shadow_strength);
   }
-  estimate[id.xy] = float4(lit_avg, thickness, sky_lit / float(TAPS), t_self);
+  estimate[id.xy] = float4(lit_avg, thickness, sky_lit / float(TAPS), PackSelfAndMist(t_self, mist_frac));
 }

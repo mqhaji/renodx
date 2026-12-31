@@ -97,6 +97,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
 
   const bool physical = (fog_flags & FOG_FLAG_PHYSICAL_MEDIUM) != 0u && sky_values.Load(SKY_VALUES_DISCS).w > 0.5;
   FogSource source;
+  FogSource mist_source = (FogSource)0;
   float direct = 1.0;
   const float fog_adaptation = fog_exposure > 0.0 ? saturate(fog_exposure / max(fog_scene.m_exposure.z, 1e-20)) : 1.0;
   if (physical) {
@@ -118,6 +119,11 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
     source = AtmospherePhysicalFogSource(
         fog_materials, sky_materials, sky_values,
         world_view, toward_beam, beam_irradiance, ground_radiance, sharpness, fog_scene.m_exposure.z, false);
+    if (fog_mist_strength > 0.001) {
+      mist_source = AtmosphereWaterMistSource(
+          sky_materials, sky_values,
+          world_view, toward_beam, beam_irradiance, ground_radiance, fog_scene.m_exposure.z, false);
+    }
   } else {
     const float cosine = dot(fog_object.m_localParam[1].xyz, world_view);
     source = FogMediumSource(fog_materials, cosine, sharpness);
@@ -132,6 +138,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
   const float debug_scale = max(fog_scene.m_fogParam[1].y * max(fog_post_exposure_scale, 1e-6), 1e-6);
   float3 light = 0.0;
   float3 accumulated_local = 0.0;
+  float3 self_emission = 0.0;
   float reached_scalar = 1.0;
   float3 reached_legacy = 1.0;
   float tau_total = 0.0;
@@ -197,9 +204,14 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
         const float slab = reached_scalar - transmittance;
         const float cell_adaptation = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, FogSliceDepth(float(slice) + 0.5)));
         const float sky_vis = min(sky_lit, cell_adaptation);
-        const float t_self = own_st.z;
+        float t_self = 1.0;
+        float mist_frac = 0.0;
+        UnpackSelfAndMist(own_st.z, t_self, mist_frac);
         const float ms_vis = lerp(lit, sqrt(max(lit, 0.0)), 0.35);
-        light += (source.sunlit * (lit * t_self) + source.sunlit_ms * (ms_vis * sqrt(max(t_self, 0.0))) + source.skylit * sky_vis) * slab;
+        const float3 haze_contrib = source.sunlit * (lit * t_self) + source.sunlit_ms * (ms_vis * sqrt(max(t_self, 0.0))) + source.skylit * sky_vis;
+        const float3 mist_contrib = mist_source.sunlit * (lit * t_self) + mist_source.sunlit_ms * (ms_vis * (1.0 - t_self) * sqrt(max(t_self, 0.0))) + mist_source.skylit * sky_vis;
+        light += lerp(haze_contrib, mist_contrib, mist_frac) * slab;
+        self_emission += fog_materials[7].xyz * (1.0 - mist_frac) * slab;
         accumulated_local += local_source * fog_local_lights / max(source.scattering, 1.0e-12) * slab;
         reached_scalar = transmittance;
       } else {
@@ -211,7 +223,8 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
         accumulated_local += local_source * fog_local_lights / max(source.scattering, 1.0e-6) * slab;
         reached_legacy = passed;
       }
-      float4 result = float4(min(max(light + accumulated_local + fog_materials[7].xyz * (1.0 - transmittance), 0.0) / max(fog_scene.m_fogParam[1].y, 1.0e-6), 65504.0), saturate(transmittance));
+      const float3 total_emission = physical ? self_emission : (fog_materials[7].xyz * (1.0 - transmittance));
+      float4 result = float4(min(max(light + accumulated_local + total_emission, 0.0) / max(fog_scene.m_fogParam[1].y, 1.0e-6), 65504.0), saturate(transmittance));
       if (fog_debug_view == 1u) {
         result = float4(min(lit * 0.3 / debug_scale, 65504.0) * float3(1.0, 1.0, 1.0), 0.25);
       } else if (fog_debug_view == 2u) {

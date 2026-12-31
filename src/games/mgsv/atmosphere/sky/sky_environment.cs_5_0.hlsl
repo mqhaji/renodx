@@ -137,6 +137,7 @@ cbuffer FogPass : register(b10) {
   float fog_cloudiness;
   float fog_beam_share;
   uint fog_location;
+  float4 fog_toward_sun;
 }
 
 cbuffer EnvironmentPass : register(b11) {

@@ -70,10 +70,19 @@ void main(uint3 id: SV_DispatchThreadID) {
   const float3 lamp_forward = physical ? (omega * max(fog_materials[2].xyz, 0.0)) : max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z));
   const float3 lamp_even = physical ? (omega * (0.0795774683 * (max(fog_materials[2].xyz, 0.0) * fog_materials[0].y + max(fog_materials[3].w, 0.0))))
                                     : (0.0795774683 * (max(fog_materials[2].x, max(fog_materials[2].y, fog_materials[2].z)) * fog_materials[0].y + fog_materials[3].w));
-  const float3 lamp_rayleigh = physical ? (omega * AtmospherePhysicalRayleigh(fog_materials[3].xyz)) : fog_materials[3].xyz;
+  const float3 physical_rayleigh = physical ? AtmospherePhysicalRayleigh(fog_materials[3].xyz) : fog_materials[3].xyz;
+  const float3 lamp_rayleigh = physical ? (omega * physical_rayleigh) : fog_materials[3].xyz;
+  const float4 sun_est = sun_estimate[id.xy];
+  float mist_frac = 0.0;
+  if (physical) {
+    float unused_self = 1.0;
+    UnpackSelfAndMist(sun_est.w, unused_self, mist_frac);
+  }
+  const float3 total_scat = max(fog_materials[2].xyz, 0.0) + physical_rayleigh + max(fog_materials[3].w, 0.0);
+  const float sigma_t_haze = max(max(fog_materials[0].x, max(total_scat.r, max(total_scat.g, total_scat.b))), 1.0e-12);
   // What the slab's fog takes from a lamp's light per unit of distance on its
   // way to the ray, as the volume's transmittance counts it.
-  const float lamp_extinction = (physical ? sun_estimate[id.xy].y : (fog_materials[0].x * sun_estimate[id.xy].y)) / max(slab_end - slab_start, 1.0e-6);
+  const float lamp_extinction = (physical ? sun_est.y : (fog_materials[0].x * sun_est.y)) / max(slab_end - slab_start, 1.0e-6);
 
   // 3. The bin's lights. The four points move every frame: the first of them
   // starts at a share of the span's first quarter, and across the cell they
@@ -185,6 +194,20 @@ void main(uint3 id: SV_DispatchThreadID) {
                                  : 0.0795774683 * (1.0 - lobe_sharpness * lobe_sharpness) / ((1.0 - lobe_sharpness * mean_cosine) * (1.0 - lobe_sharpness * mean_cosine));
     const float light_blue = span > 1.0e-3 ? 0.0596831031 * (1.5 + 0.5 * (sines.y * cosines.y - sines.x * cosines.x) / span)
                                            : 0.0596831031 * (1.0 + mean_cosine * mean_cosine);
+    float3 lamp_phase = lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + lamp_rayleigh * light_blue;
+    if (physical && mist_frac > 0.001) {
+      // Closed-form slab-integrated water-droplet forward lobe at fixed k = 0.78
+      // (independent of weather and rain-shelter sharpness).
+      const float mk = behind ? -0.78 : 0.78;
+      const float2 mh = sqrt((1.0 + mk) / (1.0 - mk)) * sines / max(1.0 + cosines, 1.0e-6);
+      const float mist_lobe = span > 1.0e-3
+                                  ? 0.0795774683 / span
+                                        * (mk * (sines.y / (1.0 - mk * cosines.y) - sines.x / (1.0 - mk * cosines.x))
+                                           + 2.0 * rsqrt(1.0 - mk * mk)
+                                                 * atan((mh.y - mh.x) / (1.0 + mh.x * mh.y)))
+                                  : 0.0795774683 * (1.0 - mk * mk) / ((1.0 - mk * mean_cosine) * (1.0 - mk * mean_cosine));
+      lamp_phase = lerp(lamp_phase, sigma_t_haze * (0.15 * 0.0795774683 + 0.85 * mist_lobe), mist_frac);
+    }
 
     // The rest is taken at four angles, one in each quarter of the span, which
     // the falloff weighs alike. Their sines and cosines come from the first
@@ -238,7 +261,7 @@ void main(uint3 id: SV_DispatchThreadID) {
     }
     // The light's constants give its light on a surface facing it as the
     // light shaders count it, which is the light arriving over pi.
-    local_source += (lamp_even + lamp_forward * (1.0 - fog_materials[0].y) * light_lobe + lamp_rayleigh * light_blue)
+    local_source += lamp_phase
                     * (FogLightVector(index, 4u).xyz * (shares * asfloat(binned.y)) * (3.14159265359 * FogLightVector(index, 8u).y * fog_scene.m_exposure.z * inverse_square * 0.25));
   }
   // Kept within half floats: a bright lamp next to the camera can pass them.
