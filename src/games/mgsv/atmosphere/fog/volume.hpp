@@ -24,17 +24,21 @@
 #include <include/reshade.hpp>
 
 #include "../../engine/frame_state.hpp"
+#include "../../engine/render_targets.hpp"
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../lighting/shadows/batch.hpp"
+#include "../../lighting/shadows/noise.hpp"
 #include "../../lighting/shadows/terrain_shadows.hpp"
 #include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
+#include "../../rendering/d3d12_bridge.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
 #include "../../rendering/terrain.hpp"
 #include "../clouds/runtime.hpp"
 #include "../sky/environment.hpp"
+#include "near_field.hpp"
 #include "state.hpp"
 
 // The engine's fog volume, which engine/render_targets.hpp creates with more
@@ -80,52 +84,58 @@ namespace mgsv::atmosphere::fog {
 inline thread_local std::optional<D3D11_VIEWPORT> engine_viewport;
 
 inline void Destroy() {
-  const std::unique_lock lock(state.mutex);
   {
-    const std::unique_lock environment_lock(sky::environment.mutex);
-    sky::environment.fog_constants = {};
+    const std::unique_lock lock(state.mutex);
+    {
+      const std::unique_lock environment_lock(sky::environment.mutex);
+      sky::environment.fog_constants = {};
+    }
+    state.fog_constants = {};
+    state.sun_constants = {};
+    state.engine_volume.Reset();
+    state.rain_cover.Reset();
+    state.shadow_map.Reset();
+    state.cloud_shadow.Reset();
+    state.world_shadow_mask.Reset();
+    state.fog_scenes = {};
+    state.shadow_scenes = {};
+    state.volume.Reset();
+    state.volume_output.Reset();
+    state.estimate = {};
+    state.visibility = {};
+    state.particle_visibility.Reset();
+    state.particle_visibility_input.Reset();
+    state.particle_visibility_filled = false;
+    state.terrain_heights = {};
+    state.light_bins = {};
+    state.local_estimate = {};
+    state.local_light = {};
+    state.spot_shadows = {};
+    state.spot_shadow_records.Reset();
+    state.spot_shadow_records_input.Reset();
+    state.spot_shadow_tiles = {};
+    state.spot_shadow_scene = 0u;
+    state.spot_shadow_count = 0u;
+    state.noise.Reset();
+    state.previous_scene.Reset();
+    state.pass_constants.Reset();
+    state.visibility_shader = {};
+    state.volume_shader = {};
+    state.terrain_heights_shader = {};
+    state.light_bins_shader = {};
+    state.local_lights_shader = {};
+    state.spot_shadow_shader = {};
+    state.noise_init_shader = {};
+    state.linear_clamp.Reset();
+    state.less_linear_clamp.Reset();
+    state.linear_wrap.Reset();
+    state.last_clock_seconds = -1.0;
+    state.accumulated_fog_time = 0.0;
+    state.history = false;
+    state.local_history = false;
+    state.history_cut_generation = 0u;
   }
-  state.fog_constants = {};
-  state.sun_constants = {};
-  state.engine_volume.Reset();
-  state.rain_cover.Reset();
-  state.shadow_map.Reset();
-  state.cloud_shadow.Reset();
-  state.world_shadow_mask.Reset();
-  state.fog_scenes = {};
-  state.shadow_scenes = {};
-  state.volume.Reset();
-  state.volume_output.Reset();
-  state.estimate = {};
-  state.visibility = {};
-  state.particle_visibility.Reset();
-  state.particle_visibility_input.Reset();
-  state.particle_visibility_filled = false;
-  state.terrain_heights = {};
-  state.light_bins = {};
-  state.local_estimate = {};
-  state.local_light = {};
-  state.spot_shadows = {};
-  state.spot_shadow_records.Reset();
-  state.spot_shadow_records_input.Reset();
-  state.spot_shadow_tiles = {};
-  state.spot_shadow_scene = 0u;
-  state.spot_shadow_count = 0u;
-  state.noise.Reset();
-  state.previous_scene.Reset();
-  state.pass_constants.Reset();
-  state.visibility_shader = {};
-  state.volume_shader = {};
-  state.terrain_heights_shader = {};
-  state.light_bins_shader = {};
-  state.local_lights_shader = {};
-  state.spot_shadow_shader = {};
-  state.linear_clamp.Reset();
-  state.less_linear_clamp.Reset();
-  state.linear_wrap.Reset();
-  state.history = false;
-  state.local_history = false;
-  state.history_cut_generation = 0u;
+  near_field::Destroy();
 }
 
 inline bool OnVolumeDraw(reshade::api::command_list* cmd_list, bool fog_material) {
@@ -293,13 +303,14 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       std::span<const uint8_t> embedded;
       rendering::live_shaders::ComputeShader* shader;
     };
-    const std::array<Source, 6> sources = {{
+    const std::array<Source, 7> sources = {{
         {.name = "fog_visibility", .embedded = __fog_visibility, .shader = &state.visibility_shader},
         {.name = "fog_volume", .embedded = __fog_volume, .shader = &state.volume_shader},
         {.name = "fog_terrain_heights", .embedded = __fog_terrain_heights, .shader = &state.terrain_heights_shader},
         {.name = "fog_light_bins", .embedded = __fog_light_bins, .shader = &state.light_bins_shader},
         {.name = "fog_local_lights", .embedded = __fog_local_lights, .shader = &state.local_lights_shader},
         {.name = "fog_spot_shadow", .embedded = __fog_spot_shadow, .shader = &state.spot_shadow_shader},
+        {.name = "fog_noise_init", .embedded = __fog_noise_init, .shader = &state.noise_init_shader},
     }};
     for (const auto& [name, embedded, shader] : sources) {
       rendering::live_shaders::Update(device.Get(), name, embedded, shader);
@@ -338,91 +349,36 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         failed = FAILED(device->CreateBuffer(&constants, &constants_data, state.spot_shadow_tiles[tile].ReleaseAndGetAddressOf()));
       }
 
-      // The noise for uneven fog: a volume that repeats in every direction,
-      // with its smaller copies. Three layers of smooth random values on
-      // lattices of 8, 16 and 32 points a side, the finer ones weaker, then
-      // stretched about a mean of a half.
-      // Kept if something else here fails and this block runs again.
-      if (state.noise == nullptr) {
-        std::vector<float> values(size_t{NOISE_TEXELS} * NOISE_TEXELS * NOISE_TEXELS);
-        double sum = 0.;
-        for (uint32_t z = 0u; z < NOISE_TEXELS; ++z) {
-          for (uint32_t y = 0u; y < NOISE_TEXELS; ++y) {
-            for (uint32_t x = 0u; x < NOISE_TEXELS; ++x) {
-              float value = 0.f;
-              float weight = 4.f / 7.f;
-              for (uint32_t period = 8u; period <= 32u; period *= 2u) {
-                const float scale = static_cast<float>(period) / static_cast<float>(NOISE_TEXELS);
-                const std::array<float, 3> place = {static_cast<float>(x) * scale, static_cast<float>(y) * scale, static_cast<float>(z) * scale};
-                const std::array<uint32_t, 3> corner = {static_cast<uint32_t>(place[0]), static_cast<uint32_t>(place[1]), static_cast<uint32_t>(place[2])};
-                std::array<float, 3> blend = {};
-                for (size_t axis = 0u; axis < blend.size(); ++axis) {
-                  const float fraction = place[axis] - static_cast<float>(corner[axis]);
-                  blend[axis] = fraction * fraction * (3.f - (2.f * fraction));
-                }
-                float layer = 0.f;
-                for (uint32_t offset = 0u; offset < 8u; ++offset) {
-                  // The lattice point's random value: a hash of its place,
-                  // wrapped at the lattice's side so the volume repeats.
-                  uint32_t hash = (((corner[0] + (offset & 1u)) % period) * 73856093u)
-                                  ^ (((corner[1] + ((offset >> 1u) & 1u)) % period) * 19349663u)
-                                  ^ (((corner[2] + (offset >> 2u)) % period) * 83492791u)
-                                  ^ (period * 2654435761u);
-                  hash ^= hash >> 15u;
-                  hash *= 0x2C1B3C6Du;
-                  hash ^= hash >> 12u;
-                  hash *= 0x297A2D39u;
-                  hash ^= hash >> 15u;
-                  layer += (static_cast<float>(hash & 0xFFFFFFu) / 16777215.f)
-                           * ((offset & 1u) != 0u ? blend[0] : 1.f - blend[0])
-                           * (((offset >> 1u) & 1u) != 0u ? blend[1] : 1.f - blend[1])
-                           * ((offset >> 2u) != 0u ? blend[2] : 1.f - blend[2]);
-                }
-                value += layer * weight;
-                weight *= 0.5f;
-              }
-              values[(((size_t{z} * NOISE_TEXELS) + y) * NOISE_TEXELS) + x] = value;
-              sum += value;
-            }
-          }
-        }
-        const auto mean = static_cast<float>(sum / static_cast<double>(values.size()));
-        std::vector<std::vector<uint8_t>> levels;
-        std::vector<D3D11_SUBRESOURCE_DATA> level_data;
-        for (uint32_t side = NOISE_TEXELS; side != 0u; side /= 2u) {
-          auto& level = levels.emplace_back(size_t{side} * side * side);
-          for (size_t texel = 0u; texel < level.size(); ++texel) {
-            level[texel] = static_cast<uint8_t>(std::lround(std::clamp(0.5f + ((values[texel] - mean) * 2.5f), 0.f, 1.f) * 255.f));
-          }
-          level_data.push_back({.pSysMem = level.data(), .SysMemPitch = side, .SysMemSlicePitch = side * side});
-          // The next level's values: each the mean of eight of this level's.
-          const uint32_t half = side / 2u;
-          for (uint32_t z = 0u; z < half; ++z) {
-            for (uint32_t y = 0u; y < half; ++y) {
-              for (uint32_t x = 0u; x < half; ++x) {
-                float total = 0.f;
-                for (uint32_t offset = 0u; offset < 8u; ++offset) {
-                  total += values[(((size_t{(2u * z) + (offset >> 2u)} * side) + (2u * y) + ((offset >> 1u) & 1u)) * side) + (2u * x) + (offset & 1u)];
-                }
-                values[(((size_t{z} * half) + y) * half) + x] = total / 8.f;
-              }
-            }
-          }
-        }
-        const D3D11_TEXTURE3D_DESC noise = {
+      // 128^3 tileable RG8_UNORM Perlin-Worley 3D noise generated once on GPU.
+      if (state.noise == nullptr && state.noise_init_shader.shader != nullptr) {
+        const D3D11_TEXTURE3D_DESC noise_desc = {
             .Width = NOISE_TEXELS,
             .Height = NOISE_TEXELS,
             .Depth = NOISE_TEXELS,
-            .MipLevels = static_cast<UINT>(levels.size()),
-            .Format = DXGI_FORMAT_R8_UNORM,
-            .Usage = D3D11_USAGE_IMMUTABLE,
-            .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+            .MipLevels = 0u,
+            .Format = DXGI_FORMAT_R8G8_UNORM,
+            .Usage = D3D11_USAGE_DEFAULT,
+            .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET,
+            .MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS,
         };
         Microsoft::WRL::ComPtr<ID3D11Texture3D> noise_volume;
-        // Made whatever failed before it, so a later attempt finds it.
-        const bool noise_failed = FAILED(device->CreateTexture3D(&noise, level_data.data(), &noise_volume))
-                                  || FAILED(device->CreateShaderResourceView(noise_volume.Get(), nullptr, state.noise.ReleaseAndGetAddressOf()));
-        failed = failed || noise_failed;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> noise_uav;
+        const bool noise_failed = FAILED(device->CreateTexture3D(&noise_desc, nullptr, &noise_volume))
+                                  || FAILED(device->CreateShaderResourceView(noise_volume.Get(), nullptr, state.noise.ReleaseAndGetAddressOf()))
+                                  || FAILED(device->CreateUnorderedAccessView(noise_volume.Get(), nullptr, &noise_uav));
+        if (noise_failed) {
+          state.noise.Reset();
+          failed = true;
+        } else {
+          const auto saved_noise = rendering::d3d11_compute_state::Capture(immediate);
+          ID3D11UnorderedAccessView* null_uav = nullptr;
+          context->CSSetShader(state.noise_init_shader.shader.Get(), nullptr, 0u);
+          context->CSSetUnorderedAccessViews(0u, 1u, noise_uav.GetAddressOf(), nullptr);
+          context->Dispatch(NOISE_TEXELS / 4u, NOISE_TEXELS / 4u, NOISE_TEXELS / 4u);
+          context->CSSetUnorderedAccessViews(0u, 1u, &null_uav, nullptr);
+          context->GenerateMips(state.noise.Get());
+          rendering::d3d11_compute_state::Restore(immediate, saved_noise);
+        }
       }
       if (failed) {
         static std::atomic_flag reported = {};
@@ -456,11 +412,19 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         reshade::log::message(reshade::log::level::info, "MgsvFog: the main view draws terrain; its shadows reach the fog.");
       }
     }
-    const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
+    const auto frame_state_now = engine::frame_state::Get();
+    const uint64_t cut_generation = frame_state_now.cut_generation;
     if (state.history && state.history_cut_generation != cut_generation) {
       state.history = false;
       state.local_history = false;
     }
+    const double now_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (state.last_clock_seconds >= 0.0 && frame_state_now.pause_mask == 0u) {
+      const double dt = std::clamp(now_seconds - state.last_clock_seconds, 0.0, 0.1);
+      state.accumulated_fog_time = std::fmod(state.accumulated_fog_time + dt, 131072.0);
+    }
+    state.last_clock_seconds = now_seconds;
+    const auto sky_now = engine::sky_state::Get();
     sky::BoundViews sky_tables;
     if (sky::enhanced.load(std::memory_order_acquire)) {
       const std::shared_lock sky_lock(sky::published.mutex);
@@ -494,11 +458,14 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         .cells_x = description.Width / 32u,
         .cells_y = description.Height / 4u,
         .height_falloff = state.controls.height_falloff,
-        // Wrapped where a float still counts hundredths of a second.
-        .time = static_cast<float>(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 131072.)),
+        .time = static_cast<float>(state.accumulated_fog_time),
         .unevenness = state.controls.unevenness,
         .fog_exposure = engine::sky_state::FogExposure(),
-        .post_exposure_scale = scene_exposure.active && scene_exposure.post_scale > 0.f ? scene_exposure.post_scale : 1.f,
+        .post_exposure_scale = (scene_exposure.active && scene_exposure.post_scale > 0.f ? scene_exposure.post_scale : 1.f),
+        .mist_strength = state.controls.mist_strength,
+        .cloudiness = sky_now.cloudiness,
+        .beam_share = sky_now.beam_share,
+        .location = sky_now.location,
     };
     context->UpdateSubresource(state.pass_constants.Get(), 0u, nullptr, &constants, 0u, 0u);
 
@@ -539,9 +506,13 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       terrain_shadow_views = lighting::shadows::terrain::EnsureForFog(
           immediate, scene, shadow_maps ? state.sun_constants[0].Get() : nullptr, shadow_maps ? state.sun_constants[1].Get() : nullptr, terrain_inputs);
     }
+    const auto fast_noise_view = lighting::shadows::GetNoiseView(immediate->get_device());
+    const auto cloud_shadow_view = clouds::GetShadowMap();
+    const auto frame_images = engine::render_targets::ReadFrameImages();
+    const auto& depth_img = frame_images[static_cast<size_t>(engine::render_targets::FrameTarget::DEPTH)];
     run(state.visibility_shader.shader.Get(),
-        {state.shadow_map.Get(), state.cloud_shadow.Get(), clouds::GetShadowMap().Get(), nullptr, state.rain_cover.Get(), state.world_shadow_mask.Get(), terrain_shadow_views[0].Get(),
-         state.terrain_heights.input.Get(), terrain_shadow_views[1].Get(), terrain_shadow_views[2].Get(), nullptr, state.noise.Get()},
+        {state.shadow_map.Get(), state.cloud_shadow.Get(), cloud_shadow_view.Get(), depth_img.shader_view.Get(), nullptr, state.world_shadow_mask.Get(), terrain_shadow_views[0].Get(),
+         state.terrain_heights.input.Get(), terrain_shadow_views[1].Get(), terrain_shadow_views[2].Get(), fast_noise_view.Get(), state.noise.Get()},
         {state.estimate.output.Get()}, description.Width, description.Height);
     if (lights != nullptr) {
       // One thread per bin: the bins along x and those along depth side by
@@ -556,11 +527,40 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     }
     // One thread per screen column: fused temporal history blend and front-to-back integration.
     run(state.volume_shader.shader.Get(),
-        {nullptr, nullptr, state.visibility[1u - result].input.Get(), state.estimate.input.Get(), state.rain_cover.Get(),
+        {nullptr, cloud_shadow_view.Get(), state.visibility[1u - result].input.Get(), state.estimate.input.Get(), state.rain_cover.Get(),
          lights != nullptr ? state.local_estimate.input.Get() : nullptr, lights != nullptr ? state.local_light[1u - result].input.Get() : nullptr,
          nullptr, nullptr, sky_tables[3].Get(), sky_level.Get()},
         {state.volume_output.Get(), state.visibility[result].output.Get(), lights != nullptr ? state.local_light[result].output.Get() : nullptr},
         description.Width / 32u, description.Height / 4u);
+    if (near_field::enabled.load(std::memory_order_acquire) && physical_medium) {
+      if (depth_img.texture != nullptr && depth_img.shader_view != nullptr) {
+        D3D11_TEXTURE2D_DESC depth_desc = {};
+        depth_img.texture->GetDesc(&depth_desc);
+        auto& bridge = rendering::d3d12_bridge::Get(device.Get());
+        const std::array<ID3D11ShaderResourceView*, 19> near_inputs = {
+            state.shadow_map.Get(),
+            state.cloud_shadow.Get(),
+            cloud_shadow_view.Get(),
+            nullptr,
+            state.rain_cover.Get(),
+            state.world_shadow_mask.Get(),
+            terrain_shadow_views[0].Get(),
+            lights.Get(),
+            terrain_shadow_views[1].Get(),
+            state.spot_shadow_records_input.Get(),
+            fast_noise_view.Get(),
+            state.noise.Get(),
+            state.terrain_heights.input.Get(),
+            terrain_shadow_views[2].Get(),
+            depth_img.shader_view.Get(),
+            sky_tables[3].Get(),
+            sky_level.Get(),
+            lights != nullptr ? state.light_bins.input.Get() : nullptr,
+            lights != nullptr ? state.spot_shadows.input.Get() : nullptr,
+        };
+        near_field::RunMarchD3D11(device.Get(), context, &bridge, scene, depth_desc.Width, depth_desc.Height, near_inputs, cut_generation);
+      }
+    }
     // The particle ports' copy of this frame's visibility.
     Microsoft::WRL::ComPtr<ID3D11Resource> visibility;
     state.visibility[result].input->GetResource(&visibility);

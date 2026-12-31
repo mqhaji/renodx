@@ -33,6 +33,21 @@ float CloudShadowWorld(Texture2D<float> shadow_map, SamplerState linear_wrap, fl
   return shadow_map.SampleLevel(linear_wrap, passed / CLOUD_SHADOW_REPEAT, 0.0) / mean;
 }
 
+float CloudShadowMean(Texture2D<float> shadow_map) {
+  return shadow_map.Load(int3(0, 0, CLOUD_SHADOW_MEAN_MIP));
+}
+
+// Raw un-normalized cloud transmittance [0.35, 1.0] (1.0 without a map).
+float CloudShadowRaw(Texture2D<float> shadow_map, SamplerState linear_wrap, float3 view_position, float4x4 view_to_world, float3 view_toward_light) {
+  const float mean = CloudShadowMean(shadow_map);
+  if (mean <= 0.0) return 1.0;
+  const float3 eye = mul(float4(0.0, 0.0, 0.0, 1.0), view_to_world).xyz;
+  const float3 from_eye = mul(float4(view_position, 0.0), view_to_world).xyz;
+  const float3 toward_light = normalize(mul(float4(view_toward_light, 0.0), view_to_world).xyz);
+  const float2 passed = eye.xz + from_eye.xz - toward_light.xz * (from_eye.y / max(toward_light.y, 0.05));
+  return shadow_map.SampleLevel(linear_wrap, passed / CLOUD_SHADOW_REPEAT, 0.0);
+}
+
 // The same with the place and the direction toward the light in view space;
 // view_to_world is the scene constants' m_view.
 float CloudShadow(Texture2D<float> shadow_map, SamplerState linear_wrap, float3 view_position, float4x4 view_to_world, float3 view_toward_light) {

@@ -249,6 +249,7 @@ void OnPresent(
   bool bloom_fft = false;
   bool bloom_disabled = false;
   bool d3d12_shaders = false;
+  bool near_field_active = false;
   mgsv::atmosphere::fog::Controls fog_controls;
   bool selected_present = false;
   uint32_t shadow_noise_frame = 0u;
@@ -269,8 +270,10 @@ void OnPresent(
                 && shader_injection.bloom_strength > 0.f && reconstruction_enabled
                 && shader_injection.d3d12_shaders_available >= 0.5f;
     bloom_disabled = !renodx::utils::settings::IsPresetOff() && shader_injection.bloom_strength <= 0.f;
-    fog_volumetric = shader_injection.fog_mode >= 0.5f;
-    sky_enhanced = shader_injection.sky_mode >= 0.5f;
+    const bool atmosphere_enhanced = shader_injection.atmosphere_mode >= 0.5f;
+    fog_volumetric = atmosphere_enhanced;
+    sky_enhanced = atmosphere_enhanced;
+    near_field_active = fog_volumetric && lighting_enabled && shader_injection.fog_near_field >= 0.5f;
     // The host side of CUSTOM_MGSV_ENHANCED_WATER in shared.h.
     water_enhanced = shader_injection.water_mode >= 0.5f && shader_injection.tone_map_type != 0.f;
     // Likewise of CUSTOM_ENHANCED_FIRE.
@@ -286,10 +289,12 @@ void OnPresent(
     fog_controls = {
         .shadow_strength = shader_injection.fog_shadow_strength,
         .terrain_shadows = shader_injection.fog_terrain_shadows >= 0.5f,
-        .debug_view = static_cast<uint32_t>(shader_injection.fog_debug_view),
+        .debug_view = static_cast<uint32_t>(shader_injection.atmosphere_debug_view),
         .local_lights = (shader_injection.shadows_mode >= 0.5f ? shader_injection.fog_local_lights : 0.f),
         .height_falloff = shader_injection.fog_height_falloff / mgsv::atmosphere::fog::HAZE_SCALE_HEIGHT,
+        .mist_strength = shader_injection.fog_mist_strength,
         .unevenness = shader_injection.fog_unevenness,
+        .near_field = near_field_active,
     };
   }
   {
@@ -318,6 +323,9 @@ void OnPresent(
       // images they kept, and clears the history.
       if (mgsv::atmosphere::fog::volumetric.exchange(fog_volumetric, std::memory_order_acq_rel) && !fog_volumetric) {
         mgsv::atmosphere::fog::Destroy();
+      }
+      if (mgsv::atmosphere::fog::near_field::enabled.exchange(near_field_active, std::memory_order_acq_rel) && !near_field_active) {
+        mgsv::atmosphere::fog::near_field::Destroy();
       }
       {
         const std::unique_lock fog_lock(mgsv::atmosphere::fog::state.mutex);
@@ -403,6 +411,7 @@ void OnPresent(
   }
   if (selected_present) {
     const std::unique_lock settings_lock(renodx::utils::mutex::global_mutex);
+    shader_injection.fog_near_field_active = (near_field_active ? 1.f : 0.f);
     shader_injection.shadow_noise_frame = static_cast<float>(shadow_noise_frame & 31u);
     shader_injection.sun_beam_share = sun_beam_share;
     shader_injection.frame_generation = static_cast<float>(std::max(mgsv::presentation::presented_frames.load(std::memory_order_relaxed), 1u));

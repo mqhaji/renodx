@@ -115,9 +115,26 @@ void main(
   color *= float3(materials[0].w, materials[4].w, materials[6].w);
 #endif
 
-  // Mod edit: a smooth read.
+  // Mod edit: a smooth read, stitched with near-field volumetric shafts when t16..t17 are bound.
   const float4 fog = ReadFurthestFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, true);
-  color = ApplyFurthestFog(color, fog, view.y, materials[1].w, materials[5].w, materials[6].x, materials[6].y);
+  uint near_w = 0u, near_h = 0u;
+  near_fog_resolved.GetDimensions(near_w, near_h);
+  if (near_w > 0u && near_h > 0u && CUSTOM_FOG_NEAR_FIELD_ACTIVE) {
+    const float z_max = FogNearFieldMaxDepthRead(g_psScene.m_fogParam[1].x);
+    const float2 sky_uv = pixel / g_psSystem.m_renderInfo.xy;
+    const float4 near_f = SampleNearFieldFog(near_fog_resolved, near_fog_depth, g_samplerLinear_Clamp, sky_uv, z_max, true, z_max);
+    if (CUSTOM_ATMOSPHERE_DEBUG_VIEW == 4.0) {
+      color = near_f.rgb;
+    } else {
+      const float fog_height = saturate((view.y - 1.0) * materials[6].y);
+      const float fog_amount = materials[1].w + materials[5].w * ((materials[6].x * fog_height + fog_height) / (materials[6].x * fog_height + 1.0));
+      const float4 vol_z0 = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, z_max, g_psScene.m_fogParam[1].xy, true);
+      const float4 stitched = StitchNearAndFarFog(near_f, fog, vol_z0, fog_amount);
+      color = color * stitched.a + stitched.rgb;
+    }
+  } else {
+    color = ApplyFurthestFog(color, fog, view.y, materials[1].w, materials[5].w, materials[6].x, materials[6].y);
+  }
 
   // Mod edit: the game's 8x8 dither is kept only without temporal reconstruction,
   // which would take its fixed pattern for detail. The target is float, so nothing

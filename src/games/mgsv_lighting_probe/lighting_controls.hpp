@@ -31,12 +31,15 @@ inline constexpr std::array SETTING_KEYS = {
     "FxTemporalReconstructionMode",
     "FxUpscalingQuality",
     "FxDlssModel",
-    "AtmosphereFogMode",
+    "AtmosphereMode",
     "AtmosphereFogShadowStrength",
     "AtmosphereFogHeightFalloff",
+    "AtmosphereFogMistStrength",
     "AtmosphereFogUnevenness",
     "AtmosphereFogLocalLights",
     "AtmosphereFogTerrainShadows",
+    "AtmosphereFogNearField",
+    "AtmosphereDebugView",
 };
 
 inline void RequestDredOnAttach() {

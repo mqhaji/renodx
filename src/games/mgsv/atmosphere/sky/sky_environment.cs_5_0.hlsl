@@ -132,6 +132,11 @@ cbuffer FogPass : register(b10) {
   float fog_time;
   float fog_unevenness;
   float fog_exposure;
+  float fog_post_exposure_scale;
+  float fog_mist_strength;
+  float fog_cloudiness;
+  float fog_beam_share;
+  uint fog_location;
 }
 
 cbuffer EnvironmentPass : register(b11) {
@@ -231,7 +236,7 @@ float4 FarFog(float3 direction) {
                                  * (sky_mean + (has_sun ? sun_light_color.rgb * m_exposure.z * saturate(toward_sun.y) : 0.0));
   const FogSource source = AtmospherePhysicalFogSource(
       fog_materials, sky_materials, sky_values,
-      direction, toward_sun, beam_irradiance, ground_radiance, fog_materials[2].w, m_exposure.z);
+      direction, toward_sun, beam_irradiance, ground_radiance, fog_materials[2].w, m_exposure.z, false);
   const float lights_match = AtmosphereLightsMatch((fog_flags & 1u) != 0u, fog_object_rows[10].xyz, toward_sun);
   const float from_maps = fog_shadow_strength * lights_match;
   if (!(m_fogParam[1].x > 1.0e-6)) return float4(0.0, 0.0, 0.0, 1.0);
@@ -246,7 +251,7 @@ float4 FarFog(float3 direction) {
     thickness += FogMediumThickness(fog_materials, near, far, m_eyepos.y - terrain_object_rows[11].y, direction.y, fog_height_falloff);
     const float passed = exp(-thickness * fog_materials[0].x);
     const float lit = lerp(1.0, CloudShadowWorld(cloud_shadow_map, linear_wrap, m_eyepos.xyz, direction * (0.5 * (near + far)), toward_sun), from_maps);
-    light += (source.sunlit * lit + source.skylit) * (reached - passed);
+    light += (source.sunlit * lit + source.sunlit_ms * lerp(1.0, lit, 0.5) + source.skylit) * (reached - passed);
     reached = passed;
     near = far;
   }

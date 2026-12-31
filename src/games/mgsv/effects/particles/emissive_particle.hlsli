@@ -124,11 +124,16 @@ ParticleOutput main(ParticleInput input) {
   if (CUSTOM_ENHANCED_FIRE && !enhanced && fire.w != SHAFT_MATERIAL_MARK) particle.rgb = LimitBlueToBlackBody(particle.rgb);
 #ifdef VOLUMETRIC_FOG
   if (fire.w == SHAFT_MATERIAL_MARK) {
-    particle.rgb *= saturate(CUSTOM_MGSV_SUN_BEAM_SHARE);
-    uint vis_w = 0u, vis_h = 0u;
-    fog_particle_visibility.GetDimensions(vis_w, vis_h);
-    if (vis_w > 0u) {
-      particle.rgb *= FogParticleSunVisibility(input.position.xy, input.params.z, g_psSystem.m_renderInfo.xy, g_psScene.m_fogParam[1].x, g_samplerLinear_Clamp);
+    if (CUSTOM_FOG_NEAR_FIELD_ACTIVE) {
+      particle.rgb = 0.0;
+      particle.a = 0.0;
+    } else {
+      particle.rgb *= saturate(CUSTOM_MGSV_SUN_BEAM_SHARE);
+      uint vis_w = 0u, vis_h = 0u;
+      fog_particle_visibility.GetDimensions(vis_w, vis_h);
+      if (vis_w > 0u) {
+        particle.rgb *= FogParticleSunVisibility(input.position.xy, input.params.z, g_psSystem.m_renderInfo.xy, g_psScene.m_fogParam[1].x, g_samplerLinear_Clamp);
+      }
     }
   }
 #endif

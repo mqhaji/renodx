@@ -83,19 +83,20 @@ struct ShaderInjectData {
   float diffuse_noise_frame;         // Selects the IS-FAST layer; does not say whether history is valid.
 
   // Atmosphere and water.
-  float fog_mode;             // 0 = Vanilla, 1 = Enhanced.
-  float fog_shadow_strength;  // 0 to 1.
-  float fog_height_falloff;   // 0 to 1.
-  float fog_unevenness;       // 0 to 1.
-  float fog_local_lights;     // 0 to 1.
-  float fog_terrain_shadows;  // 0 = Off, 1 = On.
-  float fog_debug_view;       // 0 = Off, 1 = Shadows, 2 = Local Lights.
-  float sky_mode;             // 0 = Vanilla, 1 = Enhanced.
-  float sky_debug_view;       // 0 = Off, 1 = Environment Map. Read by the sky draw.
-  float water_mode;           // 0 = Vanilla, 1 = Enhanced.
-  float water_debug_view;     // 0 = Off, 1 = Reflections, 2 = Panorama, 3 = Caustics.
-  float sun_beam_share;       // The share of the sun's or moon's light surfaces get (engine/sky_state.hpp), set once per Present.
-  float water_caustics;       // 0 to 1.
+  float atmosphere_mode;        // 0 = Vanilla, 1 = Enhanced (unifies Sky, Clouds, and Fog).
+  float fog_shadow_strength;    // 0 to 1.
+  float fog_height_falloff;     // 0 to 1.
+  float fog_mist_strength;      // 0 to 1.
+  float fog_unevenness;         // 0 to 1.
+  float fog_local_lights;       // 0 to 1.
+  float fog_terrain_shadows;    // 0 = Off, 1 = On.
+  float fog_near_field;         // 0 = Off, 1 = On (requires Global Illumination Enhanced).
+  float fog_near_field_active;  // Host-set: 1 when near-field volumetric raymarch is active.
+  float atmosphere_debug_view;  // 0 = Off, 1 = Sun Shadows, 2 = Local Lights, 3 = Sky Visibility, 4 = Near-Field Shafts, 5 = Sky Environment Map.
+  float water_mode;             // 0 = Vanilla, 1 = Enhanced.
+  float water_debug_view;       // 0 = Off, 1 = Reflections, 2 = Panorama, 3 = Caustics.
+  float sun_beam_share;         // The share of the sun's or moon's light surfaces get (engine/sky_state.hpp), set once per Present.
+  float water_caustics;         // 0 to 1.
 
   // Post-scene exposure (engine/exposure.hpp), set once per Present.
   float post_scene_exposure_scale;  // true_exposure / SCENE_SCALE; 1 while off.
@@ -128,15 +129,16 @@ cbuffer RenoDXSettings : register(b13) {
 #define RENODX_COLOR_GRADE_STRENGTH          shader_injection.scene_grade_strength
 #define RENODX_COLOR_GRADE_SCALING           shader_injection.scene_grade_scaling
 
-#define CUSTOM_BLOOM_TYPE           shader_injection.bloom_type
-#define CUSTOM_BLOOM_STRENGTH       shader_injection.bloom_strength
-#define CUSTOM_FILM_GRAIN_RANDOM    shader_injection.film_grain_random
-#define CUSTOM_FILM_GRAIN_STRENGTH  shader_injection.film_grain_strength
-#define CUSTOM_DITHER_STRENGTH      shader_injection.dither_strength
-#define CUSTOM_MOTION_BLUR_STRENGTH shader_injection.motion_blur_strength
-#define CUSTOM_FRAME_GENERATION     shader_injection.frame_generation
-#define CUSTOM_RECONSTRUCTION_MODE  shader_injection.reconstruction_mode
-#define CUSTOM_SKY_DEBUG_VIEW       shader_injection.sky_debug_view
+#define CUSTOM_BLOOM_TYPE            shader_injection.bloom_type
+#define CUSTOM_BLOOM_STRENGTH        shader_injection.bloom_strength
+#define CUSTOM_FILM_GRAIN_RANDOM     shader_injection.film_grain_random
+#define CUSTOM_FILM_GRAIN_STRENGTH   shader_injection.film_grain_strength
+#define CUSTOM_DITHER_STRENGTH       shader_injection.dither_strength
+#define CUSTOM_MOTION_BLUR_STRENGTH  shader_injection.motion_blur_strength
+#define CUSTOM_FRAME_GENERATION      shader_injection.frame_generation
+#define CUSTOM_RECONSTRUCTION_MODE   shader_injection.reconstruction_mode
+#define CUSTOM_ATMOSPHERE_DEBUG_VIEW shader_injection.atmosphere_debug_view
+#define CUSTOM_FOG_NEAR_FIELD_ACTIVE (shader_injection.fog_near_field_active >= 0.5)
 
 // Under the Vanilla tone mapper particles draw over an image with the game's tone curve.
 #define CUSTOM_ENHANCED_FIRE (shader_injection.fire_mode >= 0.5 && RENODX_TONE_MAP_TYPE != 0.0)

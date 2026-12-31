@@ -35,7 +35,9 @@ struct Controls {
   float local_lights = 1.f;
   // The share of the fog lost per unit of height.
   float height_falloff = 0.f;
+  float mist_strength = 1.f;
   float unevenness = 1.f;
+  bool near_field = true;
 };
 
 // The pixel-stage constants kept from two draws, by register. The fog draw:
@@ -59,7 +61,8 @@ inline constexpr UINT BIN_CELLS = 8u;
 inline constexpr UINT BIN_SLICES = 4u;
 inline constexpr UINT BIN_LIGHTS = 12u;
 
-// The passes' constants (FogPass in fog_medium.hlsli).
+// The passes' constants (FogPass in fog_medium.hlsli). Must stay byte-identical
+// to FogPass in fog_medium.hlsli and sky_environment.cs_5_0.hlsl.
 struct PassConstants {
   uint32_t frame = 0u;
   uint32_t flags = 0u;
@@ -73,6 +76,10 @@ struct PassConstants {
   float unevenness = 1.f;
   float fog_exposure = 0.f;
   float post_exposure_scale = 1.f;
+  float mist_strength = 1.f;
+  float cloudiness = 0.f;
+  float beam_share = 1.f;
+  uint32_t location = 0u;
 };
 inline constexpr uint32_t FLAG_SHADOW_MAPS = 1u;
 inline constexpr uint32_t FLAG_CLOUD_SHADOW = 2u;
@@ -91,8 +98,8 @@ inline constexpr UINT SPOT_SHADOWS = 16u;
 inline constexpr UINT SPOT_SHADOW_TILES = 4u;
 inline constexpr UINT SPOT_SHADOW_TEXELS = 512u;
 inline constexpr UINT SPOT_SHADOW_RECORD_BYTES = 80u;
-// The noise that makes thick fog uneven: its side in texels.
-inline constexpr UINT NOISE_TEXELS = 64u;
+// The noise that makes thick fog and mist uneven: its side in texels.
+inline constexpr UINT NOISE_TEXELS = 128u;
 // Haze thins to 1/e over about this many units of height (the lower
 // atmosphere's dust and moisture do over 1 to 2 km). Fog Height Falloff at
 // 100% uses it.
@@ -154,11 +161,14 @@ struct State {
   rendering::live_shaders::ComputeShader light_bins_shader;
   rendering::live_shaders::ComputeShader local_lights_shader;
   rendering::live_shaders::ComputeShader spot_shadow_shader;
+  rendering::live_shaders::ComputeShader noise_init_shader;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> less_linear_clamp;
   Microsoft::WRL::ComPtr<ID3D11SamplerState> linear_wrap;
   uint32_t frame = 0u;
   uint64_t history_cut_generation = 0u;
+  double last_clock_seconds = -1.0;
+  double accumulated_fog_time = 0.0;
   bool history = false;
   // Whether the last frame's passes blended the local lights.
   bool local_history = false;

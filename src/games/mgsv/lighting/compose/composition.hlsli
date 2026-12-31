@@ -110,8 +110,26 @@ void main(float4 position : SV_Position0,
   const float transmission = 1.0 - saturate(fog);
   light = (g_psScene.m_fogColor.xyz - light) * fog + light;
 #else
-  // Mod edit: a cubic read, where the mod has enlarged the volume (fog_read.hlsli).
-  const float4 fog = ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position.xy, view_position.z, g_psScene.m_fogParam[1].xy, true);
+  // Mod edit: stitch crisp near-field volumetric shafts [0, z_max] seamlessly
+  // to the Tier A froxel volume [z_max, view_z] when active; otherwise cubic read.
+  uint near_w = 0u, near_h = 0u;
+  near_fog_resolved.GetDimensions(near_w, near_h);
+  float4 fog;
+  if (near_w > 0u && near_h > 0u && CUSTOM_FOG_NEAR_FIELD_ACTIVE) {
+    const float z_max = FogNearFieldMaxDepthRead(g_psScene.m_fogParam[1].x);
+    const float4 near_f = SampleNearFieldFog(near_fog_resolved, near_fog_depth, g_samplerLinear_Clamp, uv, view_position.z, false, z_max);
+    if (CUSTOM_ATMOSPHERE_DEBUG_VIEW == 4.0) {
+      fog = float4(near_f.rgb, 0.25);
+    } else if (view_position.z <= z_max) {
+      fog = near_f;
+    } else {
+      const float4 vol_z = ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position.xy, view_position.z, g_psScene.m_fogParam[1].xy, true);
+      const float4 vol_z0 = ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position.xy, z_max, g_psScene.m_fogParam[1].xy, true);
+      fog = StitchNearAndFarFog(near_f, vol_z, vol_z0, 1.0);
+    }
+  } else {
+    fog = ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position.xy, view_position.z, g_psScene.m_fogParam[1].xy, true);
+  }
   const float transmission = saturate(fog.w);
   light = light * fog.w + fog.xyz;
 #endif

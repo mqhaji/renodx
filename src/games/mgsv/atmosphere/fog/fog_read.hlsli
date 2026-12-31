@@ -97,4 +97,59 @@ float3 ApplyFurthestFog(float3 color, float4 fog, float view_height, float least
   return color * fog.a + fog.rgb;
 }
 
+// Near-field raymarch depth ceiling, shared with fog_medium.hlsli without binding b10.
+float FogNearFieldMaxDepthRead(float slice_scale) {
+  return min(140.0, 0.9 * exp2(1.0 / max(slice_scale, 1.0e-4)));
+}
+
+// Bilateral 4-tap upsample of half-res near-field volumetric fog using linear
+// view depth (near_depth.x). Returns (in_scatter.rgb, transmittance.a).
+float4 SampleNearFieldFog(
+    Texture2D<float4> near_resolved,
+    Texture2D<float4> near_depth,
+    SamplerState linear_clamp,
+    float2 uv,
+    float target_z,
+    bool sky_mode,
+    float z_max) {
+  uint nw = 0u, nh = 0u;
+  near_resolved.GetDimensions(nw, nh);
+  const float2 fpos = uv * float2(nw, nh) - 0.5;
+  const int2 base = int2(floor(fpos));
+  const float2 frac_p = frac(fpos);
+  const int2 max_p = int2(nw, nh) - 1;
+  const float clamped_z = min(target_z, z_max);
+  float4 sum = 0.0;
+  float w_sum = 0.0;
+  [unroll]
+  for (int dy = 0; dy < 2; ++dy) {
+    [unroll]
+    for (int dx = 0; dx < 2; ++dx) {
+      const int2 p = clamp(base + int2(dx, dy), int2(0, 0), max_p);
+      const float2 d = near_depth.Load(int3(p, 0)).xy;
+      const float bw = (dx == 0 ? (1.0 - frac_p.x) : frac_p.x) * (dy == 0 ? (1.0 - frac_p.y) : frac_p.y);
+      const float dw = sky_mode
+                           ? (d.x >= 0.94 * z_max ? 1.0 : 0.02)
+                           : exp(-abs(d.x - clamped_z) / max(0.06 * clamped_z, 0.25));
+      const float w = bw * dw + 1.0e-5;
+      sum += near_resolved.Load(int3(p, 0)) * w;
+      w_sum += w;
+    }
+  }
+  const float4 res = sum / max(w_sum, 1.0e-5);
+  return float4(max(res.rgb, 0.0), saturate(res.a));
+}
+
+// Stitches half-res near-field volumetric fog [0, z_max] seamlessly to the
+// Tier A froxel far segment [z_max, view_z].
+float4 StitchNearAndFarFog(float4 near_fog, float4 vol_z, float4 vol_z0, float far_amount) {
+  const float t0 = max(vol_z0.a, 1.0e-4);
+  const float t_far_raw = saturate(vol_z.a / t0);
+  const float3 l_far_seg = max(vol_z.rgb - vol_z0.rgb, 0.0) / t0;
+  const float gate = smoothstep(0.01, 0.05, vol_z0.a) * far_amount;
+  const float3 l_far = l_far_seg * gate;
+  const float t_far = 1.0 - (1.0 - t_far_raw) * gate;
+  return float4(near_fog.rgb + near_fog.a * l_far, saturate(near_fog.a * t_far));
+}
+
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_READ_HLSLI_

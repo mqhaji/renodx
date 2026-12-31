@@ -34,6 +34,7 @@
 #include "../../rendering/d3d12_compute.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
+#include "../fog/near_field.hpp"
 #include "environment.hpp"
 #include "state.hpp"
 
@@ -137,6 +138,7 @@ static Runtime runtime;
 // and its callbacks run in sequence on the thread that records it.
 inline thread_local rendering::d3d11_resources::DisplacedInputs<TABLE_SLOT, BOUND_TABLES> displaced_tables;
 inline thread_local rendering::d3d11_resources::DisplacedInputs<ENVIRONMENT_SLOT, 1u> displaced_map;
+inline thread_local rendering::d3d11_resources::DisplacedInputs<16u, 2u> displaced_near_fog;
 
 // Zeroes what lists the game replays read: the values table, whose flag the
 // sky draw and the sky change map's pass check, so they draw the game's sky
@@ -411,6 +413,8 @@ inline bool OnSkyDraw(reshade::api::command_list* cmd_list, bool baked_table) {
   }
   displaced_tables.Replace(context, {tables[0].Get(), tables[1].Get(), tables[2].Get(), tables[3].Get()});
   displaced_map.Replace(context, {map.Get()});
+  const auto near_fog = ((physical_sky && engine::views::IsPresentedMainView(owner)) ? fog::near_field::GetCompositeViews() : fog::near_field::CompositeViews{});
+  displaced_near_fog.Replace(context, {near_fog.resolved.Get(), near_fog.depth.Get()});
   return true;
 }
 
@@ -422,6 +426,8 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
   if (!enhanced.load(std::memory_order_acquire) || !engine::views::IsPresentedMainView(owner)) return;
   engine::sky_state::ReadCameraHeight(owner.viewport);
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
+  const auto near_fog = fog::near_field::GetCompositeViews();
+  displaced_near_fog.Replace(context, {near_fog.resolved.Get(), near_fog.depth.Get()});
   const std::unique_lock lock(environment.mutex);
   if (!enhanced.load(std::memory_order_acquire)) return;
   // A failed copy leaves the last sky draw's material to the fill.
@@ -439,6 +445,7 @@ inline void OnSkyDrawn(reshade::api::command_list* cmd_list) {
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());  // NOLINT(performance-no-int-to-ptr)
   displaced_tables.Restore(context);
   displaced_map.Restore(context);
+  displaced_near_fog.Restore(context);
 }
 
 }  // namespace mgsv::atmosphere::sky

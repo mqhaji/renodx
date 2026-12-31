@@ -26,6 +26,7 @@
 #include <include/reshade.hpp>
 
 #include "../../assets/noise/fast_noise_gr8.h"
+#include "../../atmosphere/fog/near_field.hpp"
 #include "../../atmosphere/sky/environment.hpp"
 #include "../../atmosphere/sky/game_light.hpp"
 #include "../../atmosphere/sky/runtime.hpp"
@@ -362,10 +363,11 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
   const bool replay = reprojection.history_usable != 0u && camera.reservation == previous.reservation;
   if (!replay || block.traced_settings != traced_settings) {
     bool submitted = false;
-    // Whether the reflection passes are part of this submission, and whether
-    // preparing or recording them is what failed.
+    // Whether the reflection and near-field fog passes are part of this
+    // submission, and whether preparing or recording reflections failed.
     bool reflections_prepared = false;
     bool reflections_failed = false;
+    bool near_fog_prepared = false;
     try {
       auto& bridge = rendering::d3d12_bridge::Get(reinterpret_cast<ID3D11Device*>(device->get_native()));  // NOLINT(performance-no-int-to-ptr)
       namespace compute = rendering::d3d12_compute;
@@ -566,6 +568,9 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         LogLightOnce(&reported_direct, reshade::log::level::info, "GT-VBGI: reading shareable engine normal and object motion directly on D3D12");
       }
       const bool sky_prepared = atmosphere::sky::Prepare(&bridge);
+      const auto scene_exp_now = engine::exposure::Latest();
+      const float fog_exp_now = (scene_exp_now.active ? engine::exposure::SCENE_SCALE : scene_exp_now.true_exposure);
+      near_fog_prepared = atmosphere::fog::near_field::Prepare(&bridge, owner.scene, consecutive, fog_exp_now);
       const uint32_t next_slot = block.history_slot ^ 1u;
       const auto record = [&](const rendering::d3d12_bridge::Dispatch& dispatch) {
         auto& arena = block.frames[dispatch.slot_index];
@@ -633,6 +638,9 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         rendering::d3d12_capture::Capture(bridge.device12.Get(), dispatch.commands, "diffuse_output", block.outputs[Block::RESULT].image.resource.Get(), D3D12_RESOURCE_STATE_COMMON);
         if (sky_prepared) {
           atmosphere::sky::Record(&bridge, dispatch, &arena);
+        }
+        if (near_fog_prepared) {
+          atmosphere::fog::near_field::Record(&bridge, dispatch, &arena, buffers[1], motion_view);
         }
         if (reflections_prepared) {
           try {
@@ -709,9 +717,15 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
         if (sky_prepared) {
           atmosphere::sky::Finish(true);
         }
+        if (near_fog_prepared) {
+          atmosphere::fog::near_field::Finish(true);
+        }
       } else {
         if (reflections_prepared) {
           reflections::Finish(false, false);
+        }
+        if (near_fog_prepared) {
+          atmosphere::fog::near_field::Finish(false);
         }
         static std::atomic_flag reported = {};
         LogLightOnce(&reported, reshade::log::level::warning, "Diffuse lighting submission skipped: ", bridge.rejection != nullptr ? bridge.rejection : "unknown");
@@ -725,6 +739,9 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
       block.denoiser_usable = false;
       if (reflections_prepared) {
         reflections::Finish(false, reflections_failed);
+      }
+      if (near_fog_prepared) {
+        atmosphere::fog::near_field::Finish(false);
       }
       LogLight(reshade::log::level::warning,
                reflections_failed ? "Reflection recording failed; reflections are off" : "Diffuse lighting on D3D12 stopped",

@@ -4,51 +4,28 @@
 #define RENODX_GAMES_MGSV_ATMOSPHERE_SETTINGS_HPP_
 
 #include <algorithm>
-#include <atomic>
-#include <cstdint>
 
 #include "../../../utils/settings.hpp"
-#include "../engine/render_targets.hpp"
 #include "../shared.h"
 
-// The Atmosphere controls: Fog and Sky, and their tuning under Advanced.
+// The Atmosphere controls: unified Sky, Clouds, and Fog, plus tuning under Advanced.
 namespace mgsv::atmosphere {
 
 // Inserted after the lighting sections, before Options.
 inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* shader_injection) {
-  if (std::ranges::any_of(*registry, [](const auto* setting) { return setting->key == "AtmosphereFogMode"; })) return;
-  const auto is_fog_enhanced = [shader_injection] { return shader_injection->fog_mode >= 0.5f; };
+  if (std::ranges::any_of(*registry, [](const auto* setting) { return setting->key == "AtmosphereMode"; })) return;
+  const auto is_atmosphere_enhanced = [shader_injection] { return shader_injection->atmosphere_mode >= 0.5f; };
   registry->insert(
       std::ranges::find_if(*registry, [](const auto* setting) { return setting->section == "Options"; }),
       {
           new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogMode",
-              .binding = &shader_injection->fog_mode,
+              .key = "AtmosphereMode",
+              .binding = &shader_injection->atmosphere_mode,
               .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
               .default_value = 1.f,
-              .label = "Fog",
+              .label = "Atmosphere",
               .section = "Atmosphere",
-              .tooltip = "Enhanced makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount.",
-              .labels = {"Vanilla", "Enhanced"},
-          },
-          new renodx::utils::settings::Setting{
-              .value_type = renodx::utils::settings::SettingValueType::TEXT,
-              .label = "Restart the game to finish changing Fog.",
-              .section = "Atmosphere",
-              .tint = 0xFF0000,
-              .is_visible = [shader_injection] {
-                const uint32_t cells = engine::render_targets::fog_volume_cells.load(std::memory_order_acquire);
-                return cells != 0u && shader_injection->fog_mode >= 0.5f && cells != engine::render_targets::ENHANCED_FOG_CELLS;
-              },
-          },
-          new renodx::utils::settings::Setting{
-              .key = "AtmosphereSkyMode",
-              .binding = &shader_injection->sky_mode,
-              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-              .default_value = 1.f,
-              .label = "Sky",
-              .section = "Atmosphere",
-              .tooltip = "Enhanced draws a physically based sky for the time of day and weather, with the sun and moon as lit discs, blends the clouds with it in linear light, which keeps their bright edges, and lets the clouds cast moving shadows on the world and in the fog. With Global Illumination on Enhanced, the sun's and moon's light under an overcast sky, in rain, fog and sandstorms arrives as soft light from the sky, without shadows. Vanilla draws the game's sky and clouds.",
+              .tooltip = "Enhanced unifies the physically based sky, linear-light clouds and cloud shadows, and volumetric fog with sun, cloud, terrain, and lamp shadows. With Global Illumination on Enhanced, it also enables crisp half-resolution near-field volumetric shafts and overcast skylighting. Vanilla draws the game's sky, clouds, and fog.",
               .labels = {"Vanilla", "Enhanced"},
           },
           new renodx::utils::settings::Setting{
@@ -57,11 +34,11 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 100.f,
               .label = "Fog Shadow Strength",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "How dark shadows are in the fog. At 100% they follow the weather: deep where the sun shines directly, faint in thick fog and rain. 0% is the game's fog, which has no shadows.",
+              .tooltip = "How dark shadows are in the fog. At 100% they follow the weather: deep where the sun shines directly, softer in thick fog and rain. 0% removes fog shadows.",
               .max = 100.f,
               .format = "%.0f%%",
               .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
+              .is_visible = is_atmosphere_enhanced,
           },
           new renodx::utils::settings::Setting{
               .key = "AtmosphereFogHeightFalloff",
@@ -69,11 +46,23 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 100.f,
               .label = "Fog Height Falloff",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "How quickly the fog thins out higher up, as real haze does. 0% is the game's fog, which is equally thick at every height.",
+              .tooltip = "How quickly the global haze thins out higher up. 0% keeps the game's uniform height.",
               .max = 100.f,
               .format = "%.0f%%",
               .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
+              .is_visible = is_atmosphere_enhanced,
+          },
+          new renodx::utils::settings::Setting{
+              .key = "AtmosphereFogMistStrength",
+              .binding = &shader_injection->fog_mist_strength,
+              .default_value = 100.f,
+              .label = "Ground / Valley Mist",
+              .section = "Atmosphere (Advanced)",
+              .tooltip = "Low-lying mist that pools in valleys and riverbeds, over the sea at Mother Base, and in humid jungle canopy around dawn, dusk, and night, burning off at clear midday. 0% leaves only the global haze.",
+              .max = 100.f,
+              .format = "%.0f%%",
+              .parse = [](float value) { return value * 0.01f; },
+              .is_visible = is_atmosphere_enhanced,
           },
           new renodx::utils::settings::Setting{
               .key = "AtmosphereFogUnevenness",
@@ -81,11 +70,11 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 100.f,
               .label = "Fog Unevenness",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "How patchy thick fog and sandstorms are, with drifting banks and wisps. Clear weather is not affected. 0% is the game's even fog.",
+              .tooltip = "Drifting 3D banks, wisps, and self-shadowing across ground mist, rain, fog, and sandstorms. 0% keeps smooth density.",
               .max = 100.f,
               .format = "%.0f%%",
               .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
+              .is_visible = is_atmosphere_enhanced,
           },
           new renodx::utils::settings::Setting{
               .key = "AtmosphereFogLocalLights",
@@ -98,7 +87,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .format = "%.0f%%",
               .is_enabled = [shader_injection] { return shader_injection->shadows_mode >= 0.5f; },
               .parse = [](float value) { return value * 0.01f; },
-              .is_visible = is_fog_enhanced,
+              .is_visible = is_atmosphere_enhanced,
           },
           new renodx::utils::settings::Setting{
               .key = "AtmosphereFogTerrainShadows",
@@ -109,29 +98,36 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .section = "Atmosphere (Advanced)",
               .tooltip = "Lets hills and mountains cast shadows into the fog across the whole map. Most visible when the sun or moon is low. Off keeps only nearby shadows.",
               .labels = {"Off", "On"},
-              .is_visible = is_fog_enhanced,
+              .is_visible = is_atmosphere_enhanced,
           },
           new renodx::utils::settings::Setting{
-              .key = "AtmosphereFogDebugView",
-              .binding = &shader_injection->fog_debug_view,
-              .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-              .default_value = 0.f,
-              .label = "Fog Debug View",
+              .key = "AtmosphereFogNearField",
+              .binding = &shader_injection->fog_near_field,
+              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+              .default_value = 1.f,
+              .label = "Near-Field Volumetric Shafts",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "Sun Shadows shows where the fog is lit by the sun or moon (white) and where it is in shadow (black). Local Lights shows only the light lamps and spotlights add to the fog. Sky Visibility shows how much of the sky reaches each fog cell.",
-              .labels = {"Off", "Sun Shadows", "Local Lights", "Sky Visibility"},
-              .is_visible = is_fog_enhanced,
+              .tooltip = "Traces crisp half-resolution volumetric sunbeams and shadowed spotlight cones up to 140 m, filtered on D3D12 with depth-aware bilateral upsampling. Requires Global Illumination on Enhanced.",
+              .labels = {"Off", "On"},
+              .is_enabled = [shader_injection] {
+                return shader_injection->indirect_lighting_mode >= 0.5f
+                       && shader_injection->tone_map_type != 0.f
+                       && shader_injection->nrd_available >= 0.5f
+                       && shader_injection->d3d12_shaders_available >= 0.5f
+                       && shader_injection->reconstruction_mode != 0.f;
+              },
+              .is_visible = is_atmosphere_enhanced,
           },
           new renodx::utils::settings::Setting{
-              .key = "AtmosphereSkyDebugView",
-              .binding = &shader_injection->sky_debug_view,
+              .key = "AtmosphereDebugView",
+              .binding = &shader_injection->atmosphere_debug_view,
               .value_type = renodx::utils::settings::SettingValueType::INTEGER,
               .default_value = 0.f,
-              .label = "Sky Debug View",
+              .label = "Atmosphere Debug View",
               .section = "Atmosphere (Advanced)",
-              .tooltip = "Environment Map draws the sky from the sky environment map, which should look like the sky without the sun and moon, and shows the whole map in the top left corner.",
-              .labels = {"Off", "Environment Map"},
-              .is_visible = [shader_injection] { return shader_injection->sky_mode >= 0.5f; },
+              .tooltip = "Diagnostic views for fog sun shadows, local lights, sky visibility, isolated near-field volumetric shafts, and the sky environment map.",
+              .labels = {"Off", "Sun Shadows", "Local Lights", "Sky Visibility", "Near-Field Shafts", "Sky Environment Map"},
+              .is_visible = is_atmosphere_enhanced,
           },
       });
 }

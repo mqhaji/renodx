@@ -2,9 +2,9 @@
 #ifndef SRC_GAMES_MGSV_ATMOSPHERE_MEDIUM_HLSLI_
 #define SRC_GAMES_MGSV_ATMOSPHERE_MEDIUM_HLSLI_
 
-// Shared atmosphere medium math for the fog volume and the sky environment map.
-// Pure helper header with no cbuffer register bindings so sky/ and fog/ do not
-// include each other.
+// Shared atmosphere medium math for the fog volume, near-field raymarch, and
+// the sky environment map. Pure helper header with no cbuffer register bindings
+// so sky/ and fog/ do not include each other.
 
 #include "./sky/atmosphere.hlsli"
 
@@ -21,43 +21,58 @@ float AtmosphereLightsMatch(bool has_shadow_maps, float3 toward_fog_light, float
 // The share of the fog's sun light that shadows take: the light the game puts
 // on surfaces (surface_light: the sun draw's color, an irradiance over pi, at
 // the fog's exposure) over the light the fog's material takes from the sun,
-// which the engine exposes apart from the scene. The rest stands for light the
-// weather scattered on the way, which reaches into shadows. Weather dims all
-// channels alike. Clear air dims blue most, and that light is the sky's, which
-// the fog has a term of its own for, so the brightest channel gives the share.
-// All of it where the sun draw's light is not the fog's.
+// which the engine exposes apart from the scene.
 float FogDirectShare(float4 materials[8], float3 surface_light, float lights_match) {
   return lerp(1.0, saturate(3.14159265 * max(surface_light.r, max(surface_light.g, surface_light.b)) / max(materials[0].w, 1.0e-6)), lights_match);
+}
+
+// Henyey-Greenstein phase function normalized to 1 over the sphere.
+float AtmospherePhaseHG(float cosine, float g) {
+  const float g2 = g * g;
+  const float denom = max(1.0 + g2 - 2.0 * g * cosine, 1.0e-6);
+  return (1.0 - g2) / (4.0 * 3.14159265 * denom * sqrt(denom));
+}
+
+// Draine phase function (Draine 2003 / Jendersie & d'Eon 2023), normalized to
+// 1 over the sphere.
+float AtmospherePhaseDraine(float cosine, float g, float alpha) {
+  return AtmospherePhaseHG(cosine, g) * (1.0 + alpha * cosine * cosine) / (1.0 + alpha * (1.0 + 2.0 * g * g) / 3.0);
+}
+
+// Analytic two-lobe HG-Draine Mie phase function for water droplets and haze
+// (Jendersie & d'Eon, SIGGRAPH 2023). When sharp_peak is false, g_hg is capped
+// at 0.84 so coarse froxels and low-order SH environment maps do not alias.
+float AtmospherePhaseMieHGDraine(float cosine, float droplet_um, bool sharp_peak) {
+  const float d = clamp(droplet_um, 4.5, 11.0);
+  const float g_cap = sharp_peak ? 0.935 : 0.84;
+  const float g_hg = min(exp(-0.0990567 / (d - 1.67154)), g_cap);
+  const float g_d = exp(-2.20679 / (d + 3.91029) - 0.428934);
+  const float alpha = exp(3.62489 - 8.29288 / (d + 5.52825));
+  const float w_d = exp(-0.599085 / (d - 0.641583) - 0.665888);
+  return (1.0 - w_d) * AtmospherePhaseHG(cosine, g_hg) + w_d * AtmospherePhaseDraine(cosine, g_d, alpha);
 }
 
 // The light a unit of optical distance scatters toward the camera, and the
 // scattering coefficient that light is over.
 struct FogSource {
-  float3 sunlit;  // The sun's or moon's, where it reaches.
+  float3 sunlit;     // Octave 0 single-scattered direct sun/moon light.
+  float3 sunlit_ms;  // Octave 1 Wrenninge multi-scattered direct light.
   float3 skylit;
   float3 scattering;
 };
 
-// Along a ray at this cosine from the light: the sun's light by the forward
-// lobe of this sharpness and the blue term, the sky's by the third.
+// Legacy game medium for Sky on Vanilla parity.
 FogSource FogMediumSource(float4 materials[8], float cosine, float sharpness) {
   const float forward_lobe = 0.0795774683 * (1.0 - sharpness * sharpness) / ((1.0 - sharpness * cosine) * (1.0 - sharpness * cosine));
   FogSource source;
   source.sunlit = (materials[2].xyz * (materials[0].y + (1.0 - materials[0].y) * forward_lobe) + materials[3].xyz * (0.0596831031 * (1.0 + cosine * cosine))) * materials[0].w;
+  source.sunlit_ms = 0.0;
   source.skylit = materials[3].w * materials[1].xyz;
   source.scattering = materials[3].xyz + materials[2].xyz + materials[3].w;
   return source;
 }
 
-// The fog's thickness between two distances along a ray. The game's optical
-// depth is a scattering coefficient times a power of the distance past the
-// start distance; this is that power's part, which the coefficients multiply.
-// It falls off with height above a reference: eye_height is the eye's above
-// it, climb the ray's rise per unit of distance, falloff the share lost per
-// unit of height. Over a stretch whose height changes from a to b the mean of
-// exp(-f h) is (exp(-f a) - exp(-f b)) / (f (b - a)). Below the reference the
-// density stays the game's, which makes the mean approximate for a stretch
-// that crosses it.
+// The fog's thickness between two distances along a ray.
 float FogMediumThickness(float4 materials[8], float near, float far, float eye_height, float climb, float falloff) {
   const float low = falloff * max(eye_height + climb * near, 0.0);
   const float high = falloff * max(eye_height + climb * far, 0.0);
@@ -86,11 +101,44 @@ float3 AtmosphereMediumDustAlbedo(float4 fog_materials[8], float density) {
   return pow(mie_hue, 0.75 * density);
 }
 
+// Restores physical volumetric direct sun/moon irradiance when surface
+// lighting was reduced to DECK_BEAM_SHARE (1/256) under cloudiness == 1.0.
+// Clear weather keeps sun_light unchanged. Broken clouds let shafts punch
+// through cloud gaps via raw cloud transmittance. Fog and sandstorm (no active
+// cloud deck) attenuate the un-withheld beam by overhead fog optical depth.
+float3 AtmosphereVolumetricBeam(
+    float3 sun_light,
+    float beam_share,
+    float cloudiness,
+    float cloud_mean,
+    float3 toward_beam,
+    float4 fog_materials[8],
+    float exposure,
+    out bool use_raw_cloud_gaps) {
+  use_raw_cloud_gaps = false;
+  if (cloudiness <= 0.01) {
+    return 3.14159265 * sun_light * exposure;
+  }
+  const float3 unwithheld = sun_light / max(beam_share, 1.0 / 256.0);
+  const bool has_cloud_deck = (cloud_mean > 0.001 && cloud_mean < 0.995);
+  if (has_cloud_deck) {
+    use_raw_cloud_gaps = true;
+    return 3.14159265 * unwithheld * exposure;
+  }
+  // Fog or sandstorm with no generative cloud deck: transmit sunlight through
+  // an overhead boundary layer (~120 m) with a physical multi-scattered floor
+  // so sunrise/sunset fog stays luminous and directional instead of dark mud.
+  const float path = min(120.0 / max(toward_beam.y, 0.15), 250.0);
+  const float tau_overhead = fog_materials[0].x * pow(path, max(fog_materials[1].w, 0.25));
+  const float transmission = lerp(0.22, 0.60, exp(-tau_overhead * 0.35));
+  return 3.14159265 * unwithheld * (exposure * transmission);
+}
+
 // Unified physical medium source lit by the physical sky mean, ground bounce,
 // and the direct sun/moon beam irradiance (PI * sun_light_color * exposure, or
-// 0 without a shadowed beam). Normalized Mie + Rayleigh + isotropic mixture
-// phase keeps energy conserved without pulling overcast fog down to the dark
-// CIE horizon or blowing out low-sun haze.
+// 0 without a shadowed beam). Uses HG-Draine Mie phase (Jendersie & d'Eon 2023)
+// plus 2-octave Wrenninge (2013) multi-scattering weighted smoothly by optical
+// density so clear air stays crisp while dense fog and sandstorms stay luminous.
 FogSource AtmospherePhysicalFogSource(
     float4 fog_materials[8],
     float4 sky_materials[8],
@@ -100,17 +148,24 @@ FogSource AtmospherePhysicalFogSource(
     float3 beam_irradiance,
     float3 ground_radiance,
     float sharpness,
-    float exposure) {
+    float exposure,
+    bool sharp_peak) {
   const float d0 = max(fog_materials[0].x, 1e-12);
   const float density = AtmosphereMediumDensity(fog_materials);
   const float3 omega = AtmosphereMediumDustAlbedo(fog_materials, density);
   const float cosine = dot(toward_beam, view_dir);
-  const float forward_lobe = 0.0795774683 * (1.0 - sharpness * sharpness) / ((1.0 - sharpness * cosine) * (1.0 - sharpness * cosine));
-  const float mie_phase = 0.0795774683 * fog_materials[0].y + (1.0 - fog_materials[0].y) * forward_lobe;
+  const float droplet_um = lerp(4.5, 11.0, saturate(0.55 * sharpness + 0.45 * density));
+  const float mie_phase = AtmospherePhaseMieHGDraine(cosine, droplet_um, sharp_peak);
   const float rayleigh_phase = 0.0596831031 * (1.0 + cosine * cosine);
   const float iso_phase = 0.0795774683;
   const float3 phase_weighted = (fog_materials[2].xyz * mie_phase + fog_materials[3].xyz * rayleigh_phase + fog_materials[3].w * iso_phase) / d0;
   const float3 s1 = omega * phase_weighted * beam_irradiance;
+
+  // Octave 1 multi-scattering (Wrenninge 2013: a = 0.5, broadened phase g = 0.45)
+  // scaled by density so thick fog and sandstorms stay luminous with soft fill.
+  const float ms_phase = AtmospherePhaseHG(cosine, 0.45);
+  const float ms_weight = 0.5 * saturate(0.20 + 0.80 * density);
+  const float3 s_ms = ms_weight * (omega * omega) * lerp(iso_phase, ms_phase, 0.65) * beam_irradiance;
 
   const float3 tint = SkyTint(sky_values, sky_materials);
   const float3 sky_mean = min((sky_values.Load(SKY_VALUES_MEAN).rgb + SKY_FLOOR_COLOR * sky_materials[7].x) * exposure, 65504.0) * tint;
@@ -124,6 +179,7 @@ FogSource AtmospherePhysicalFogSource(
 
   FogSource source;
   source.sunlit = s1;
+  source.sunlit_ms = s_ms;
   source.skylit = s_amb;
   source.scattering = fog_materials[0].x;
   return source;

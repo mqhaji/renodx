@@ -26,8 +26,11 @@ Texture2D<float4> sky_view : register(t4);
 Texture2D<float4> sky_mie_view : register(t5);
 Texture2D<float4> sky_game_transmittance : register(t6);
 Texture2D<float4> sky_values : register(t7);
-// The sky environment map (sky_environment.cs_5_0.hlsl), for the Sky Debug View.
+// The sky environment map (sky_environment.cs_5_0.hlsl), for the Atmosphere Debug View.
 Texture2D<float4> sky_environment : register(t9);
+// Near-field volumetric shafts and depth (fog/near_field.hpp), bound at t16..t17.
+Texture2D<float4> near_fog_resolved : register(t16);
+Texture2D<float4> near_fog_depth : register(t17);
 
 // Limb darkening, the cosine at the sun's surface to a power per channel
 // (Pierce and Slaughter, in Hestroffer and Magnan 1998, interpolated to the
@@ -113,8 +116,28 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   // retain true physical HDR contrast while dense fog still extinguishes them.
   const float4 fog = FogVolumeSample(g_tex_fog, g_samplerLinear_Clamp, clip * float2(0.0146484375, 0.123046875) + float2(0.984375, 0.875));
   const float fog_amount = SkyFogAmount(materials, view);
-  const float passed = 1.0 - (1.0 - fog.a) * fog_amount;
-  const float3 air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + fog.rgb * (g_psScene.m_fogParam[1].y * fog_amount);
+  uint near_w = 0u, near_h = 0u;
+  near_fog_resolved.GetDimensions(near_w, near_h);
+  float3 air;
+  float passed;
+  if (near_w > 0u && near_h > 0u && CUSTOM_FOG_NEAR_FIELD_ACTIVE) {
+    const float z_max = FogNearFieldMaxDepthRead(g_psScene.m_fogParam[1].x);
+    const float2 sky_uv = pixel / g_psSystem.m_renderInfo.xy;
+    const float4 near_f = SampleNearFieldFog(near_fog_resolved, near_fog_depth, g_samplerLinear_Clamp, sky_uv, z_max, true, z_max);
+    if (CUSTOM_ATMOSPHERE_DEBUG_VIEW == 4.0) {
+      air = near_f.rgb;
+      passed = 0.0;
+    } else {
+      const float4 vol_z0 = ReadVolumetricFog(g_tex_fog, g_samplerLinear_Clamp, clip, z_max, g_psScene.m_fogParam[1].xy, true);
+      const float4 vol_far = float4(fog.rgb * g_psScene.m_fogParam[1].y, fog.a);
+      const float4 stitched = StitchNearAndFarFog(near_f, vol_far, vol_z0, fog_amount);
+      passed = stitched.a;
+      air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + stitched.rgb;
+    }
+  } else {
+    passed = 1.0 - (1.0 - fog.a) * fog_amount;
+    air = min(sky * g_psScene.m_exposure.z, 65504.0) * tint * passed + fog.rgb * (g_psScene.m_fogParam[1].y * fog_amount);
+  }
   const float beam_transmittance = SkyBeamShare(sprite.a) * saturate(passed) * smoothstep(0.0, 0.25, passed);
   const float3 sun_tinted = sun_disc.rgb * (g_psScene.m_exposure.z * beam_transmittance) * tint;
   const float3 moon_tinted = moon_disc.rgb * (moon_shown * g_psScene.m_exposure.z * beam_transmittance) * tint;
@@ -130,9 +153,9 @@ float4 PhysicalSky(float4 position, float3 view_ray, float4 sprite) {
   const float beam_headroom = min(raw_beam_sum / max(shown_beam_sum, 1e-20), 65504.0);
   float beams_share = (1.0 - saturate(dot(air * fp16_scale, 1.0) / max(dot(color, 1.0), 1e-20))) * max(beam_headroom, 1.0);
 
-  // The Sky Debug View: the environment map along the view, which should match
+  // The Atmosphere Debug View: the environment map along the view, which should match
   // the sky without its discs, and the whole map in the corner.
-  if (CUSTOM_SKY_DEBUG_VIEW == 1.0) {
+  if (CUSTOM_ATMOSPHERE_DEBUG_VIEW == 5.0) {
     const float2 corner = pixel / 512.0;
     color = sky_environment.SampleLevel(g_samplerLinear_Clamp, all(corner < 1.0) ? corner : SkyEnvironmentUv(view), 0).rgb;
     beams_share = 0.0;

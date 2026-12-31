@@ -153,9 +153,9 @@ Most problems came from a part of the picture that still followed another sky, o
 
 ## Settings and fallbacks
 
-**Sky** (`AtmosphereSkyMode`), under Atmosphere, needs D3D12 with Shader Model 6.8 and the engine entries of `engine/sky_state.hpp`. Without them, and until the first tables exist, the ports draw the game's sky. Switching to Vanilla clears the tables' flag, so lists the game replays fall back at once.
+**Atmosphere** (`AtmosphereMode`) unifies Sky, Clouds, and Fog; it needs D3D12 with Shader Model 6.8 and the engine entries of `engine/sky_state.hpp`. Without them, and until the first tables exist, the ports draw the game's sky. Switching to Vanilla clears the tables' flag, so lists the game replays fall back at once.
 
-**Sky Debug View** (`AtmosphereSkyDebugView`), under Atmosphere (Advanced), draws the sky from the environment map, with the whole map in the corner. It should look like the sky without the discs; the clouds cover it.
+**Atmosphere Debug View** (`AtmosphereDebugView`), under Atmosphere (Advanced), uses mode `5` (`Sky Environment Map`) to draw the sky from the environment map, with the whole map in the corner. It should look like the sky without the discs; the clouds cover it. Modes `1`–`4` inspect fog and near-field volumetric shafts ([fog guide](../fog/README.md#settings)).
 
 ## Limits
 

@@ -22,6 +22,7 @@
 #include <include/reshade.hpp>
 
 #include "../../../../utils/data.hpp"
+#include "../../atmosphere/fog/near_field.hpp"
 #include "../../atmosphere/sky/environment.hpp"
 #include "../../materials/capture.hpp"
 #include "../../rendering/d3d11_resources.hpp"
@@ -94,9 +95,10 @@ inline renodx::utils::data::ParallelFlatHashMap<ID3D11Resource*, std::shared_ptr
 // The composition's added inputs (lighting/compose/specular_composition.hlsli):
 // the environment capture, the material records' owner, the normal and material
 // targets, the records' color, the material palette, the sky environment map
-// with its level texels, the sky's openness, and the bent normal with AO.
+// with its level texels, the sky's openness, the bent normal with AO, and
+// the near-field volumetric fog result with its half-res depth.
 inline constexpr UINT COMPOSITE_INPUT_SLOT = 16u;
-inline constexpr UINT COMPOSITE_INPUTS = 10u;
+inline constexpr UINT COMPOSITE_INPUTS = 12u;
 
 // Per-command-list state saved by a Begin callback and restored by the matching
 // End callback: the light-draw capture (BeginCapture/EndCapture) and the
@@ -555,17 +557,21 @@ inline void BeginComposite(reshade::api::command_list* cmd_list) {
   std::array<ID3D11ShaderResourceView*, COMPOSITE_INPUTS> inputs = {};
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> palette;
   atmosphere::sky::EnvironmentInputs sky;
+  atmosphere::fog::near_field::CompositeViews near_fog;
   if (UsesEnhancedIndirectLighting() && target != nullptr && target->depth.Get() == depth_resource.Get()) {
     inputs[0] = target->srv.Get();
     inputs[2] = target->normal.Get();
     inputs[3] = target->material.Get();
     palette = rendering::producer_records::ReadMaterialPalette(specular_resource.Get(), target->generation);
     sky = atmosphere::sky::GetEnvironmentInputs();
+    near_fog = atmosphere::fog::near_field::GetCompositeViews();
     inputs[5] = palette.Get();
     inputs[6] = sky.map.Get();
     inputs[7] = sky.level.Get();
     inputs[8] = target->openness_srv.Get();
     inputs[9] = target->bent_ao_srv.Get();
+    inputs[10] = near_fog.resolved.Get();
+    inputs[11] = near_fog.depth.Get();
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> albedo;
     Microsoft::WRL::ComPtr<ID3D11Resource> albedo_resource;
     Microsoft::WRL::ComPtr<ID3D11Resource> material_resource;

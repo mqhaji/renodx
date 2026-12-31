@@ -23,6 +23,7 @@
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/scene_copy.hpp"
 #include "../../rendering/submission.hpp"
+#include "../fog/near_field.hpp"
 #include "../sky/environment.hpp"
 
 // The game draws its clouds with one forward draw after the sky
@@ -56,8 +57,8 @@ inline constexpr std::array<rendering::d3d11_constants::ConstantRange, 3> DRAW_R
 // The cloud draw's pixel shader input slots with its two noise textures and
 // the fog volume.
 inline constexpr std::array<UINT, 3> DRAW_INPUT_SLOTS = {0u, 2u, 12u};
-// The pixel shader input slot the port reads the scene copy at; the next
-// holds the sky change map (cloud_blend.hlsli).
+// The pixel shader input slot the port reads the scene copy at; the next hold
+// the sky change map and near-field fog/depth (t22..t23, cloud_blend.hlsli).
 inline constexpr UINT SCENE_COPY_SLOT = 20u;
 
 // The pixel-stage constants kept from a sun draw: the scene's first three
@@ -103,7 +104,7 @@ inline State state;
 // The inputs that the cloud draw or sun draw in progress on this thread
 // displaced. A draw and its callbacks run in sequence on the thread that
 // records it.
-inline thread_local rendering::d3d11_resources::DisplacedInputs<SCENE_COPY_SLOT, 2u> displaced_inputs;
+inline thread_local rendering::d3d11_resources::DisplacedInputs<SCENE_COPY_SLOT, 4u> displaced_inputs;
 inline thread_local rendering::d3d11_resources::DisplacedInputs<SHADOW_SLOT, 1u> displaced_shadow_input;
 // Whether the shadow map took that sun draw's input.
 inline thread_local bool shadow_bound = false;
@@ -145,7 +146,8 @@ inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
     const std::unique_lock lock(sky::environment.mutex);
     sky_change = sky::environment.change.input;
   }
-  displaced_inputs.Replace(context, {scene_copy.Get(), sky_change.Get()});
+  const auto near_fog = (is_main ? fog::near_field::GetCompositeViews() : fog::near_field::CompositeViews{});
+  displaced_inputs.Replace(context, {scene_copy.Get(), sky_change.Get(), near_fog.resolved.Get(), near_fog.depth.Get()});
 }
 
 // Draw callback of tpp3dfw_constant_sky: binds the scene copy for linear-light

@@ -34,6 +34,15 @@ cbuffer FogPass : register(b10) {
   float fog_exposure;
   // Post-scene exposure scale (true_exposure / SCENE_SCALE); 1 while off.
   float fog_post_exposure_scale;
+  float fog_mist_strength;
+  float fog_cloudiness;
+  float fog_beam_share;
+  uint fog_location;
+}
+
+float FogNearFieldMaxDepth(float slice_scale) {
+  const float far_depth = exp2(1.0 / max(slice_scale, 1.0e-4));
+  return min(140.0, 0.9 * far_depth);
 }
 
 float FogLightsMatch(float3 toward_fog_light, float3 toward_map_light) {

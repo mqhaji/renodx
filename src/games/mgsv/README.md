@@ -19,7 +19,7 @@ The original `mgsvtpp.exe` works and does not need to be edited. The game checks
 
 ## Features
 
-Shadows, Global Illumination, Sky, Fog, Water, Fire and Bloom Type each switch between Vanilla and Enhanced, with Enhanced as the default. Global Illumination, Water and Fire need the RenoDX tone mapper.
+Shadows, Global Illumination, Atmosphere, Water, Fire and Bloom Type each switch between Vanilla and Enhanced, with Enhanced as the default. Global Illumination, Water and Fire need the RenoDX tone mapper.
 
 ### Temporal reconstruction
 
@@ -37,11 +37,9 @@ Shadows, Global Illumination, Sky, Fog, Water, Fire and Bloom Type each switch b
 
 **Shadows** softens shadows with their distance from what casts them, adds fine contact shadows, and lets hills and mountains cast shadows beyond the reach of the game's. At dawn and dusk, light comes from the sun's true height, so shadows grow long and line up with the sun in the sky. **Sun / Moon Movement**, Continuous by default, moves the sun and moon smoothly instead of in steps, so shadows glide instead of hopping. Softness and contact shadow controls are under Direct Lighting (Advanced). See the [shadow guide](lighting/shadows/README.md).
 
-### Sky and fog
+### Atmosphere (sky, clouds, and fog)
 
-**Sky** draws a physically based sky for the time of day and weather, close to the game's sky colors, with the sun and moon as bright discs that clouds and fog hide. Clouds keep their bright edges and cast moving shadows on the world and in the fog. With Global Illumination on Enhanced, shade takes the color of the sky, and an overcast sky lights the ground softly, without shadows. It needs Direct3D 12 Shader Model 6.8. See the guides for the [sky](atmosphere/sky/README.md) and the [clouds](atmosphere/clouds/README.md).
-
-**Fog** makes the fog react to light: shadows cut through it, lamps light it, it thins out higher up, and thick fog drifts. Each weather and time of day keeps the game's fog colors and amount. Restart the game after changing it. See the [fog guide](atmosphere/fog/README.md).
+**Atmosphere** (`AtmosphereMode`) unifies the physically based sky, linear-light clouds with shadows, and two-tier volumetric fog: an enlarged `7680 x 540` froxel volume with `128^3` Perlin-Worley 3D noise, ground/valley/sea/canopy mist, HG-Draine Mie phase, two-octave multi-scattering, optical self-shadowing, and restored direct volumetric sunlight in fog, broken clouds, and sandstorms, plus half-resolution near-field volumetric shafts (`0..140 m`, requires Global Illumination on Enhanced) temporally filtered inside Block 1 on D3D12 SM 6.8. With Global Illumination on Enhanced, shade takes the color of the sky, and an overcast sky lights the ground softly without shadows. See the guides for the [sky](atmosphere/sky/README.md), [clouds](atmosphere/clouds/README.md), and [fog](atmosphere/fog/README.md).
 
 ### Water
 

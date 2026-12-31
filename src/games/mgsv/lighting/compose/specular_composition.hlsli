@@ -27,6 +27,8 @@ Texture2D<float4> sky_environment_level : register(t23);
 // channel, and the screen-space bent normal with AO (gtvbgi_add.cs_5_0.hlsl).
 Texture2D<float3> sky_openness : register(t24);
 Texture2D<float4> bent_ao : register(t25);
+Texture2D<float4> near_fog_resolved : register(t26);
+Texture2D<float4> near_fog_depth : register(t27);
 
 // Smooth solid-angle overlap fraction between open sky cone_a and specular
 // cone_b at angular separation angle (Oat & Sander / Jimenez cone intersection).

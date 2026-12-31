@@ -243,6 +243,7 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
                 mgsv::atmosphere::sky::OnFogSkyDraw(cmd_list);
                 mgsv::atmosphere::clouds::OnFogSkyDraw(cmd_list);
                 return true; },
+              .on_drawn = &mgsv::atmosphere::sky::OnSkyDrawn,
           },
       },
       // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: with Sky on

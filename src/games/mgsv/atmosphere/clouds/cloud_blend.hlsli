@@ -7,12 +7,34 @@
 // just before the draw (runtime.hpp).
 
 #include "../../shared.h"
+#include "../fog/fog_read.hlsli"
 #include "../sky/atmosphere.hlsli"
 
 Texture2D<float4> cloud_scene_behind : register(t20);
 // The sky change map (atmosphere/sky/sky_change.cs_5_0.hlsl), which the ports
 // put on the clouds' light (SkyChange); null until the sky draw has made it.
 Texture2D<float4> cloud_sky_change : register(t21);
+// Near-field volumetric shafts and depth (fog/near_field.hpp), bound at t22..t23.
+Texture2D<float4> near_fog_resolved : register(t22);
+Texture2D<float4> near_fog_depth : register(t23);
+
+// Applies cubic B-spline far fog (and near-field volumetric shafts when t22..t23
+// are bound in the main view) over cloud color before linear-light blending.
+float3 ApplyCloudVolumetricFog(float3 cloud_color, float2 pixel, float2 clip_position, float fog_share, Texture2D<float4> fog_volume) {
+  const float4 fog_far = ReadFurthestFog(fog_volume, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, true);
+  uint near_w = 0u, near_h = 0u;
+  near_fog_resolved.GetDimensions(near_w, near_h);
+  if (near_w > 0u && near_h > 0u && CUSTOM_FOG_NEAR_FIELD_ACTIVE) {
+    const float z_max = FogNearFieldMaxDepthRead(g_psScene.m_fogParam[1].x);
+    const float2 sky_uv = pixel / g_psSystem.m_renderInfo.xy;
+    const float4 near_f = SampleNearFieldFog(near_fog_resolved, near_fog_depth, g_samplerLinear_Clamp, sky_uv, z_max, true, z_max);
+    if (CUSTOM_ATMOSPHERE_DEBUG_VIEW == 4.0) return near_f.rgb;
+    const float4 vol_z0 = ReadVolumetricFog(fog_volume, g_samplerLinear_Clamp, clip_position, z_max, g_psScene.m_fogParam[1].xy, true);
+    const float4 stitched = StitchNearAndFarFog(near_f, fog_far, vol_z0, fog_share);
+    return cloud_color * stitched.a + stitched.rgb;
+  }
+  return cloud_color * (1.0 - (1.0 - fog_far.a) * fog_share) + fog_far.rgb * fog_share;
+}
 
 // What the draws' blend (one, inverse source alpha) turns into color over the
 // scene by cover, in linear light. Without cover the scene stays as it is, as
