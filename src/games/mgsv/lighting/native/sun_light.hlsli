@@ -127,13 +127,14 @@ float NGetShadow(float3 inViewPosition, float2 inVPos, BendShadow inContactShado
   float2 world_uv = mul(float4(inViewPosition, 1.0), g_psScene.m_view).xz * g_psLight.m_lightParams[3].zw + float2(0.5, 0.5);
   float farShadow = g_WorldShadowMask.Sample(g_samplerLinear_Wrap, world_uv).x;
 #else
-  const float terrain_share = TerrainShadowShare(inViewPosition);
+  float farShadow = 1.0;
   [branch]
-  if (inViewRange2 > 0.0 || terrain_share > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG) {
-    outTerrainVisibility = TerrainSunVisibility(mul(float4(inViewPosition, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp);
+  if (CUSTOM_MGSV_ENHANCED_SHADOWS && (shadow > 0.0 || inViewRange2 > 0.0 || CUSTOM_TERRAIN_SHADOW_DEBUG)) {
+    const float2 terrain = TerrainSunShadow(mul(float4(inViewPosition, 1.0), g_psScene.m_view).xyz, g_samplerLinear_Clamp);
+    outTerrainVisibility = terrain.x;
+    farShadow = terrain.x;
+    shadow = min(shadow, lerp(1.0, terrain.x, TerrainShadowShare(inViewPosition, terrain.y)));
   }
-  float farShadow = outTerrainVisibility;
-  shadow = min(shadow, lerp(1.0, outTerrainVisibility, terrain_share));
 #endif
   // The darkest of the map, terrain and contact shadows; past the cascades the
   // contact shadow darkens the far shadow.

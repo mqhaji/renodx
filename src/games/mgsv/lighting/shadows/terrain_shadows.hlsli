@@ -67,42 +67,50 @@ float TerrainShadowVisibility(float2 top_and_distance, float height, float spaci
   return saturate(0.5 + (height + texel_climb - top_and_distance.x) / max(disk, texel_climb));
 }
 
-// The sun's or moon's visibility over the terrain at a world position: 1
-// without valid levels or past their reach. Its inputs are bound only under
-// Enhanced shadows.
-float TerrainSunVisibility(float3 world_position, SamplerState linear_clamp) {
-  if (!CUSTOM_MGSV_ENHANCED_SHADOWS) return 1.0;
+// The sun's or moon's visibility over the terrain and the horizontal distance
+// to the ground that casts it (0 when unshaded or unavailable).
+float2 TerrainSunShadow(float3 world_position, SamplerState linear_clamp) {
+  if (!CUSTOM_MGSV_ENHANCED_SHADOWS) return float2(1.0, 0.0);
   const float4 light = terrain_shadow_record[0];
-  if (light.w < 0.5) return 1.0;
+  if (light.w < 0.5) return float2(1.0, 0.0);
   const float4 far_level = terrain_shadow_record[1];
   const float4 near_level = terrain_shadow_record[2];
   const float2 near_texel = TerrainShadowTexel(near_level, light.xy, world_position.xz);
   const float near_edge = min(min(near_texel.x, near_texel.y), min(near_level.w - 1.0 - near_texel.x, near_level.w - 1.0 - near_texel.y));
   const float near_weight = (near_level.w > 0.0 ? saturate(near_edge / TERRAIN_SHADOW_BLEND_TEXELS) : 0.0);
   float visibility = 1.0;
+  float caster_distance = 0.0;
   [branch]
   if (near_weight < 1.0) {
     const float2 far_texel = TerrainShadowTexel(far_level, light.xy, world_position.xz);
     if (all(far_texel >= 0.0) && all(far_texel <= far_level.w - 1.0)) {
       const float2 top = SampleTerrainShadow(terrain_shadow_far, linear_clamp, far_texel, far_level.w);
       visibility = TerrainShadowVisibility(top, world_position.y, far_level.z, light.z);
+      caster_distance = top.x > 0.5 * TERRAIN_SHADOW_NONE ? top.y : 0.0;
     }
   }
   [branch]
   if (near_weight > 0.0) {
     const float2 top = SampleTerrainShadow(terrain_shadow_near, linear_clamp, near_texel, near_level.w);
     visibility = lerp(visibility, TerrainShadowVisibility(top, world_position.y, near_level.z, light.z), near_weight);
+    caster_distance = lerp(caster_distance, top.x > 0.5 * TERRAIN_SHADOW_NONE ? top.y : 0.0, near_weight);
   }
-  return visibility;
+  return float2(visibility, caster_distance);
+}
+
+// The sun's or moon's visibility over the terrain at a world position: 1
+// without valid levels or past their reach. Its inputs are bound only under
+// Enhanced shadows.
+float TerrainSunVisibility(float3 world_position, SamplerState linear_clamp) {
+  return TerrainSunShadow(world_position, linear_clamp).x;
 }
 
 // How much the terrain's shadow counts inside the cascades too. They can miss
-// hills far toward the light, which at the game's reach shades little but with
-// a longer one (Shadow Distance) would light far slopes in a hill's shadow.
-// Nearer the cascades alone decide: the levels know the ground only at their
-// texels.
-float TerrainShadowShare(float3 view_position) {
-  return saturate((length(view_position) - 90.0) / 20.0);
+// hills far toward the light, which even Cascade 0 culls when the sun is low.
+// Gate by caster distance so nearby bumps stay driven by the cascades while
+// distant hills shade seamlessly right up to the camera.
+float TerrainShadowShare(float3 view_position, float caster_distance) {
+  return max(saturate((length(view_position) - 90.0) / 20.0), smoothstep(20.0, 45.0, caster_distance));
 }
 
 // Terrain Shadow Debug View: the sun's direct light shows the terrain's
