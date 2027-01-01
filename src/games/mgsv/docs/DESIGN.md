@@ -226,6 +226,151 @@ Path Tracing, enabled under the Path Traced method. The preset sets the rest, an
 
 The code is already split so that stage 8's rays replace the screen searches in `lighting/indirect/trace/`, `lighting/reflections/runtime.hpp` and `water/river_mirror.hlsli`, and the denoisers, the application and the composite stay. The folder rules are in the [architecture page](ARCHITECTURE.md#folders).
 
+## HDR Enhanced Depth of Field
+
+This is the planned replacement for the current Enhanced DoF, which already authors Vanilla Extra High scatter on the encoded reconstruction output. The new path keeps Extra High’s camera language, blurs linear HDR, and shares Block 2 work with bloom. It is not built yet.
+
+### Locked look
+
+- Keep thin-lens CoC, Extra High adaptive aperture, blur onset, Limited Scatter clamps `3/10` at 1280-wide, Full Scatter up to `255`, near/far split, circular discs, energy `1 / (pi * r^2 * 0.93)`, and coverage composite.
+- Blur the linear HDR scene. Do not sRGB-decode the encoded output, and do not rebuild highlights from `alpha^2 * 32`.
+- Gameplay discs may be brighter than Vanilla Limited Scatter. That brighter HDR look is accepted.
+- The sample pattern may stay scatter-as-gather. Radius, onset, and near/far rules may not change.
+- Bloom and DoF toggles stay independent. Enhanced bloom still needs RenoDX tone mapping. Enhanced DoF does not.
+
+### Record time and execute time
+
+MGSV records deferred lists, then executes them. `StartPostFilter` cuts the post list. List 2 then records the exposure meter, bloom, DoF, and `DRAW2D_SHRINK`. `HookDofMainExec` and `HookDofDraw` run at that record time, promote Extra High, capture scatter parameters, and skip native scatter draws. Block 2 executes later, after the scene list and before List 2. Enhanced DoF in Block 2 is valid only because those parameters were already captured.
+
+If `HookDofDraw` never bypasses, Block 2 must not run DoF. `TryGetBypassedParams` already requires that bypass. Gameplay DoF Off still leaves `UserEnable` untouched, so a scene that does not draw DoF stays sharp.
+
+### Target Block 2 order
+
+One D3D12 submission, no extra API round trip:
+
+1. Reconstruct unexposed linear HDR.
+2. Build `temporal_depth`.
+3. If bloom or Enhanced DoF is on, build the linear working image: multiply by post-scene exposure, sRGB-encode, add `rain_layer` in sRGB, decode back to linear.
+4. If bloom is on, build `scene_pyramid` from that working image and run FFT bloom. The pyramid does not add rain again.
+5. If Enhanced DoF is on, build CoC and tiles, split near/far, blur, and composite onto the working image.
+6. Encode once to the game’s sRGB scene and copy scene alpha.
+7. List 2 continues: exposure meter, Vanilla bloom if FFT bloom is off, skipped native DoF, shrink composite, motion blur, LUT, tonemap, UI.
+
+When Enhanced DoF is off, encode stays the current path: exposure, sRGB, rain in sRGB. Vanilla DoF still reads that encoded scene.
+
+### Working image and rain
+
+`rain_layer` is exposed sRGB-encoded additive rain, matching `DrawParticle`. It is never added in linear light.
+
+The working image is the linearized result of that sRGB blend. DoF and the pyramid read it. TAA history stays unexposed linear and is never the DoF target. DLSS, FSR, and XeSS `linear_output` also stay unexposed; the working image is a separate texture.
+
+Near-camera rain belongs in the working image so DoF can defocus it. Lens droplets and sprite flares do not. Those draw into `DRAW2D_SHRINK` and composite onto the scene after the DoF slot.
+
+Solar headroom stays on the bloom pyramid only. Encode and DoF stay on the same scene the later sRGB passes would show. A restored sun in DoF, with no matching restore in the sharp pixels around it, would change the shot.
+
+### Encode
+
+Encode is the last Block 2 store.
+
+- Enhanced DoF off: current encode, including rain in sRGB.
+- Enhanced DoF on: sRGB-encode the DoF result only. Do not add rain again.
+- Always copy scene alpha. Enhanced DoF no longer needs it for highlight rebuild. Keep the copy until a later pass is proven not to need it.
+
+Analytical TAA currently encodes inside the resolve. Split that: TAA writes linear history and, when post needs it, the working image. Encode moves after DoF.
+
+### Shared guides
+
+Build once from `temporal_depth` and the captured camera values: signed CoC, 16x16 tiles with max near CoC and max far CoC. Later Enhanced motion blur can add max velocity to the same tiles. DoF and motion blur keep separate kernels.
+
+DoF still builds its own near/far mips. `scene_pyramid` is averaged color and cannot replace the CoC split.
+
+### Passes that stay after Block 2
+
+| Pass | What it needs from Block 2 |
+|---|---|
+| Exposure meter | Nothing from scene color. It reads diffuse light. |
+| Vanilla bloom | Encoded scene. If Enhanced DoF already ran, this blooms the DoF’d scene. Current Enhanced DoF already has that order. |
+| FFT bloom | Applied at tonemap, after DoF, matching Vanilla’s bloom combine. |
+| Native DoF | Skipped when Enhanced DoF bypassed it. |
+| `DRAW2D_SHRINK` composite | Encoded DoF result. Composite stays after the DoF slot. |
+| Motion blur | Encoded scene after shrink composite. |
+| Tonemap | Encoded scene plus bloom. |
+| UI and `GammaControl` | Later. |
+
+No scene-writing shader runs between Block 2 and the native DoF slot except Vanilla bloom, and that writes bloom images, not the scene.
+
+### Toggle combinations
+
+| Bloom | Enhanced DoF | Block 2 |
+|---|---|---|
+| Off | Off | Reconstruct, encode with rain, then Vanilla DoF and Vanilla bloom |
+| On | Off | Working image, pyramid, bloom, encode with rain, then Vanilla DoF |
+| Off | On | Working image, HDR DoF, encode without a second rain add, skip native DoF |
+| On | On | Working image, pyramid, bloom, HDR DoF, encode without a second rain add |
+
+`RecordPostProcess` cannot stay gated only on bloom. The working image and, if bloom is on, the pyramid must still build when only one of the two effects is on.
+
+### Fallback, replay, and fill-only
+
+If reconstruction fails or a list is replayed, native DoF was already skipped at record time. `CopyNative` fills the encoded output, then fallback DoF must still run. That path has no reconstruction linear image. Decode the copied encoded scene to linear, blur, and encode. Do not rebuild highlights from alpha.
+
+Fill-only scenes already skip Enhanced DoF. Leave that as it is.
+
+If Enhanced DoF is toggled off while a bypassed scene is still queued, keep the current rule: already-bypassed scenes still run Enhanced DoF, because native draws were already skipped.
+
+### Failure cases that must not ship
+
+- Block 2 writes linear DoF and skips encode. List 2 then reads the wrong domain.
+- Rain is added in the working image and again at encode.
+- Rain is added in linear light.
+- DoF writes TAA history.
+- Encode runs before DoF, then DoF reads the encoded scene again.
+- Fallback leaves a bypassed scene with no DoF.
+- `DRAW2D_SHRINK` droplets are folded into the working image and then blurred.
+- Bloom’s FFT result is used as the DoF kernel.
+- CoC, onset, or clamps change with the HDR move.
+
+### Files
+
+| File | Change |
+|---|---|
+| `reconstruction/d3d12.hpp` | Shared post order, working image, encode after DoF, fallback decode path |
+| `reconstruction/analytical/mgsv_taa.cs_6_8.hlsl` | Stop encoding in the resolve |
+| `reconstruction/analytical/runtime.hpp` | Call the shared post order |
+| `reconstruction/fsr/runtime.hpp`, `dlss/runtime.hpp`, `xess/runtime.hpp` | Delay encode |
+| `reconstruction/encode_reconstruction.cs_6_8.hlsl` | Encode the DoF result; skip rain when DoF already blended it |
+| `postprocess/scene_pyramid.*` | Read the working image; drop the pyramid rain add |
+| `postprocess/depth_of_field/enhanced.hpp` and `dof_*.hlsl` | Linear input and output; drop highlight rebuild |
+| `reconstruction/README.md`, `notes/postprocessing-and-ui.md`, `docs/ARCHITECTURE.md` | New order and HDR rule |
+
+### Build order
+
+1. Add the working image and a no-op DoF slot. Encode after that slot. The picture must match current encode.
+2. Point DoF at the working image, drop the highlight rebuild, composite linear, then encode.
+3. Split Analytical TAA encode out of the resolve.
+4. Make fallback decode, blur, and encode.
+5. Build the pyramid from the working image when bloom is on, even if DoF is off.
+6. Only after that, consider denser discs or Full Scatter layered convolution.
+
+### Check
+
+- Gameplay Extra High: focus, onset, and `9/30` px radius still match Vanilla. Discs may be brighter.
+- Cutscene Full Scatter: large discs, no alpha rebuild.
+- In-focus subjects stay sharp. Far windows become discs. Near blur covers the background.
+- Near-camera rain defocuses with the scene. Lens droplets stay a later overlay.
+- Bloom still reaches tonemap.
+- Enhanced DoF off: native DoF unchanged.
+- Bloom off, DoF on: DoF still runs.
+- Reconstruction fallback and replay still produce DoF.
+- Compare Vanilla, current Enhanced, and HDR Enhanced at Mother Base windows, a close-up, rain, and a cutscene.
+
+### Out of scope
+
+- Changing CoC, aperture, or onset
+- Using bloom’s glare image as DoF
+- Shipping Enhanced motion blur
+- Shipping Full Scatter FFT convolution
+
 ## Open questions
 
 - How often the engine skips drawing the cascades while keeping their matrices.
