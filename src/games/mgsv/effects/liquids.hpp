@@ -31,7 +31,7 @@
 // Illumination and Sky on Enhanced, the ports in the presented main view reflect it; without
 // the inputs bound here they draw as the game does. While temporal reconstruction (DLSS, FSR,
 // XeSS, or Analytical TAA) is active, rain streaks (Primitive_TppFxRain_Boost) render exposed
-// sRGB-encoded additive rain into a direct-shared RGBA16F overlay composited after srgb::Encode,
+// sRGB-encoded additive rain into a direct-shared RGBA16F overlay blended in sRGB by Block 2,
 // reading the gathered local lights and (when Fog is Enhanced) its light bins and spot-shadow atlas.
 namespace mgsv::effects::liquids {
 

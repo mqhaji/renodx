@@ -3,9 +3,8 @@
 #include "../shared.h"
 
 // Single-pass SM 6.8 linear HDR scene mip pyramid (1/2, 1/4, 1/8, 1/16) built
-// from Block 2's full-resolution reconstruction output. Reused by near-field
-// optical glare/FFT bloom and upcoming Block 2 post-processing (Depth of Field).
-// Applies post-scene exposure once, sanitizes non-finite/negative values, and
+// from Block 2's exposed working image. Rain is already blended in sRGB there.
+// Restores solar headroom for bloom, sanitizes non-finite/negative values, and
 // applies a hue-preserving proportional FP16 overflow guard.
 
 cbuffer ScenePyramidConstants : register(b0) {
@@ -20,7 +19,6 @@ cbuffer ScenePyramidConstants : register(b0) {
 
 Texture2D<float4> linear_scene : register(t0);
 Texture2D<float4> scene_alpha_input : register(t1);
-Texture2D<float4> rain_layer_input : register(t2);
 SamplerState point_clamp : register(s0);
 SamplerState linear_clamp : register(s1);
 RWTexture2D<float4> out_mip0 : register(u0);
@@ -40,8 +38,8 @@ float3 SanitizeAndGuardFp16(float3 raw) {
 // FP16-clipped sun pixels using sky.hlsli's -beam_headroom stored in alpha.
 // Foreground geometry, clouds, the moon, and night scenes remain untouched.
 float3 SampleExposedWithHeadroom(float2 uv) {
-  const float3 raw_unexposed = linear_scene.SampleLevel(linear_clamp, uv, 0.0f).rgb;
-  const float unexposed_max = max(raw_unexposed.r, max(raw_unexposed.g, raw_unexposed.b));
+  const float3 exposed_scene = linear_scene.SampleLevel(linear_clamp, uv, 0.0f).rgb;
+  const float unexposed_max = max(exposed_scene.r, max(exposed_scene.g, exposed_scene.b)) / max(exposure_scale, 1.0e-6f);
   float headroom = 1.0f;
   [branch] if (unexposed_max > 8000.0f) {
     uint alpha_w = 0u, alpha_h = 0u;
@@ -63,16 +61,7 @@ float3 SampleExposedWithHeadroom(float2 uv) {
       }
     }
   }
-  float3 exposed = SanitizeAndGuardFp16(raw_unexposed * (exposure_scale * headroom));
-  uint rain_w = 0u, rain_h = 0u;
-  rain_layer_input.GetDimensions(rain_w, rain_h);
-  if (rain_w > 0u && rain_h > 0u) {
-    const float3 rain_encoded = rain_layer_input.SampleLevel(linear_clamp, uv + jitter_uv, 0.0f).rgb;
-    if (all(isfinite(rain_encoded)) && any(rain_encoded > 1.0e-6f)) {
-      exposed = SanitizeAndGuardFp16(renodx::color::srgb::Decode(renodx::color::srgb::Encode(exposed) + max(0.0f, rain_encoded)));
-    }
-  }
-  return exposed;
+  return SanitizeAndGuardFp16(exposed_scene * headroom);
 }
 
 [numthreads(64, 1, 1)] void main(

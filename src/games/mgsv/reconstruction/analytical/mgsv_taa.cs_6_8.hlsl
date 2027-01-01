@@ -4,29 +4,22 @@
 // Analytical TAA resolve: one D3D12 compute dispatch per reconstructed scene,
 // at native output size. Reads the linear color, motion, and depth that
 // prepare_reconstruction wrote, plus last frame's linear history. Writes the new
-// linear history and the game-encoded scene into the shared output, so this
-// method needs no separate encode pass. b0 supplies post_scene_exposure_scale
-// from the shared preparation constants.
+// unexposed linear history. Block 2 encodes after bloom and DoF. Diagnostic
+// views at 2.5 and above still write the shared output directly, sRGB-encoded
+// and without rain.
 
 Texture2D<float4> current_color_texture : register(t0);
 Texture2D<float4> previous_history_texture : register(t1);
 Texture2D<float2> velocity_texture : register(t2);
 Texture2D<float4> depth_texture : register(t3);
 Texture2D<float4> motion_debug_texture : register(t4);
-Texture2D<float4> rain_layer_input : register(t5);
 
 SamplerState point_sampler : register(s0);
-SamplerState linear_clamp : register(s1);
 
 groupshared float3 current_tile[100];
 
 RWTexture2D<float4> current_history_output : register(u0);
 RWTexture2D<float4> encoded_scene_output : register(u1);
-
-// Matches PrepareConstants.post_scene_exposure_scale (prepare_constants.hlsli).
-cbuffer ReconstructionPrepareConstants : register(b0) {
-  float post_scene_exposure_scale : packoffset(c6.x);
-};
 
 cbuffer TaaResolveConstants : register(b1) {
   float diagnostic_view;
@@ -60,10 +53,6 @@ struct VelocitySelection {
   float2 uv;
   float depth;
 };
-
-float3 EncodeSceneColor(float3 color) {
-  return renodx::color::srgb::Encode(max(0.f.xxx, color));
-}
 
 // Filters the current frame and builds broad/tight color bounds for history clipping.
 Neighborhood BuildCurrentNeighborhood(uint2 group_thread, float3 center_color) {
@@ -332,17 +321,7 @@ float ComputeHistoryBlend(float3 history_color, float3 clip_min, float3 clip_max
   const float3 linear_output = all(isfinite(raw_linear_output)) ? min(max(0.f.xxx, raw_linear_output), 65504.f) : 0.f.xxx;
   const float safe_alpha = isfinite(raw_current.a) ? raw_current.a : 0.f;
   current_history_output[dispatch_thread_id.xy] = float4(linear_output, safe_alpha);
-  const float exposure_scale = (diagnostic_view >= 2.5f ? 1.f : post_scene_exposure_scale);
-  float3 encoded_color = EncodeSceneColor(linear_output * exposure_scale);
-  if (diagnostic_view < 2.5f) {
-    uint rain_w = 0u, rain_h = 0u;
-    rain_layer_input.GetDimensions(rain_w, rain_h);
-    if (rain_w > 0u && rain_h > 0u) {
-      const float3 rain_encoded = rain_layer_input.SampleLevel(linear_clamp, uv + current_jitter_uv, 0.0f).rgb;
-      if (all(isfinite(rain_encoded))) {
-        encoded_color = min(encoded_color + max(0.f.xxx, rain_encoded), 65504.f);
-      }
-    }
+  if (diagnostic_view >= 2.5f) {
+    encoded_scene_output[dispatch_thread_id.xy] = float4(renodx::color::srgb::Encode(linear_output), safe_alpha);
   }
-  encoded_scene_output[dispatch_thread_id.xy] = float4(encoded_color, safe_alpha);
 }

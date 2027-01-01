@@ -5,8 +5,7 @@
 #include "../../shared.h"
 
 // Shared constants and helpers for Block 2 D3D12 Enhanced Depth of Field.
-// Operates directly on the reconstruction output (sRGB-encoded linear HDR +
-// rain + scene alpha) and output-size reverse-Z FP32 depth.
+// Operates on the exposed linear working image and output-size reverse-Z FP32 depth.
 cbuffer DofConstants : register(b0) {
   uint2 output_size;
   uint2 half_size;
@@ -21,15 +20,14 @@ cbuffer DofConstants : register(b0) {
   float max_far_px;
   float smallest_blur_px;
   uint dilate_tiles;
-  float highlight_peak;
-  float dof_pad0;
+  float2 jitter_uv;
   uint2 alloc_half_size;
   float2 inv_alloc_half_size;
-  float4 dof_end_pad;
+  uint pyramid_mips;
+  float3 dof_end_pad;
 };
 
 static const float MAXIMUM_BLUR_PX = 4.0;
-static const float3 HIGHLIGHT_LUMA = float3(0.2125, 0.7154, 0.0721);
 
 // Exact decoded MGSV signed CoC radius in output pixels:
 // negative = foreground (in front of focus), positive = background (behind focus).
@@ -51,23 +49,5 @@ float ComputeBlurMask(float abs_coc_px) {
   return saturate((abs_coc_px - smallest_blur_px) / ramp);
 }
 
-float3 DecodeSceneLinear(float3 encoded) {
-  const float3 safe = all(isfinite(encoded)) ? max(0.0, encoded) : 0.0;
-  return min(renodx::color::srgb::DecodeSafe(safe), 65504.0);
-}
-
-// Vanilla scatter ColorDecode. Limited Scatter sets highlight_peak to 0, so this
-// leaves the decoded RGB unchanged. Full Scatter rebuilds HDR from scene alpha.
-float3 DecodeScatterHighlight(float3 linear_color, float scene_alpha) {
-  if (highlight_peak <= 0.0) return linear_color;
-  const float luma = max(dot(linear_color, HIGHLIGHT_LUMA), 1.0e-6);
-  const float hdr = min(scene_alpha * scene_alpha * 32.0, highlight_peak);
-  return (hdr >= 1.0) ? (linear_color * (hdr / luma)) : linear_color;
-}
-
-float3 EncodeSceneSrgb(float3 linear_color) {
-  const float3 safe = all(isfinite(linear_color)) ? min(max(0.0, linear_color), 65504.0) : 0.0;
-  return renodx::color::srgb::Encode(safe);
-}
 
 #endif  // SRC_GAMES_MGSV_POSTPROCESS_DEPTH_OF_FIELD_DOF_COMMON_HLSLI_

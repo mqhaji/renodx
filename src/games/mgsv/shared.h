@@ -126,7 +126,7 @@ cbuffer RenoDXSettings : register(b13) {
 #define RENODX_COLOR_GRADE_STRENGTH shader_injection.scene_grade_strength
 #define RENODX_COLOR_GRADE_SCALING  shader_injection.scene_grade_scaling
 
-#define CUSTOM_BLOOM_TYPE            shader_injection.bloom_type
+#define CUSTOM_BLOOM_TYPE            ((CUSTOM_RECONSTRUCTION_MODE != 0.f && RENODX_TONE_MAP_TYPE != 0.f && shader_injection.d3d12_shaders_available >= 0.5f) ? shader_injection.bloom_type : 0.f)
 #define CUSTOM_BLOOM_STRENGTH        shader_injection.bloom_strength
 #define CUSTOM_FILM_GRAIN_RANDOM     shader_injection.film_grain_random
 #define CUSTOM_FILM_GRAIN_STRENGTH   shader_injection.film_grain_strength

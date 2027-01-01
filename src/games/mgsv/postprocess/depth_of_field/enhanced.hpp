@@ -30,10 +30,10 @@
 #include "../../rendering/live_shaders.hpp"
 
 // Block 2 D3D12 Enhanced Depth of Field (SM 6.8). Runs after temporal_depth on
-// the already-reconstructed, post-exposure, rain-composited output image and
-// unjittered reverse-Z depth. It always authors Vanilla Extra High scatter:
-// Limited Scatter in gameplay, Full Scatter when a cutscene or camera asks.
-// The gather math can differ from the native sprite chain.
+// the exposed linear working image and unjittered reverse-Z depth. It always
+// authors Vanilla Extra High scatter: Limited Scatter in gameplay, Full Scatter
+// when a cutscene or camera asks. The gather math can differ from the native
+// sprite chain.
 namespace mgsv::postprocess::depth_of_field::enhanced {
 
 namespace compute = rendering::d3d12_compute;
@@ -45,8 +45,6 @@ inline constexpr float NEAR_RADIUS_CAP = 6.f;
 inline constexpr float FULL_COC_LIMIT = 255.f;
 inline constexpr uint32_t NEAR_RADIUS_CAP_FLAG = 1u;
 inline constexpr uint32_t SCATTER_FLAG = 8u;
-inline constexpr uint32_t LIMITED_SCATTER_FLAG = 16u;
-inline constexpr float FULL_SCATTER_HIGHLIGHT_PEAK = 32.f;
 inline constexpr UINT PYRAMID_MIPS = 5u;
 
 // Menu setting binding: 0 = Vanilla, 1 = Enhanced.
@@ -71,15 +69,15 @@ struct alignas(16) DofConstants {
   float max_far_px = 0.f;
   float smallest_blur_px = 0.85f;
   uint32_t dilate_tiles = 0u;
-  float highlight_peak = 0.f;
-  float dof_pad0 = 0.f;
+  std::array<float, 2> jitter_uv = {};
   std::array<uint32_t, 2> alloc_half_size = {};
   std::array<float, 2> inv_alloc_half_size = {};
-  std::array<float, 4> dof_end_pad = {};
+  uint32_t pyramid_mips = PYRAMID_MIPS;
+  std::array<float, 3> dof_end_pad = {};
 };
 static_assert(sizeof(DofConstants) == 112u);
-static_assert(offsetof(DofConstants, highlight_peak) == 72u);
 static_assert(offsetof(DofConstants, alloc_half_size) == 80u);
+static_assert(offsetof(DofConstants, pyramid_mips) == 96u);
 
 struct SceneParams {
   uint64_t scene = 0u;
@@ -245,18 +243,22 @@ inline void Destroy() {
   runtime = {};
 }
 
-// Expects encoded_output in UNORDERED_ACCESS and depth_resource in
-// NON_PIXEL_SHADER_RESOURCE. Leaves both in those same states and all private
-// DoF textures in COMMON.
-inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
-                   compute::Frame* frame, ID3D12Resource* encoded_output,
-                   ID3D12Resource* depth_resource, const reconstruction::ValidatedFrameInputs& inputs,
-                   const SceneParams& params, UINT output_width, UINT output_height,
-                   rendering::d3d12_timing::Scope* timing) {
-  if (device12 == nullptr || commands == nullptr || frame == nullptr || encoded_output == nullptr
-      || depth_resource == nullptr || output_width < 32u || output_height < 32u
-      || !params.bypassed) return;
-  if ((params.flags & SCATTER_FLAG) == 0u) return;
+// Expects linear_output, depth_resource, and scene_alpha in
+// NON_PIXEL_SHADER_RESOURCE, and encoded_output in UNORDERED_ACCESS. Writes the
+// encoded scene and leaves the inputs in their incoming states.
+[[nodiscard]] inline bool Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
+                                 compute::Frame* frame, ID3D12Resource* linear_output,
+                                 ID3D12Resource* depth_resource, ID3D12Resource* scene_alpha,
+                                 ID3D12Resource* encoded_output, const reconstruction::ValidatedFrameInputs& inputs,
+                                 const SceneParams& params, UINT output_width, UINT output_height,
+                                 std::array<float, 2> jitter_uv, rendering::d3d12_timing::Scope* timing) {
+  if (device12 == nullptr || commands == nullptr || frame == nullptr || linear_output == nullptr
+      || depth_resource == nullptr || scene_alpha == nullptr || encoded_output == nullptr
+      || output_width < 32u || output_height < 32u
+      || !params.bypassed) {
+    return false;
+  }
+  if ((params.flags & SCATTER_FLAG) == 0u) return false;
   const bool bit0 = (params.flags & NEAR_RADIUS_CAP_FLAG) != 0u;
   const float scale_px = static_cast<float>(output_width) / 1280.f;
   const float focus_z = std::max(params.values[1], 1.0e-4f);
@@ -266,7 +268,6 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
   const float raw_far = (params.values[6] > 0.f ? params.values[6] : FULL_COC_LIMIT);
   const float max_far_px = std::min(scale_px * raw_far, 256.f);
   const float smallest_blur_px = std::min(MAXIMUM_CUTOFF, static_cast<float>(output_width) * (REFERENCE_CUTOFF / REFERENCE_WIDTH));
-  const float highlight_peak = ((params.flags & LIMITED_SCATTER_FLAG) != 0u) ? 0.f : FULL_SCATTER_HIGHLIGHT_PEAK;
   bool should_log = false;
   {
     const std::unique_lock lock(log_state.mutex);
@@ -301,7 +302,7 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
   }
   if (!std::isfinite(coc_scale_px) || !std::isfinite(focus_z) || !std::isfinite(max_near_px) || !std::isfinite(max_far_px)
       || coc_scale_px <= 1.0e-5f || std::max(max_near_px, max_far_px) <= smallest_blur_px) {
-    return;
+    return false;
   }
 
   if (runtime.device.Get() != device12) {
@@ -312,7 +313,7 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
     runtime.prefilter.Create(device12, rendering::live_shaders::Bytes("dof_prefilter", __dof_prefilter), 2u, (3u * PYRAMID_MIPS) + 1u, 1u);
     runtime.tile_dilate.Create(device12, rendering::live_shaders::Bytes("dof_tile_dilate", __dof_tile_dilate), 1u, 1u, 1u);
     runtime.gather.Create(device12, rendering::live_shaders::Bytes("dof_gather", __dof_gather), 4u, 2u, 1u);
-    runtime.combine.Create(device12, rendering::live_shaders::Bytes("dof_combine", __dof_combine), 4u, 1u, 1u);
+    runtime.combine.Create(device12, rendering::live_shaders::Bytes("dof_combine", __dof_combine), 6u, 1u, 1u);
     runtime.shader_revision = rendering::live_shaders::Revision();
     runtime.ready = true;
   }
@@ -340,6 +341,12 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
     runtime.tile_height = tile_h;
   }
 
+  // Keep every mip the near and far gathers can sample. The host estimate is
+  // coarser than the shader's far mip rule, so Limited Scatter can skip unused
+  // levels without leaving Full Scatter short of mip 4.
+  const float max_search = 0.5f * std::max(max_near_px / 8.f, max_far_px / 5.f);
+  const float max_mip = std::clamp(std::log2(std::max(max_search, 1.f)), 0.f, static_cast<float>(PYRAMID_MIPS - 1u));
+  const uint32_t pyramid_mips = std::min(PYRAMID_MIPS, static_cast<uint32_t>(std::floor(max_mip)) + 2u);
   const DofConstants constants = {
       .output_size = {output_width, output_height},
       .half_size = {runtime.half_width, runtime.half_height},
@@ -354,9 +361,10 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
       .max_far_px = max_far_px,
       .smallest_blur_px = smallest_blur_px,
       .dilate_tiles = (max_near_px > smallest_blur_px) ? std::min(static_cast<uint32_t>(std::ceil(max_near_px / 16.f)), 16u) : 0u,
-      .highlight_peak = highlight_peak,
+      .jitter_uv = jitter_uv,
       .alloc_half_size = {runtime.alloc_half_width, runtime.alloc_half_height},
       .inv_alloc_half_size = {1.f / static_cast<float>(runtime.alloc_half_width), 1.f / static_cast<float>(runtime.alloc_half_height)},
+      .pyramid_mips = pyramid_mips,
   };
   const D3D12_GPU_VIRTUAL_ADDRESS constants_address = frame->Upload(&constants, sizeof(constants));
 
@@ -369,14 +377,13 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
   auto* near_blur = runtime.near_blur.Get();
 
   // Pass 1: single-pass 5-mip premultiplied prefilter + 16x16 tile CoC bounds.
-  compute::Transition(commands, encoded_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, far_half, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   compute::Transition(commands, near_half, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   compute::Transition(commands, coc_half, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   compute::Transition(commands, tile_coc, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   {
     const UINT first = frame->Allocate(2u + (3u * PYRAMID_MIPS) + 1u);
-    device12->CreateShaderResourceView(encoded_output, nullptr, frame->Cpu(first));
+    device12->CreateShaderResourceView(linear_output, nullptr, frame->Cpu(first));
     device12->CreateShaderResourceView(depth_resource, nullptr, frame->Cpu(first + 1u));
     for (UINT mip = 0u; mip < PYRAMID_MIPS; ++mip) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC color_uav = {
@@ -417,7 +424,7 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
     }
   }
 
-  // Pass 3: half-res trilinear mip-matched rotated disc gather on active tiles.
+  // Pass 3: half-res far disc grid and rotated near gather on active tiles.
   compute::Transition(commands, far_half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, near_half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, coc_half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -431,13 +438,13 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
         .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        .Texture2D = {.MipLevels = PYRAMID_MIPS},
+        .Texture2D = {.MipLevels = pyramid_mips},
     };
     const D3D12_SHADER_RESOURCE_VIEW_DESC coc_srv = {
         .Format = DXGI_FORMAT_R16G16_FLOAT,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        .Texture2D = {.MipLevels = PYRAMID_MIPS},
+        .Texture2D = {.MipLevels = pyramid_mips},
     };
     device12->CreateShaderResourceView(far_half, &color_srv, frame->Cpu(first));
     device12->CreateShaderResourceView(near_half, &color_srv, frame->Cpu(first + 1u));
@@ -453,20 +460,22 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
     }
   }
 
-  // Pass 4: full-res in-place composite (sharp tiles exit without writing).
+  // Pass 4: full-res composite and encode. Sharp tiles still write, because this
+  // pass also owns the encode.
   compute::Transition(commands, far_blur, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, near_blur, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, far_half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   compute::Transition(commands, near_half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   compute::Transition(commands, coc_half, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-  compute::Transition(commands, encoded_output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   {
-    const UINT first = frame->Allocate(5u);
+    const UINT first = frame->Allocate(7u);
     device12->CreateShaderResourceView(depth_resource, nullptr, frame->Cpu(first));
     device12->CreateShaderResourceView(tile_dilated, nullptr, frame->Cpu(first + 1u));
     device12->CreateShaderResourceView(far_blur, nullptr, frame->Cpu(first + 2u));
     device12->CreateShaderResourceView(near_blur, nullptr, frame->Cpu(first + 3u));
-    device12->CreateUnorderedAccessView(encoded_output, nullptr, nullptr, frame->Cpu(first + 4u));
+    device12->CreateShaderResourceView(linear_output, nullptr, frame->Cpu(first + 4u));
+    device12->CreateShaderResourceView(scene_alpha, nullptr, frame->Cpu(first + 5u));
+    device12->CreateUnorderedAccessView(encoded_output, nullptr, nullptr, frame->Cpu(first + 6u));
     runtime.combine.Bind(commands, *frame, first);
     commands->SetComputeRootConstantBufferView(1u, constants_address);
     commands->Dispatch((output_width + 7u) / 8u, (output_height + 7u) / 8u, 1u);
@@ -481,6 +490,7 @@ inline void Record(ID3D12Device* device12, ID3D12GraphicsCommandList* commands,
   rendering::d3d12_capture::Capture(device12, commands, "dof_tile_dilated", tile_dilated, D3D12_RESOURCE_STATE_COMMON);
   rendering::d3d12_capture::Capture(device12, commands, "dof_far_blur", far_blur, D3D12_RESOURCE_STATE_COMMON);
   rendering::d3d12_capture::Capture(device12, commands, "dof_near_blur", near_blur, D3D12_RESOURCE_STATE_COMMON);
+  return true;
 }
 
 }  // namespace mgsv::postprocess::depth_of_field::enhanced

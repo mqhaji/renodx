@@ -29,8 +29,8 @@
 #include "sdk/include/xess/xess_d3d12.h"
 
 // Intel XeSS Super Resolution (XeSS-SR) through libxess.dll beside mgsvtpp.exe.
-// Uses the same D3D12 bridge device, queue, prepared inputs, and output encoder
-// as FSR and DLSS; the DLL owns its shaders, scratch memory, and history.
+// Uses the same D3D12 bridge device, queue, prepared inputs, and Block 2 encode
+// path as FSR and DLSS; the DLL owns its shaders, scratch memory, and history.
 namespace mgsv::reconstruction::xess {
 
 static std::atomic<bool> runtime_failed = false;
@@ -301,8 +301,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
     };
     CheckXess(library.execute(resources.context, evaluation.commands, &execute_params), "Evaluate XeSS");
     dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    dx12::Encode(evaluation, resources.linear_output.Get());
-    dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    return resources.linear_output.Get();
   });
   if (succeeded) {
     resources.recording_failed = false;

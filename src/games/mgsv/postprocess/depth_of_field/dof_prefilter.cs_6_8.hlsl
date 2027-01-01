@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "dof_common.hlsli"
 
-// Pass 1: single-pass 5-mip premultiplied near/far prefilter + CoC pyramid +
-// 16x16 full-res tile CoC bounds. Each 16x16 threadgroup covers one 16x16
-// half-res block (32x32 full-res = 2x2 tiles of tile_coc).
-Texture2D<float4> encoded_scene : register(t0);
+// Pass 1: one dispatch builds the premultiplied near/far and CoC pyramids and
+// the 16x16 tile CoC bounds. Each 16x16 group covers one half-res block, which
+// is 32x32 output pixels and 2x2 tiles. Limited Scatter writes only the mips
+// the gather can sample; the remaining reductions still fill tile_coc.
+Texture2D<float4> linear_scene : register(t0);
 Texture2D<float> scene_depth : register(t1);
 RWTexture2D<float4> far_mip0 : register(u0);
 RWTexture2D<float4> far_mip1 : register(u1);
@@ -72,8 +73,7 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
       const int2 px = min(base_px + int2(dx, dy), max_px);
       const float raw_depth = scene_depth.Load(int3(px, 0));
       const float coc = ComputeSignedCocPx(raw_depth);
-      const float4 encoded = encoded_scene.Load(int3(px, 0));
-      float3 lin = DecodeScatterHighlight(DecodeSceneLinear(encoded.rgb), encoded.a);
+      const float3 lin = max(linear_scene.Load(int3(px, 0)).rgb, 0.0);
 
       if (in_half) {
         local_min_coc = min(local_min_coc, coc);
@@ -141,7 +141,7 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
   }
   GroupMemoryBarrierWithGroupSync();
 
-  // Mip 2 (4x4 per group).
+  // Keep reducing for tile bounds even when this mip is not written.
   if (((gtid.x | gtid.y) & 3u) == 0u) {
     float4 f2;
     float4 n2;
@@ -151,7 +151,7 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
     const float max_far = max(max(gs_max_far[idx], gs_max_far[idx + 2u]), max(gs_max_far[idx + 32u], gs_max_far[idx + 34u]));
     const float min_coc = min(min(gs_min_coc[idx], gs_min_coc[idx + 2u]), min(gs_min_coc[idx + 32u], gs_min_coc[idx + 34u]));
     const uint2 dst = id.xy >> 2u;
-    if (all(dst < (alloc_half_size >> 2u))) {
+    if (pyramid_mips > 2u && all(dst < (alloc_half_size >> 2u))) {
       far_mip2[dst] = f2;
       near_mip2[dst] = n2;
       coc_mip2[dst] = c2;
@@ -165,7 +165,6 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
   }
   GroupMemoryBarrierWithGroupSync();
 
-  // Mip 3 (2x2 per group) + 16x16 full-res tile CoC bounds.
   if (((gtid.x | gtid.y) & 7u) == 0u) {
     float4 f3;
     float4 n3;
@@ -175,7 +174,7 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
     const float max_far = max(max(gs_max_far[idx], gs_max_far[idx + 4u]), max(gs_max_far[idx + 64u], gs_max_far[idx + 68u]));
     const float min_coc = min(min(gs_min_coc[idx], gs_min_coc[idx + 4u]), min(gs_min_coc[idx + 64u], gs_min_coc[idx + 68u]));
     const uint2 dst = id.xy >> 3u;
-    if (all(dst < (alloc_half_size >> 3u))) {
+    if (pyramid_mips > 3u && all(dst < (alloc_half_size >> 3u))) {
       far_mip3[dst] = f3;
       near_mip3[dst] = n3;
       coc_mip3[dst] = c3;
@@ -189,8 +188,7 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
   }
   GroupMemoryBarrierWithGroupSync();
 
-  // Mip 4 (1x1 per group).
-  if (idx == 0u) {
+  if (pyramid_mips > 4u && idx == 0u) {
     float4 f4;
     float4 n4;
     float2 c4;

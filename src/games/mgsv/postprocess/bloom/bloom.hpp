@@ -33,14 +33,22 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
   registry->insert(
       position, {
                     new renodx::utils::settings::Setting{
+                        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                        .label = "Enhanced bloom requires RenoDX tone mapping, temporal reconstruction and D3D12 shaders.",
+                        .section = "Effects",
+                        .tint = 0xFF0000,
+                        .is_visible = [injection] { return injection->reconstruction_mode == 0.f || injection->tone_map_type == 0.f || injection->d3d12_shaders_available < 0.5f; },
+                    },
+                    new renodx::utils::settings::Setting{
                         .key = "FxBloomType",
                         .binding = &injection->bloom_type,
                         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
                         .default_value = 1.f,
                         .label = "Bloom Type",
                         .section = "Effects",
-                        .tooltip = "Vanilla preserves the game's bloom. Enhanced spreads linear scene light into a tighter glow.",
+                        .tooltip = "Vanilla preserves the game's bloom. Enhanced spreads linear scene light into a tighter glow. Enhanced bloom needs temporal reconstruction.",
                         .labels = {"Vanilla", "Enhanced"},
+                        .is_enabled = [injection] { return injection->reconstruction_mode != 0.f && injection->tone_map_type != 0.f && injection->d3d12_shaders_available >= 0.5f; },
                         .on_change_value = [](float, float current) { reshade::log::message(reshade::log::level::info, current >= 0.5f ? "Bloom: Enhanced" : "Bloom: Vanilla"); },
                     },
                     new renodx::utils::settings::Setting{

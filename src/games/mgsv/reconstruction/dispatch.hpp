@@ -287,6 +287,11 @@ inline bool DispatchValidatedLocked(ValidatedFrameInputs& inputs) {
       case state::TemporalMode::AUTO:
       case state::TemporalMode::OFF:            break;
     }
+  } catch (const dx12::PostProcessError& error) {
+    static uint64_t last_post_failure = std::numeric_limits<uint64_t>::max();
+    if (logging::ShouldLogFrame(state::CurrentFrameToken(), last_post_failure)) {
+      logging::Warn("Block 2 post-processing failed: ", error.what());
+    }
   } catch (const std::exception& error) {
     static uint64_t last_backend_failure = std::numeric_limits<uint64_t>::max();
     if (logging::ShouldLogFrame(state::CurrentFrameToken(), last_backend_failure)) {
@@ -512,21 +517,15 @@ inline void ScheduleSceneLocked(reshade::api::command_list* cmd_list) {
               // The next reconstruction must not continue history across this scene.
               InvalidateAllHistories("a scene was filled without reconstruction");
             }
+            if (postprocess::bloom::fft::active.load(std::memory_order_acquire)) {
+              postprocess::bloom::fft::ClearOutput(context);
+            }
             if (scene->post_output != nullptr) {
               if (reconstructs) {
                 scene->post_output->PrepareDepth(context, scene->inputs.camera.jitter_uv_x, scene->inputs.camera.jitter_uv_y, post_exposure_scale,
                                                  /*update_ui_depth=*/false, /*fill_aligned_depth=*/true);
               }
-              if (postprocess::bloom::fft::active.load(std::memory_order_acquire)) {
-                postprocess::bloom::fft::ClearOutput(context);
-              }
               scene->post_output->CopyNative(context);
-              postprocess::depth_of_field::enhanced::SceneParams dof_params;
-              if (execution.state_saved && scene->inputs.device == runtime_device && !scene->fill_only
-                  && postprocess::depth_of_field::enhanced::TryGetBypassedParams(
-                      scene->inputs.camera.scene, scene->inputs.camera.owner_generation, &dof_params)) {
-                dx12::ApplyFallbackDof(context, scene->inputs, dof_params);
-              }
             } },
           // No D3D12 hand-off is possible inside another deferred list, so
           // the scene is reported as a submission failure.

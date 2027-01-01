@@ -552,7 +552,7 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
       // controls among them in Effects; each other feature appends its section.
       mgsv::settings::AppendSettings(&settings, &shader_injection, &output_state);
       mgsv::postprocess::bloom::AppendSettings(&settings, &shader_injection);
-      mgsv::postprocess::depth_of_field::AppendSettings(&settings);
+      mgsv::postprocess::depth_of_field::AppendSettings(&settings, &shader_injection);
       mgsv::lighting::shadows::AppendSettings(&settings, &shader_injection, &shadow_settings);
       mgsv::reconstruction::settings::AppendSettings(&settings, &shader_injection, &reconstruction_settings);
       mgsv::presentation::AppendSettings(&settings, &presentation_settings);

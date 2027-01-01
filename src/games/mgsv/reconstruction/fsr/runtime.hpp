@@ -225,11 +225,10 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
         .viewSpaceToMetersFactor = 1.f,
     };
     CheckFsr(library.dispatch(&resources.context, &dispatch.header), "Evaluate FSR");
-    // The SDK restores external resources to their declared states. Encode
-    // into the shared game destination in the same D3D12 submission.
+    // The SDK restores external resources to their declared states. Block 2
+    // then builds the working image if needed and encodes the shared scene.
     dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    dx12::Encode(evaluation, resources.linear_output.Get());
-    dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    return resources.linear_output.Get();
   });
   if (succeeded) {
     resources.recording_failed = false;

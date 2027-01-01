@@ -27,6 +27,7 @@
 #include "../../engine/shader_names.hpp"
 #include "../../reconstruction/state.hpp"
 #include "../../rendering/d3d11_resources.hpp"
+#include "../../shared.h"
 #include "enhanced.hpp"
 
 // Steady far-blur edges under temporal reconstruction (see the reconstruction
@@ -41,21 +42,31 @@ inline std::atomic<bool> steady_far_edges = true;
 // not blended back in when returning to Vanilla without a camera cut.
 inline std::atomic<bool> history_invalidated = false;
 
-inline void AppendSettings(renodx::utils::settings::Settings* registry) {
+inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderInjectData* injection) {
   if (std::ranges::any_of(*registry, [](auto* setting) { return setting->key == "FxDepthOfFieldType"; })) return;
   const auto position = std::ranges::find_if(*registry, [](auto* setting) { return setting->key == "FxMotionBlurStrength"; });
   registry->insert(
       position,
-      new renodx::utils::settings::Setting{
-          .key = "FxDepthOfFieldType",
-          .binding = &enhanced::mode,
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 1.f,
-          .label = "Depth of Field",
-          .section = "Effects",
-          .tooltip = "Vanilla preserves the game's native DoF passes. Enhanced always authors Vanilla Extra High scatter, even if Post Processing is lower: Limited Scatter in gameplay, Full Scatter when a cutscene or camera asks. The gather math can differ from the native sprite chain. Gameplay DoF Off is still respected.",
-          .labels = {"Vanilla", "Enhanced"},
-          .on_change_value = [](float, float current) { reshade::log::message(reshade::log::level::info, current >= 0.5f ? "Depth of Field: Enhanced" : "Depth of Field: Vanilla"); },
+      {
+          new renodx::utils::settings::Setting{
+              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+              .label = "Enhanced Depth of Field needs temporal reconstruction and D3D12 shaders.",
+              .section = "Effects",
+              .tint = 0xFF0000,
+              .is_visible = [injection] { return injection->reconstruction_mode == 0.f || injection->d3d12_shaders_available < 0.5f; },
+          },
+          new renodx::utils::settings::Setting{
+              .key = "FxDepthOfFieldType",
+              .binding = &enhanced::mode,
+              .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+              .default_value = 1.f,
+              .label = "Depth of Field",
+              .section = "Effects",
+              .tooltip = "Vanilla preserves the game's native DoF passes. Enhanced always authors Vanilla Extra High scatter, even if Post Processing is lower: Limited Scatter in gameplay, Full Scatter when a cutscene or camera asks. The gather math can differ from the native sprite chain. Gameplay DoF Off is still respected. Enhanced Depth of Field needs temporal reconstruction.",
+              .labels = {"Vanilla", "Enhanced"},
+              .is_enabled = [injection] { return injection->reconstruction_mode != 0.f && injection->d3d12_shaders_available >= 0.5f; },
+              .on_change_value = [](float, float current) { reshade::log::message(reshade::log::level::info, current >= 0.5f ? "Depth of Field: Enhanced" : "Depth of Field: Vanilla"); },
+          },
       });
 }
 

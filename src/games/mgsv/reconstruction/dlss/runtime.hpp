@@ -4,7 +4,7 @@
    probing, model selection, and D3D12 dispatch. Nothing is inspected or loaded
    until DLSS is requested; the probe and Streamline's start then run at
    Present. Each evaluation records into the shared D3D12 command list,
-   followed by the shared output encoder. */
+   followed by Block 2's working image, bloom, DoF, and encode. */
 
 #include <windows.h>
 
@@ -399,8 +399,8 @@ inline sl::DLSSOptions MakeOptions(resolution::Quality quality, uint32_t output_
 }
 
 // Runs once per reconstructed scene inside the scene's single D3D12
-// submission. Streamline records DLSS into that list, and the encoder follows
-// it to write the shared output texture.
+// submission. Streamline records DLSS into that list. Block 2 then writes the
+// shared output texture.
 inline bool Dispatch(const ValidatedFrameInputs& inputs) {
   const bool succeeded = dx12::Execute(inputs, !resources.history_initialized, [&](const dx12::Evaluation& evaluation) {
     if (!runtime_ready.load(std::memory_order_acquire) || !resources.streamline_held || inputs.device != resources.adapter_device) {
@@ -492,8 +492,7 @@ inline bool Dispatch(const ValidatedFrameInputs& inputs) {
                     " model=", FindModelOption(resources.feature_model)->label);
     }
     dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    dx12::Encode(evaluation, resources.linear_output.Get());
-    dx12::compute::Transition(evaluation.commands, resources.linear_output.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    return resources.linear_output.Get();
   });
   if (succeeded) {
     if (!resources.history_initialized) {

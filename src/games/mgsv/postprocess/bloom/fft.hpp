@@ -243,9 +243,9 @@ inline void Destroy() {
 }
 
 // Records FFT bloom and near-field optical glare fusion on D3D12 while
-// linear_output and motion_vectors are in NON_PIXEL_SHADER_RESOURCE and
-// scene_pyramid is in COMMON. Leaves inputs in NON_PIXEL_SHADER_RESOURCE and
-// all bloom/pyramid resources in COMMON.
+// the exposed working image and motion_vectors are in NON_PIXEL_SHADER_RESOURCE
+// and scene_pyramid is in COMMON. Leaves inputs in NON_PIXEL_SHADER_RESOURCE
+// and all bloom/pyramid resources in COMMON.
 inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12GraphicsCommandList* commands,
                    compute::Frame* frame, ID3D12Resource* linear_output, ID3D12Resource* motion_vectors,
                    std::array<float, 2> current_jitter_uv, bool allow_history,
@@ -513,7 +513,7 @@ inline void Record(ID3D12Device* device12, ID3D11Device* device11, ID3D12Graphic
   const DownsampleConstants ds_cb = {
       .input_size = (use_pyramid ? std::array<uint32_t, 2>{scene_pyramid::MipWidth(src_mip), scene_pyramid::MipHeight(src_mip)}
                                  : std::array<uint32_t, 2>{output_width, output_height}),
-      .exposure_scale = (use_pyramid ? 1.f : post_scene_exposure_scale),
+      .exposure_scale = 1.f,
       .mode = 0u,
   };
   if (use_pyramid) {

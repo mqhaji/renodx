@@ -16,8 +16,8 @@
 // rain draws (Primitive_TppFxRain_Boost) with hardware depth test and additive
 // blending while temporal reconstruction (DLSS, FSR, XeSS, or Analytical TAA)
 // is active, matching DrawParticle's additive blending. Exported directly to
-// D3D12 and composited after srgb::Encode (encode_reconstruction.cs_6_8.hlsl
-// and mgsv_taa.cs_6_8.hlsl).
+// D3D12. Encode adds it in sRGB when bloom and Enhanced DoF are both off;
+// otherwise the working image blends it in sRGB before bloom and DoF.
 namespace mgsv::rendering::rain_layer {
 
 struct State {
