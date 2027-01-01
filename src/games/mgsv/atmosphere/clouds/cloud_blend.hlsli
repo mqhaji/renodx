@@ -2,10 +2,12 @@
 #ifndef SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_BLEND_HLSLI_
 #define SRC_GAMES_MGSV_ATMOSPHERE_CLOUDS_CLOUD_BLEND_HLSLI_
 
-// The ports of the game's two cloud draws blend in linear light. The scene
-// target holds sRGB-encoded values, and the host binds a copy of what it held
-// just before the draw (runtime.hpp).
+// The ports of the game's two cloud draws. With the scene copy bound they blend
+// in linear light. The scene target holds sRGB-encoded values, and the host
+// binds a copy of what it held just before the draw (runtime.hpp). Without that
+// copy they keep the game's sRGB-encoded output.
 
+#include "../../rendering/game_shader_common.hlsli"
 #include "../../shared.h"
 #include "../fog/fog_read.hlsli"
 #include "../sky/atmosphere.hlsli"
@@ -17,6 +19,27 @@ Texture2D<float4> cloud_sky_change : register(t21);
 // Near-field volumetric shafts and depth (fog/near_field.hpp), bound at t22..t23.
 Texture2D<float4> near_fog_resolved : register(t22);
 Texture2D<float4> near_fog_depth : register(t23);
+// The game's 8 x 8 dither tile, bound with the cloud draws.
+Texture2D<float4> inMesh : register(t15);
+
+// The host binds the scene copy only for the Enhanced linear-light path.
+bool CloudSceneCopyBound() {
+  uint width = 0u;
+  uint height = 0u;
+  cloud_scene_behind.GetDimensions(width, height);
+  return width > 0u;
+}
+
+// The game's cloud output: dither in linear light, clamp, sRGB encode, then
+// premultiply. The dither stays only without temporal reconstruction, which
+// would take its fixed pattern for detail.
+float4 VanillaCloudOutput(float2 pixel, float4 color) {
+  if (CUSTOM_RECONSTRUCTION_MODE == 0.0) {
+    color += (inMesh.Sample(g_samplerPoint_Wrap, frac(pixel * 0.125)).x - 0.5) / 64.0;
+  }
+  color = max(color, 0.0);
+  return float4(GammaCorrection(color.rgb) * color.a, color.a);
+}
 
 // Applies cubic B-spline far fog (and near-field volumetric shafts when t22..t23
 // are bound in the main view) over cloud color before linear-light blending.

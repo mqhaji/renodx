@@ -1,6 +1,6 @@
 # Sky
 
-With **Atmosphere** (`AtmosphereMode`) on Enhanced (the default), the sky comes from a physical model of the air, the sun and moon are discs at their real brightness, and the [clouds](../clouds/README.md) are blended in linear light and cast shadows. The same sky, with its clouds and far fog, is kept in an environment map. With Global Illumination on Enhanced that map lights the ground, and reflections, water, glass and particles read it. Vanilla draws the game's sky and clouds.
+With **Atmosphere** (`AtmosphereMode`) on Enhanced (the default), the sky comes from a physical model of the air, the sun and moon are discs at their real brightness, and the [clouds](../clouds/README.md) are blended in linear light and cast shadows. The same sky, with its clouds and far fog, is kept in an environment map. With Global Illumination on Enhanced that map lights the ground, and reflections, water, glass and particles read it. Vanilla draws the game's sky; the cloud ports keep the game's light and sRGB-encoded blend.
 
 The goal is one sky that lights everything the player sees, as light really behaves, and that still looks like the game's in every weather and at every hour.
 

@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-// Port of the game's cloud shader (tpp3dfw_generativeClouds), which replaces
-// it in the main view while Sky is Enhanced (atmosphere/clouds).
-//
-// The clouds are the game's: its march, its far fog, and its light before
-// the sky's change. The game blends them over the sky in sRGB-encoded values,
-// which thins bright cloud edges and thickens dark ones; here they are blended
-// in linear light (cloud_blend.hlsli), and their light follows the sky's
-// change from the game's sky to the physical one (SkyChange), so they stay as
-// bright against the sky as the game has them. The game's dither is left out,
-// as in the sky ports under temporal reconstruction: it is a fixed pattern on
-// the screen, and the float target has no steps for it to hide.
+// Port of the game's cloud shader (tpp3dfw_generativeClouds). It always
+// replaces the game's shader. With Sky on Enhanced and the scene copy bound
+// (atmosphere/clouds), the clouds blend in linear light under the sky's
+// change. Otherwise the port keeps the game's light, bilinear far fog,
+// sRGB-encoded blend, and output, and leaves the 8 x 8 dither out under
+// temporal reconstruction.
 
 #include "../../../rendering/game_shader_common.hlsli"
 #include "../../fog/fog_read.hlsli"
@@ -33,8 +28,21 @@ void main(
   const float cover = opacity.x * (1.0 - marched.y);
   const float2 pixel = position.xy - 0.5;
   const float2 clip_position = ScreenToClipCoordinate(pixel);
-  // The whole sun or moon lights the clouds, not the share left under them.
-  const float3 light = CloudLight(g_psMaterial.m_materials, g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE, g_psScene.m_exposure.z, ray, marched.x, SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray));
-  const float fog_share = CloudFogShare(g_psMaterial.m_materials, ray);
-  output = CloudBlendOutput(position, max(0.0, ApplyCloudVolumetricFog(light, pixel, clip_position, fog_share, g_tex_fog)), cover);
+  const bool linear_blend = CloudSceneCopyBound();
+  float3 local_light = g_psObject.m_localParam[1].xyz;
+  float4 sky_change = float4(1.0, 1.0, 1.0, SKY_CHANGE_NO_LIMIT);
+  if (linear_blend) {
+    // The whole sun or moon lights the clouds, not the share left under them.
+    local_light /= CUSTOM_MGSV_SUN_BEAM_SHARE;
+    sky_change = SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray);
+  }
+  const float3 light = CloudLight(g_psMaterial.m_materials, local_light, g_psScene.m_exposure.z, ray, marched.x, sky_change);
+  if (linear_blend) {
+    const float fog_share = CloudFogShare(g_psMaterial.m_materials, ray);
+    output = CloudBlendOutput(position, max(0.0, ApplyCloudVolumetricFog(light, pixel, clip_position, fog_share, g_tex_fog)), cover);
+    return;
+  }
+  const float4 fog = ReadFurthestFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, false);
+  const float3 fogged = ApplyFurthestFog(light, fog, ray.y, g_psMaterial.m_materials[4].x, g_psMaterial.m_materials[4].y, g_psMaterial.m_materials[4].z, g_psMaterial.m_materials[4].w);
+  output = VanillaCloudOutput(pixel, float4(fogged, cover));
 }

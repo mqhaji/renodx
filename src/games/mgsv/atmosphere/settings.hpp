@@ -25,7 +25,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry, ShaderIn
               .default_value = 1.f,
               .label = "Atmosphere",
               .section = "Atmosphere",
-              .tooltip = "Enhanced unifies the physically based sky, linear-light clouds and cloud shadows, and volumetric fog with sun, cloud, terrain, and lamp shadows. With Global Illumination on Enhanced, it also enables crisp half-resolution near-field volumetric shafts and overcast skylighting. Vanilla draws the game's sky, clouds, and fog.",
+              .tooltip = "Enhanced unifies the physically based sky, linear-light clouds and cloud shadows, and volumetric fog with sun, cloud, terrain, and lamp shadows. With Global Illumination on Enhanced, it also enables crisp half-resolution near-field volumetric shafts and overcast skylighting. Vanilla draws the game's sky and fog; the cloud ports keep the game's light and sRGB-encoded blend.",
               .labels = {"Vanilla", "Enhanced"},
           },
           new renodx::utils::settings::Setting{

@@ -247,15 +247,17 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
               .on_drawn = &mgsv::atmosphere::sky::OnSkyDrawn,
           },
       },
-      // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: with Sky on
-      // Enhanced the main view's draws blend the clouds in linear light under
-      // the sky's change, and the second's list fills their shadow map.
+      // tpp3dfw_constant_sky and tpp3dfw_generativeClouds: the ports always
+      // replace the game's shaders. With Sky on Enhanced an RGBA16F view
+      // blends the clouds in linear light under the sky's change, and the
+      // main view's generative draw fills their shadow map. Otherwise the
+      // ports keep the game's sRGB blend and leave the 8 x 8 dither out
+      // under reconstruction.
       {
           0x5333C257,
           {
               .crc32 = 0x5333C257,
               .code = __0x5333C257,
-              .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
               .on_draw = [](auto* cmd_list) {
                 mgsv::atmosphere::clouds::OnPaintedCloudDraw(cmd_list);
                 return true; },
@@ -267,7 +269,6 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
           {
               .crc32 = 0x22DC672A,
               .code = __0x22DC672A,
-              .on_replace = &mgsv::atmosphere::clouds::IsPortBound,
               .on_draw = [](auto* cmd_list) {
                 mgsv::atmosphere::clouds::OnCloudDraw(cmd_list);
                 return true; },

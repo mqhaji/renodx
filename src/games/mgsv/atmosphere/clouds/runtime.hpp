@@ -31,11 +31,12 @@
 // takes eight samples of two noise textures along the view ray, and blends
 // the result over the sky in sRGB-encoded values.
 //
-// With Sky set to Enhanced, the main view's draw runs a port of that shader
-// that blends in linear light, with a copy of the scene target made just
-// before the draw, and scales the clouds' light by the sky change map
-// (atmosphere/sky/runtime.hpp). The painted cloud layers drawn before it
-// (tpp3dfw_constant_sky) get the same. Other views keep the game's shaders.
+// The ports of that shader and of the painted cloud layers drawn before it
+// (tpp3dfw_constant_sky) always replace the game's shaders. With Sky set to
+// Enhanced, an RGBA16F view gets a copy of the scene target made just before
+// the draw, blends in linear light, and scales the clouds' light by the sky
+// change map (atmosphere/sky/runtime.hpp). Otherwise the ports keep the
+// game's light, bilinear far fog, and sRGB-encoded blend.
 //
 // The clouds also shade the world. A compute pass in the draw's command list
 // runs the same march along the sun draw's light into a map
@@ -131,8 +132,8 @@ inline void Destroy(bool keep_shadow_map = false) {
 
 // Draw callbacks of the game's two cloud shaders, the painted layers and the
 // generative clouds. With Sky on Enhanced, any RGBA16F view gets a copy of the
-// scene target, the sky change map and the port that reads them; non-RGBA16F
-// secondary views silently keep the game's shader.
+// scene target and the sky change map; the ports then blend in linear light.
+// Without that copy the ports keep the game's sRGB-encoded blend.
 inline void BindSceneCopy(reshade::api::command_list* cmd_list) {
   if (!enhanced.load(std::memory_order_acquire)) return;
   const bool is_main = engine::views::IsPresentedMainView(engine::views::GetScope().owner);
@@ -355,10 +356,6 @@ inline void OnFogSkyDraw(reshade::api::command_list* cmd_list) {
       reshade::log::message(reshade::log::level::warning, "MgsvClouds: could not insert the sky environment map's fill into a command list; that list does not refresh the map.");
     }
   }
-}
-
-inline bool IsPortBound(reshade::api::command_list* /*cmd_list*/) {
-  return displaced_inputs.active;
 }
 
 inline void OnCloudDrawn(reshade::api::command_list* cmd_list) {

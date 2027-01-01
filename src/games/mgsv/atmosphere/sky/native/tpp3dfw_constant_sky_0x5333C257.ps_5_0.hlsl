@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-// The game's painted cloud layers (tpp3dfw_constant_sky.shdr), which this port
-// replaces in the main view while Sky is Enhanced (atmosphere/clouds): three
-// layers on a dome that follows the camera and one on a cylinder around it, drawn
-// just before the generative clouds.
-//
-// Mod edits, as in the port of those: the clouds' light follows the sky's change
-// (SkyChange), and they are blended in linear light (cloud_blend.hlsli), without
-// the game's dither.
+// The game's painted cloud layers (tpp3dfw_constant_sky.shdr): three layers on
+// a dome that follows the camera and one on a cylinder around it, drawn just
+// before the generative clouds. This port always replaces the game's shader.
+// With Sky on Enhanced and the scene copy bound, the clouds follow the sky's
+// change and blend in linear light. Otherwise the port keeps the game's light,
+// bilinear far fog, sRGB-encoded blend, and output, and leaves the 8 x 8
+// dither out under temporal reconstruction.
 
 #include "../../../rendering/game_shader_common.hlsli"
 #include "../../clouds/cloud_blend.hlsli"
@@ -48,10 +47,12 @@ void main(
   const float3 ray = world_position.xyz - 0.001 * g_psScene.m_eyepos.xyz;
   float3 view = normalize(ray);
   view.y = max(view.y, 0.0);
+  const bool linear_blend = CloudSceneCopyBound();
 
   const float nu = dot(view, materials[0].xyz);
-  // Mod edit: the whole sun or moon, not the share left under the clouds.
-  const float3 sun_color = g_psObject.m_localParam[1].xyz / CUSTOM_MGSV_SUN_BEAM_SHARE * g_psScene.m_exposure.z;
+  // The whole sun or moon, not the share left under the clouds, on the Enhanced path.
+  float3 sun_color = g_psObject.m_localParam[1].xyz * g_psScene.m_exposure.z;
+  if (linear_blend) sun_color /= CUSTOM_MGSV_SUN_BEAM_SHARE;
 
   // NCylScatteringColor, NCylCloudColor
   const float3 cylinder_color = sun_color * (cylinder_light.w * GetMiePhase(nu, materials[3].w)) + cylinder_light.rgb;
@@ -78,11 +79,15 @@ void main(
   color.rgb *= light.y + (1.0 - light.y) * (1.0 - color.a);
   color *= color.a * color.a;
 
-  // Mod edit.
-  color.rgb *= SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray).rgb;
-  const float fog_height = saturate((view.y - 1.0) * materials[6].y);
-  const float fog_share = materials[7].x + materials[5].w * ((materials[6].x * fog_height + fog_height) / (materials[6].x * fog_height + 1.0));
-  color.rgb = ApplyCloudVolumetricFog(color.rgb, pixel, clip_position, fog_share, g_tex_fog);
-  // Mod edit: the game dithers, encodes to sRGB and multiplies by the cover here.
-  output = CloudBlendOutput(position, max(0.0, color.rgb), max(0.0, color.a));
+  if (linear_blend) {
+    const float fog_height = saturate((view.y - 1.0) * materials[6].y);
+    const float fog_share = materials[7].x + materials[5].w * ((materials[6].x * fog_height + fog_height) / (materials[6].x * fog_height + 1.0));
+    color.rgb *= SkyChange(cloud_sky_change, g_samplerLinear_Clamp, ray).rgb;
+    color.rgb = ApplyCloudVolumetricFog(color.rgb, pixel, clip_position, fog_share, g_tex_fog);
+    output = CloudBlendOutput(position, max(0.0, color.rgb), max(0.0, color.a));
+    return;
+  }
+  const float4 fog = ReadFurthestFog(g_tex_fog, g_samplerLinear_Clamp, clip_position, g_psScene.m_fogParam[1].y, false);
+  color.rgb = ApplyFurthestFog(color.rgb, fog, view.y, materials[7].x, materials[5].w, materials[6].x, materials[6].y);
+  output = VanillaCloudOutput(pixel, color);
 }
