@@ -24,7 +24,7 @@ RWTexture2D<float4> tile_dilated : register(u0);
         if (neighbor_near <= smallest_blur_px || neighbor_near <= dilated_near) continue;
         const float2 gap_tiles = float2(max(abs(int2(dx, dy)) - 1, 0));
         const float dist_px = length(gap_tiles) * 16.0;
-        if ((neighbor_near * BOKEH_RADIUS_SCALE) > dist_px) {
+        if (neighbor_near > dist_px) {
           dilated_near = max(dilated_near, neighbor_near);
         }
       }

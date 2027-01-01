@@ -72,13 +72,8 @@ void ReducePyramidQuad(uint i0, uint i1, uint i2, uint i3,
       const int2 px = min(base_px + int2(dx, dy), max_px);
       const float raw_depth = scene_depth.Load(int3(px, 0));
       const float coc = ComputeSignedCocPx(raw_depth);
-      // Hue-preserving highlight clamp matching MGSV's DAT_142106d40 = 32.0
-      // limit to suppress firefly spikes without shifting highlight ratios.
-      float3 lin = DecodeSceneLinear(encoded_scene.Load(int3(px, 0)).rgb);
-      const float peak = max(lin.r, max(lin.g, lin.b));
-      if (peak > 32.0) {
-        lin *= (32.0 / peak);
-      }
+      const float4 encoded = encoded_scene.Load(int3(px, 0));
+      float3 lin = DecodeScatterHighlight(DecodeSceneLinear(encoded.rgb), encoded.a);
 
       if (in_half) {
         local_min_coc = min(local_min_coc, coc);

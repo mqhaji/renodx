@@ -53,7 +53,7 @@ inline void AppendSettings(renodx::utils::settings::Settings* registry) {
           .default_value = 1.f,
           .label = "Depth of Field",
           .section = "Effects",
-          .tooltip = "Vanilla preserves the game's native DoF passes. Enhanced runs a tiled disc gather on D3D12 using temporal output-size depth across all four DoF branches at Extra-High quality regardless of the in-game Post Processing preset (respecting the game's DoF Off setting).",
+          .tooltip = "Vanilla preserves the game's native DoF passes. Enhanced always authors Vanilla Extra High scatter, even if Post Processing is lower: Limited Scatter in gameplay, Full Scatter when a cutscene or camera asks. The gather math can differ from the native sprite chain. Gameplay DoF Off is still respected.",
           .labels = {"Vanilla", "Enhanced"},
           .on_change_value = [](float, float current) { reshade::log::message(reshade::log::level::info, current >= 0.5f ? "Depth of Field: Enhanced" : "Depth of Field: Vanilla"); },
       });

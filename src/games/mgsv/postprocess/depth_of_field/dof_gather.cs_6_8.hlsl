@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "dof_common.hlsli"
 
-// Pass 3: trilinear mip-matched, R2-rotated concentric disc gather at half
-// resolution for premultiplied far and near bokeh layers. Tiles below the
-// smallest-blur dead zone exit immediately with zero taps and zero writes.
+// Pass 3: scatter-as-gather bokeh at half resolution. Each source pixel spreads
+// its color over a circular disc of its own CoC, with Vanilla scatter energy
+// 1 / (pi * r^2 * 0.93). Tiles below the smallest-blur dead zone exit early.
 Texture2D<float4> far_half : register(t0);
 Texture2D<float4> near_half : register(t1);
 Texture2D<float2> coc_half : register(t2);
@@ -13,6 +13,22 @@ RWTexture2D<float4> near_blur : register(u1);
 SamplerState linear_clamp : register(s1);
 
 static const float TWO_PI = 6.28318530718;
+static const float GOLDEN_ANGLE = 2.39996322973;
+static const float SCATTER_AREA_SCALE = 0.93;
+
+float DiscMask(float dist, float radius) {
+  return saturate(radius - dist + 0.5);
+}
+
+float ScatterWeight(float dist, float radius, float sample_area) {
+  const float mask = DiscMask(dist, radius);
+  if (mask <= 0.0 || radius <= 0.5) return 0.0;
+  return mask * sample_area / max(3.14159265 * radius * radius * SCATTER_AREA_SCALE, 1.0e-4);
+}
+
+float3 StraightColor(float4 sample_value) {
+  return sample_value.rgb / max(sample_value.a, 1.0e-4);
+}
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= half_size)) return;
@@ -20,8 +36,6 @@ static const float TWO_PI = 6.28318530718;
   const int2 tile_coord = int2(id.xy / 8u);
   const float4 tile = tile_dilated.Load(int3(tile_coord, 0));
   if (tile.x <= smallest_blur_px && tile.y <= smallest_blur_px) {
-    // Clear the 1-tile border around active tiles so Pass 4's half-texel tent
-    // never samples stale values from an earlier frame.
     const int2 max_tile = int2(tile_size) - 1;
     bool near_active_tile = false;
     [unroll] for (int dy = -1; dy <= 1; ++dy) {
@@ -42,114 +56,87 @@ static const float TWO_PI = 6.28318530718;
 
   const float2 uv = (float2(id.xy) + 0.5) * inv_alloc_half_size;
   const float2 max_uv = (float2(half_size) - 0.5) * inv_alloc_half_size;
-  // R2 quasi-random per-pixel rotation so large discs never lock to screen axes.
   const float spin = frac(dot(float2(id.xy), float2(0.754877666, 0.569840291))) * TWO_PI;
 
-  // Far layer (behind focus): gather using center far CoC radius.
   if (tile.y > smallest_blur_px) {
+    const float search = max(tile.y * 0.5, 1.0);
+    const float mip_f = clamp(log2(max(search / 8.0, 1.0)), 0.0, 4.0);
+    const int taps = (int)clamp(search * 3.0, 12.0, 64.0);
+    const float sample_area = 3.14159265 * search * search / float(taps + 1);
+    float3 accum = 0.0;
+    float cover = 0.0;
+
     const float4 center_far = far_half.Load(int3(id.xy, 0));
     const float center_coc = coc_half.Load(int3(id.xy, 0)).x;
-    const float center_mask = ComputeBlurMask(center_coc * 2.0);
-    if (center_mask <= 0.0 || center_far.a <= 1.0e-5) {
-      far_blur[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
-    } else {
-      const float radius = center_coc * BOKEH_RADIUS_SCALE;
-      const float mip_f = clamp(log2(max(radius / 5.0, 1.0)), 0.0, 4.0);
-      const float mip_texel = exp2(mip_f);
-      const int rings = (radius <= 2.5) ? 3 : ((radius > 90.0) ? 5 : 4);
-      const float center_w = rcp(max(radius * radius, 1.0));
-      float3 accum = center_far.rgb * center_w;
-      float weight_sum = center_far.a * center_w;
+    if (center_far.a > 1.0e-4) {
+      const float w = ScatterWeight(0.0, center_coc, sample_area);
+      accum += StraightColor(center_far) * w;
+      cover += w;
+    }
 
-      for (int ring = 1; ring <= rings; ++ring) {
-        const float ring_frac = float(ring) / float(rings);
-        const float ring_dist = radius * ring_frac;
-        const int ring_taps = 6 * ring;
-        const float phase = float(ring) * 0.5235987756 + spin;
-        for (int tap = 0; tap < ring_taps; ++tap) {
-          const float angle = (TWO_PI * float(tap) / float(ring_taps)) + phase;
-          float s;
-          float c;
-          sincos(angle, s, c);
-          const float2 sample_uv = clamp(uv + float2(c, s) * ring_dist * inv_alloc_half_size, float2(0.0, 0.0), max_uv);
-          const float4 sample_far = far_half.SampleLevel(linear_clamp, sample_uv, mip_f);
-          if (sample_far.a > 1.0e-4) {
-            const float sample_coc = coc_half.SampleLevel(linear_clamp, sample_uv, mip_f).x;
-            const float sample_r = sample_coc * BOKEH_RADIUS_SCALE;
-            const float disc = smoothstep(ring_dist - 0.5 * mip_texel, ring_dist + 0.25 * mip_texel, sample_r);
-            const float coc_ratio = min(sample_r, radius) / max(max(sample_r, radius), 1.0e-4);
-            const float depth_match = smoothstep(0.55, 0.85, coc_ratio);
-            const float reach = disc * depth_match;
-            if (reach > 0.0) {
-              const float max_r = max(sample_r, radius);
-              const float w = reach * rcp(max(max_r * max_r, 1.0));
-              accum += sample_far.rgb * w;
-              weight_sum += sample_far.a * w;
-            }
-          }
+    for (int tap = 0; tap < taps; ++tap) {
+      const float radius = sqrt((float(tap) + 0.5) / float(taps)) * search;
+      const float angle = float(tap) * GOLDEN_ANGLE + spin;
+      float s;
+      float c;
+      sincos(angle, s, c);
+      const float2 sample_uv = clamp(uv + float2(c, s) * radius * inv_alloc_half_size, float2(0.0, 0.0), max_uv);
+      const float4 sample_far = far_half.SampleLevel(linear_clamp, sample_uv, mip_f);
+      if (sample_far.a > 1.0e-4) {
+        const float sample_coc = coc_half.SampleLevel(linear_clamp, sample_uv, mip_f).x;
+        const float w = ScatterWeight(radius, sample_coc, sample_area);
+        if (w > 0.0) {
+          accum += StraightColor(sample_far) * w;
+          cover += w;
         }
       }
+    }
 
-      far_blur[id.xy] = float4(accum / max(weight_sum, 1.0e-5), center_coc);
+    if (cover > 1.0e-5) {
+      far_blur[id.xy] = float4(accum / cover, saturate(cover));
+    } else {
+      far_blur[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
     }
   } else {
     far_blur[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
   }
 
-  // Near layer (foreground): gather using dilated tile near radius from the
-  // matched mip so large foreground bokeh fills cleanly without ringing.
   if (tile.x > smallest_blur_px) {
-    const float gather_radius = (tile.x * 0.5) * BOKEH_RADIUS_SCALE;
-    const float mip_f = clamp(log2(max(gather_radius / 5.0, 1.0)), 0.0, 4.0);
-    const float mip_texel = exp2(mip_f);
-    const int rings = (gather_radius <= 2.5) ? 3 : ((gather_radius > 90.0) ? 5 : 4);
+    const float search = max(tile.x * 0.5, 1.0);
+    const float mip_f = clamp(log2(max(search / 8.0, 1.0)), 0.0, 4.0);
+    const int taps = (int)clamp(search * 3.0, 12.0, 64.0);
+    const float sample_area = 3.14159265 * search * search / float(taps + 1);
+    float3 accum = 0.0;
+    float cover = 0.0;
+
     const float4 center_near = near_half.Load(int3(id.xy, 0));
     const float center_coc = coc_half.Load(int3(id.xy, 0)).y;
-    const float center_mask = ComputeBlurMask(center_coc * 2.0);
-
-    float3 accum = 0.0;
-    float weight_sum = 0.0;
-    float reach_sum = 0.0;
-    int tap_count = 1;
-
-    if (center_near.a > 1.0e-4 && center_mask > 0.0) {
-      const float cw = rcp(max(gather_radius * gather_radius, 1.0));
-      accum = center_near.rgb * cw;
-      weight_sum = center_near.a * cw;
-      reach_sum = center_near.a;
+    if (center_near.a > 1.0e-4) {
+      const float w = ScatterWeight(0.0, center_coc, sample_area);
+      accum += StraightColor(center_near) * w;
+      cover += w;
     }
 
-    for (int ring = 1; ring <= rings; ++ring) {
-      const float ring_frac = float(ring) / float(rings);
-      const float ring_dist = gather_radius * ring_frac;
-      const int ring_taps = 6 * ring;
-      const float phase = float(ring) * 0.5235987756 + spin;
-      for (int tap = 0; tap < ring_taps; ++tap) {
-        const float angle = (TWO_PI * float(tap) / float(ring_taps)) + phase;
-        float s;
-        float c;
-        sincos(angle, s, c);
-        const float2 sample_uv = clamp(uv + float2(c, s) * ring_dist * inv_alloc_half_size, float2(0.0, 0.0), max_uv);
-        const float4 sample_near = near_half.SampleLevel(linear_clamp, sample_uv, mip_f);
-        ++tap_count;
-        if (sample_near.a > 1.0e-4) {
-          const float sample_coc = coc_half.SampleLevel(linear_clamp, sample_uv, mip_f).y;
-          const float sample_r = sample_coc * BOKEH_RADIUS_SCALE;
-          const float disc = smoothstep(ring_dist - 0.5 * mip_texel, ring_dist + 0.25 * mip_texel, sample_r);
-          if (disc > 0.0) {
-            const float w = disc * rcp(max(sample_r * sample_r, 1.0));
-            accum += sample_near.rgb * w;
-            weight_sum += sample_near.a * w;
-            const float area_scale = min((gather_radius * gather_radius) * rcp(max(sample_r * sample_r, 1.0)), 8.0);
-            reach_sum += disc * sample_near.a * area_scale;
-          }
+    for (int tap = 0; tap < taps; ++tap) {
+      const float radius = sqrt((float(tap) + 0.5) / float(taps)) * search;
+      const float angle = float(tap) * GOLDEN_ANGLE + spin;
+      float s;
+      float c;
+      sincos(angle, s, c);
+      const float2 sample_uv = clamp(uv + float2(c, s) * radius * inv_alloc_half_size, float2(0.0, 0.0), max_uv);
+      const float4 sample_near = near_half.SampleLevel(linear_clamp, sample_uv, mip_f);
+      if (sample_near.a > 1.0e-4) {
+        const float sample_coc = coc_half.SampleLevel(linear_clamp, sample_uv, mip_f).y;
+        const float w = ScatterWeight(radius, sample_coc, sample_area);
+        if (w > 0.0) {
+          accum += StraightColor(sample_near) * w;
+          cover += w;
         }
       }
     }
 
-    const float cover = max(saturate((reach_sum / float(tap_count)) * 1.15), center_mask * center_near.a);
-    if (weight_sum > 1.0e-5 && cover > 1.0e-5) {
-      near_blur[id.xy] = float4((accum / weight_sum) * cover, cover);
+    if (cover > 1.0e-5) {
+      near_blur[id.xy] = float4(accum / cover, saturate(cover));
     } else {
       near_blur[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
     }

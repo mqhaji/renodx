@@ -297,10 +297,9 @@ inline void __fastcall HookDofMainExec(void* plugin, void* renderer, void* viewp
       quality_type = dof_settings_quality_type;
       prev_enable_filter = *enable_filter;
       prev_quality_type = *quality_type;
-      // Retail Extra High Post Processing sets EnableFilter=1 and QualityType=1,
-      // preserving gameplay's 0x18 Limited Scatter adaptive aperture and CoC
-      // limits while leaving g_enableScatterDof (cutscene/camera full scatter)
-      // and UserEnable (+0x74, in-game DoF Off) untouched.
+      // Always request Vanilla Extra High DoF, independent of the Post
+      // Processing preset. Leave g_enableScatterDof and UserEnable
+      // (+0x74, in-game DoF Off) untouched.
       *enable_filter = 1;
       *quality_type = 1;
     }

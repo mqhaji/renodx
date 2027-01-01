@@ -27,15 +27,14 @@ SamplerState linear_clamp : register(s1);
 
   float3 color = sharp_linear;
   if (tile.y > smallest_blur_px) {
-    // CoC-aware bilateral 2x2 half-res upsample so foreground silhouettes and
-    // mid-ground planes do not bleed into deeper background planes.
+    // Coverage-weighted 2x2 half-res upsample so uncovered taps do not pull the
+    // far blur toward empty neighbors.
     const float far_blend = ComputeBlurMask(signed_coc);
     if (far_blend > 0.0) {
       const float2 half_pos = (float2(id.xy) + 0.5) * 0.5 - 0.5;
       const int2 base_h = int2(floor(half_pos));
       const float2 f = frac(half_pos);
       const int2 max_h = int2(half_size) - 1;
-      const float pixel_half_coc = signed_coc * 0.5;
       float3 far_rgb_sum = 0.0;
       float far_w_sum = 0.0;
       [unroll] for (int dy = 0; dy <= 1; ++dy) {
@@ -43,9 +42,7 @@ SamplerState linear_clamp : register(s1);
           const float4 s = far_blur.Load(int3(clamp(base_h + int2(dx, dy), 0, max_h), 0));
           if (s.a > 0.0) {
             const float bilin_w = ((dx == 0) ? (1.0 - f.x) : f.x) * ((dy == 0) ? (1.0 - f.y) : f.y);
-            const float coc_ratio = min(s.a, pixel_half_coc) / max(max(s.a, pixel_half_coc), 1.0e-4);
-            const float coc_w = smoothstep(0.55, 0.85, coc_ratio);
-            const float w = bilin_w * coc_w;
+            const float w = bilin_w * s.a;
             far_rgb_sum += s.rgb * w;
             far_w_sum += w;
           }

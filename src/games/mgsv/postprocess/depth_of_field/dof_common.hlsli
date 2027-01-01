@@ -21,14 +21,15 @@ cbuffer DofConstants : register(b0) {
   float max_far_px;
   float smallest_blur_px;
   uint dilate_tiles;
-  float simplified_near_start;
-  float simplified_near_range;
+  float highlight_peak;
+  float dof_pad0;
   uint2 alloc_half_size;
   float2 inv_alloc_half_size;
+  float4 dof_end_pad;
 };
 
 static const float MAXIMUM_BLUR_PX = 4.0;
-static const float BOKEH_RADIUS_SCALE = 1.08;
+static const float3 HIGHLIGHT_LUMA = float3(0.2125, 0.7154, 0.0721);
 
 // Exact decoded MGSV signed CoC radius in output pixels:
 // negative = foreground (in front of focus), positive = background (behind focus).
@@ -39,15 +40,7 @@ float ComputeSignedCocPx(float raw_depth) {
   if (coc_scale_px > 1.0e-5) {
     coc = ((view_z - focus_z) / max(view_z, 1.0e-4)) * coc_scale_px;
   }
-  if (simplified_near_range > 1.0e-5) {
-    // Simplified_DoF (DOF_OnlyNear_CoCInitialization): linear near CoC over [start, start + range].
-    const float near_t = 1.0 - saturate((view_z - simplified_near_start) / simplified_near_range);
-    const float simplified_near = -near_t * max_near_px;
-    coc = (coc > 0.0) ? min(coc, max_far_px) : simplified_near;
-  } else {
-    coc = clamp(coc, -max_near_px, max_far_px);
-  }
-  return coc;
+  return clamp(coc, -max_near_px, max_far_px);
 }
 
 // Exact MGSV scatter blur ramp (DOF_ScatterCompositeNear/Far):
@@ -61,6 +54,15 @@ float ComputeBlurMask(float abs_coc_px) {
 float3 DecodeSceneLinear(float3 encoded) {
   const float3 safe = all(isfinite(encoded)) ? max(0.0, encoded) : 0.0;
   return min(renodx::color::srgb::DecodeSafe(safe), 65504.0);
+}
+
+// Vanilla scatter ColorDecode. Limited Scatter sets highlight_peak to 0, so this
+// leaves the decoded RGB unchanged. Full Scatter rebuilds HDR from scene alpha.
+float3 DecodeScatterHighlight(float3 linear_color, float scene_alpha) {
+  if (highlight_peak <= 0.0) return linear_color;
+  const float luma = max(dot(linear_color, HIGHLIGHT_LUMA), 1.0e-6);
+  const float hdr = min(scene_alpha * scene_alpha * 32.0, highlight_peak);
+  return (hdr >= 1.0) ? (linear_color * (hdr / luma)) : linear_color;
 }
 
 float3 EncodeSceneSrgb(float3 linear_color) {
