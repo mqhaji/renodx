@@ -33,6 +33,7 @@
 #include "../../rendering/d3d11_resources.hpp"
 #include "../../rendering/d3d11_state.hpp"
 #include "../../rendering/d3d12_bridge.hpp"
+#include "../../rendering/inputs.hpp"
 #include "../../rendering/live_shaders.hpp"
 #include "../../rendering/submission.hpp"
 #include "../../rendering/terrain.hpp"
@@ -84,6 +85,7 @@ namespace mgsv::atmosphere::fog {
 inline thread_local std::optional<D3D11_VIEWPORT> engine_viewport;
 
 inline void Destroy() {
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> retired_sky_openness;
   {
     const std::unique_lock lock(state.mutex);
     {
@@ -97,6 +99,14 @@ inline void Destroy() {
     state.shadow_map.Reset();
     state.cloud_shadow.Reset();
     state.world_shadow_mask.Reset();
+    retired_sky_openness = std::move(state.sky_openness);
+    state.sky_openness_generation = 0u;
+    state.sky_openness_scene = 0u;
+    state.sky_openness_cut_generation = 0u;
+    state.sky_openness_fog_frame = 0u;
+    state.sky_openness_width = 0u;
+    state.sky_openness_height = 0u;
+    state.previous_scene_id = 0u;
     state.fog_scenes = {};
     state.shadow_scenes = {};
     state.volume.Reset();
@@ -443,6 +453,26 @@ inline void Apply(reshade::api::command_list* cmd_list) {
       sky::environment.fog_constants = {state.fog_constants[2], state.fog_constants[3], terrain_map ? terrain_inputs.constants[1] : nullptr, state.pass_constants};
     }
     const bool physical_medium = sky::enhanced.load(std::memory_order_acquire) && sky_tables[3] != nullptr && sky_materials != nullptr;
+    const auto frame_images = engine::render_targets::ReadFrameImages();
+    const auto& depth_img = frame_images[static_cast<size_t>(engine::render_targets::FrameTarget::DEPTH)];
+    D3D11_TEXTURE2D_DESC depth_desc = {};
+    if (depth_img.texture != nullptr) {
+      depth_img.texture->GetDesc(&depth_desc);
+    }
+    const auto selected_inputs = rendering::inputs::ReadSelection(immediate->get_device());
+    const bool ambient_follows_sky = engine::sky_state::ambient_follows_sky.load(std::memory_order_acquire);
+    const bool use_sky_openness = physical_medium
+                                  && state.history
+                                  && ambient_follows_sky
+                                  && state.sky_openness != nullptr
+                                  && state.sky_openness_generation == selected_inputs.generation
+                                  && state.sky_openness_fog_frame == state.frame
+                                  && state.sky_openness_scene == state.previous_scene_id
+                                  && state.sky_openness_cut_generation == cut_generation
+                                  && depth_desc.Width > 0u
+                                  && state.sky_openness_width == depth_desc.Width
+                                  && state.sky_openness_height == depth_desc.Height;
+    const bool use_indoor_exposure_fallback = physical_medium && !use_sky_openness;
     const auto scene_exposure = engine::exposure::Latest();
     const PassConstants constants = {
         .frame = state.frame,
@@ -455,7 +485,9 @@ inline void Apply(reshade::api::command_list* cmd_list) {
                  | (lights != nullptr ? FLAG_LOCAL_LIGHTS : 0u)
                  | (state.history && state.local_history ? FLAG_LOCAL_HISTORY : 0u)
                  | (physical_medium ? FLAG_PHYSICAL_MEDIUM : 0u)
-                 | (sky_level != nullptr ? FLAG_SKY_LEVEL : 0u),
+                 | (sky_level != nullptr ? FLAG_SKY_LEVEL : 0u)
+                 | (use_sky_openness ? FLAG_SKY_OPENNESS : 0u)
+                 | (use_indoor_exposure_fallback ? FLAG_INDOOR_EXPOSURE_FALLBACK : 0u),
         .shadow_strength = state.controls.shadow_strength,
         .debug_view = state.controls.debug_view,
         .local_lights = state.controls.local_lights,
@@ -513,10 +545,8 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     }
     const auto fast_noise_view = lighting::shadows::GetNoiseView(immediate->get_device());
     const auto cloud_shadow_view = clouds::GetShadowMap();
-    const auto frame_images = engine::render_targets::ReadFrameImages();
-    const auto& depth_img = frame_images[static_cast<size_t>(engine::render_targets::FrameTarget::DEPTH)];
     run(state.visibility_shader.shader.Get(),
-        {state.shadow_map.Get(), state.cloud_shadow.Get(), cloud_shadow_view.Get(), depth_img.shader_view.Get(), nullptr, state.world_shadow_mask.Get(), terrain_shadow_views[0].Get(),
+        {state.shadow_map.Get(), state.cloud_shadow.Get(), cloud_shadow_view.Get(), depth_img.shader_view.Get(), use_sky_openness ? state.sky_openness.Get() : nullptr, state.world_shadow_mask.Get(), terrain_shadow_views[0].Get(),
          state.terrain_heights.input.Get(), terrain_shadow_views[1].Get(), terrain_shadow_views[2].Get(), fast_noise_view.Get(), state.noise.Get()},
         {state.estimate.output.Get()}, description.Width, description.Height);
     if (lights != nullptr) {
@@ -539,14 +569,12 @@ inline void Apply(reshade::api::command_list* cmd_list) {
         description.Width / 32u, description.Height / 4u);
     if (near_field::enabled.load(std::memory_order_acquire) && physical_medium) {
       if (depth_img.texture != nullptr && depth_img.shader_view != nullptr) {
-        D3D11_TEXTURE2D_DESC depth_desc = {};
-        depth_img.texture->GetDesc(&depth_desc);
         auto& bridge = rendering::d3d12_bridge::Get(device.Get());
         const std::array<ID3D11ShaderResourceView*, 19> near_inputs = {
             state.shadow_map.Get(),
             state.cloud_shadow.Get(),
             cloud_shadow_view.Get(),
-            nullptr,
+            use_sky_openness ? state.sky_openness.Get() : nullptr,
             state.rain_cover.Get(),
             state.world_shadow_mask.Get(),
             terrain_shadow_views[0].Get(),
@@ -582,6 +610,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
     context->CopyResource(state.previous_scene.Get(), state.fog_constants[1].Get());
     rendering::d3d11_compute_state::Restore(immediate, saved);
     ++state.frame;
+    state.previous_scene_id = scene;
     state.history_cut_generation = cut_generation;
     state.history = true;
     state.local_history = lights != nullptr;

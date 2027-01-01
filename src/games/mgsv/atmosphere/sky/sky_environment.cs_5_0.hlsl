@@ -143,12 +143,12 @@ cbuffer FogPass : register(b10) {
 cbuffer EnvironmentPass : register(b11) {
   // Texel 14's alpha (SEA_LIGHT_HEIGHT in environment.hpp), or below
   // every surface on maps without platforms over the sea.
-  float environment_fog_exposure;
   float environment_sea_light_height;
   // The share of the sun's or moon's light in the cloud draw's object constants.
   float cloud_sun_share;
   // 1.0: reduce environment_level texels only; 0.0: fill octahedral map only.
   float environment_level_only;
+  float environment_padding;
 }
 
 // The cloud draw's inLowEnergyTexture, inPotentialTexture and g_tex_fog.

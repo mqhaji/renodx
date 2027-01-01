@@ -230,10 +230,10 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
   rendering::live_shaders::Update(device.Get(), "sky_environment_prefilter", __sky_environment_prefilter, &environment.prefilter_shader);
   if (environment.shader.shader == nullptr || environment.prefilter_shader.shader == nullptr) return;
   std::array<float, 4> pass_constants = {
-      engine::sky_state::FogExposure(),
       engine::sky_state::Get().location == MOTHER_BASE_LOCATION ? SEA_LIGHT_HEIGHT : std::numeric_limits<float>::lowest(),
       cloud_sun_share,
       1.f,
+      0.f,
   };
   const std::array buffers = {
       draw_constants[0],
@@ -261,7 +261,7 @@ inline void FillEnvironment(ID3D11DeviceContext* context, std::span<ID3D11Buffer
   // group so the octahedral fill below has no cross-threadgroup UAV race.
   context->UpdateSubresource(environment.pass_constants.Get(), 0u, nullptr, pass_constants.data(), 0u, 0u);
   context->Dispatch(1u, 1u, 1u);
-  pass_constants[3] = 0.f;
+  pass_constants[2] = 0.f;
   context->UpdateSubresource(environment.pass_constants.Get(), 0u, nullptr, pass_constants.data(), 0u, 0u);
   context->Dispatch(ENVIRONMENT_TEXELS / 8u, ENVIRONMENT_TEXELS / 8u, 1u);
   const std::array<ID3D11UnorderedAccessView*, outputs.size()> no_outputs = {};

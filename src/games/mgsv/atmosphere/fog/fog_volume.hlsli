@@ -123,4 +123,49 @@ float FogLobeSharpness(Texture2D<float4> rain_cover, SamplerState linear_clamp) 
   return fog_materials[2].w * ReadRainOpenness(rain_cover, linear_clamp, fog_object.m_localParam[0].xyz, fog_materials[4], 0.001);
 }
 
+// Reprojects a world surface endpoint into the previous frame's depth-tagged
+// macro sky openness (rgb = openness, a = linear view Z, 0 = sky or unmeasured)
+// using a 2x2 depth-weighted bilateral filter to prevent silhouette bleeding
+// and disocclusion leaks, and fades endpoint confidence smoothly to 1 over
+// 50..100 m so there is no hard cutoff pop. Sets matched = false when no
+// depth-compatible measured surface tap exists in the previous frame.
+float SamplePrevSkyOpenness(Texture2D<float4> prev_sky_openness, FogScene previous_scene, float3 world_pos, float endpoint_z, out bool matched) {
+  matched = false;
+  const float endpoint_fade = smoothstep(50.0, 100.0, endpoint_z);
+  if ((fog_flags & FOG_FLAG_SKY_OPENNESS) == 0u || endpoint_fade >= 1.0) return 1.0;
+  const float3 prev_view = mul((float3x3)previous_scene.m_view, world_pos - previous_scene.m_view[3].xyz);
+  if (prev_view.z <= 1.0e-4) return 1.0;
+  const float2 prev_clip = prev_view.xy / (prev_view.z * previous_scene.m_projectionParam.xy);
+  const float2 prev_uv = float2((prev_clip.x + previous_scene.m_cameraCenterOffset.x) * 0.5 + 0.5,
+                                0.5 - (prev_clip.y + previous_scene.m_cameraCenterOffset.y) * 0.5);
+  if (any(prev_uv < 0.0) || any(prev_uv > 1.0)) return 1.0;
+  uint open_w = 0u, open_h = 0u;
+  prev_sky_openness.GetDimensions(open_w, open_h);
+  if (open_w == 0u || open_h == 0u) return 1.0;
+  const float2 texel = prev_uv * float2(open_w, open_h) - 0.5;
+  const int2 base = int2(floor(texel));
+  const float2 f = frac(texel);
+  const float z_tol = max(0.10 * prev_view.z, 0.5);
+  float sum_open = 0.0;
+  float sum_weight = 0.0;
+  [unroll]
+  for (int dy = 0; dy <= 1; ++dy) {
+    [unroll]
+    for (int dx = 0; dx <= 1; ++dx) {
+      const int2 coord = clamp(base + int2(dx, dy), int2(0, 0), int2(int(open_w) - 1, int(open_h) - 1));
+      const float4 tap = prev_sky_openness.Load(int3(coord, 0));
+      const float dz = abs(tap.a - prev_view.z);
+      if (tap.a > 0.0 && dz <= z_tol) {
+        const float w_bi = (dx == 0 ? (1.0 - f.x) : f.x) * (dy == 0 ? (1.0 - f.y) : f.y) + 1.0e-3;
+        const float w = w_bi * saturate(1.0 - dz / z_tol);
+        sum_open += w * saturate(dot(tap.rgb, float3(0.2126, 0.7152, 0.0722)));
+        sum_weight += w;
+      }
+    }
+  }
+  if (sum_weight <= 1.0e-5) return 1.0;
+  matched = true;
+  return lerp(sum_open / sum_weight, 1.0, endpoint_fade);
+}
+
 #endif  // SRC_GAMES_MGSV_ATMOSPHERE_FOG_FOG_VOLUME_HLSLI_

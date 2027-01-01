@@ -17,6 +17,10 @@ cbuffer SunDrawObject : register(b7) {
   FogObject sun_object;
 }
 
+cbuffer PreviousFogDrawScene : register(b9) {
+  FogScene previous_scene;
+}
+
 cbuffer SkyDrawMaterial : register(b11) {
   float4 sky_materials[8];
 }
@@ -24,6 +28,7 @@ cbuffer SkyDrawMaterial : register(b11) {
 Texture2D<float> shadow_map : register(t0);
 Texture2D<float4> cloud_shadow : register(t1);
 Texture2D<float> cloud_shadow_map : register(t2);
+Texture2D<float4> prev_sky_openness : register(t3);
 Texture2D<float4> rain_cover : register(t4);
 Texture2D<float4> world_shadow_mask : register(t5);
 Texture2D<float2> terrain_shadow_near : register(t6);
@@ -343,7 +348,17 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float from_maps = fog_shadow_strength * FogLightsMatch(toward_fog_light, toward_beam);
   const float from_terrain = (fog_flags & FOG_FLAG_TERRAIN) != 0u ? fog_shadow_strength : 0.0;
   const bool do_local_lights = (fog_flags & FOG_FLAG_LOCAL_LIGHTS) != 0u && fog_local_lights > 0.001;
-  const float fog_adaptation = fog_exposure > 0.0 ? saturate(fog_exposure / max(fog_scene.m_exposure.z, 1e-20)) : 1.0;
+  const float indoor_fallback = ((fog_flags & FOG_FLAG_INDOOR_EXPOSURE_FALLBACK) != 0u && fog_exposure > 0.0)
+                                    ? saturate(fog_exposure / max(fog_scene.m_exposure.z, 1e-20))
+                                    : 1.0;
+  float surf_openness = indoor_fallback;
+  if (!is_sky && pixel_z < 100.0 && (fog_flags & FOG_FLAG_SKY_OPENNESS) != 0u) {
+    const float2 sample_uv = (float2(sample_px) + 0.5) / float2(full_w, full_h);
+    const float2 sample_clip = float2(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0) - fog_scene.m_cameraCenterOffset.xy;
+    const float3 surf_world = mul(float4(FogViewPosition(sample_clip, pixel_z), 1.0), fog_scene.m_view).xyz;
+    bool matched = false;
+    surf_openness = SamplePrevSkyOpenness(prev_sky_openness, previous_scene, surf_world, pixel_z, matched);
+  }
   float4 terrain_light = 0.0, far_level = 0.0, near_level = 0.0;
   if (from_terrain > 0.0) {
     terrain_light = terrain_shadow_record[0];
@@ -431,7 +446,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     sun_vis *= lerp(ss_near, ss_far, saturate((z_mid - ss_z_near) / max(ss_z_far - ss_z_near, 0.5)));
     const float t_self = (fog_shadow_strength > 0.0) ? lerp(1.0, EvaluateSelfShadow(terrain_heights, noise_3d, linear_clamp, linear_wrap, world_pos, toward_fog_light, sigma_t, ground_concavity), fog_shadow_strength) : 1.0;
-    const float sky_vis = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, z_mid));
+    const float sky_vis = lerp(1.0, lerp(surf_openness, 1.0, smoothstep(25.0, 100.0, z_mid)), fog_shadow_strength);
 
     const float ms_vis = lerp(sun_vis, sqrt(max(sun_vis, 0.0)), 0.35);
     const float3 haze_contrib = source.sunlit * (sun_vis * t_self)

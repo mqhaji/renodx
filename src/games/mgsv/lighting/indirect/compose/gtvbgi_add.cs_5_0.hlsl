@@ -80,7 +80,7 @@ RWTexture2D<float4> scattering_copy : register(u2);
 // (lighting/compose/specular_composition.hlsli); the first's alpha is 2 where it
 // has.
 RWTexture2D<float4> captured_environment : register(u4);
-RWTexture2D<float3> sky_openness : register(u5);
+RWTexture2D<float4> sky_openness : register(u5);
 RWTexture2D<float4> bent_ao : register(u6);
 
 // The most the GI's change with facing may brighten it; measured against one
@@ -128,8 +128,12 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
 
   const float depth = depth_buffer.Load(int3(pixel, 0)).x;
   const float z = LinearZ(depth);
+  uint open_width, open_height;
+  sky_openness.GetDimensions(open_width, open_height);
+  const bool write_openness = (open_width == buffer_width && open_height == buffer_height);
   light_change[pixel] = 0.0;
   if (!(depth > 0.0 && z > 0.0) || z > 1.0e6) {
+    if (write_openness) sky_openness[pixel] = float4(1.0, 1.0, 1.0, 0.0);
     return;
   }
   const bool gi_receiver_valid = depth > 0.0 && z < 1.0e6;
@@ -375,6 +379,8 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
   // the first under roofs and in rooms. Each channel has its share, since the
   // probes' light can have another color than the sky's: it comes off a room's
   // walls.
+  const float stored_z = min(z, 65504.0);
+  if (write_openness) sky_openness[pixel] = float4(1.0, 1.0, 1.0, 0.0);
   if (ambient_valid) {
     const float4 v = float4(mul(view_to_sky, stored_normal), 1.0);
     float3 facing;
@@ -392,7 +398,7 @@ void main(uint3 thread_id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint la
         // Pure macro sky openness from the game's probes/occlusion volumes, with
         // an L2 SH ringing guard so a near-zero channel cannot saturate to 1.0.
         const float open_luma = max(renodx::color::y::from::BT709(max(open_light, 0.0)), 1.0e-20);
-        sky_openness[pixel] = saturate(ambient / max(open_light, 0.05 * open_luma));
+        if (write_openness) sky_openness[pixel] = float4(saturate(ambient / max(open_light, 0.05 * open_luma)), stored_z);
         float3 bent_normal = normal;
         float open_ao = 1.0;
         if (directional) {

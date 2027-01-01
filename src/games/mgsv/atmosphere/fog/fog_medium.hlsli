@@ -17,6 +17,8 @@ static const uint FOG_FLAG_TERRAIN_MAP = 64u;       // The view's map has terrai
 static const uint FOG_FLAG_LOCAL_HISTORY = 128u;    // Last frame's local light is usable.
 static const uint FOG_FLAG_PHYSICAL_MEDIUM = 256u;  // Physical sky tables and sky material are bound.
 static const uint FOG_FLAG_SKY_LEVEL = 512u;        // Sky environment level texels are bound.
+static const uint FOG_FLAG_SKY_OPENNESS = 1024u;            // Previous-frame macro sky openness is bound with matching previous_scene.
+static const uint FOG_FLAG_INDOOR_EXPOSURE_FALLBACK = 2048u;  // Near-field exposure clamp in Tier A and Tier B physical fog when sky_openness is unavailable.
 
 cbuffer FogPass : register(b10) {
   uint fog_frame;  // Counts the pass's executions.

@@ -23,6 +23,7 @@
 
 #include "../../../../utils/data.hpp"
 #include "../../atmosphere/fog/near_field.hpp"
+#include "../../atmosphere/fog/state.hpp"
 #include "../../atmosphere/sky/environment.hpp"
 #include "../../materials/brdf_lut.hpp"
 #include "../../materials/capture.hpp"
@@ -271,7 +272,7 @@ inline void BeginCapture(reshade::api::command_list* cmd_list, bool lighting_ena
     description.CPUAccessFlags = 0u;
     description.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
     auto openness_description = description;
-    openness_description.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+    openness_description.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     openness_description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     openness_description.MiscFlags = 0u;
     auto bent_ao_description = openness_description;
@@ -296,7 +297,9 @@ inline void BeginCapture(reshade::api::command_list* cmd_list, bool lighting_ena
       return;
     }
     const std::array<float, 4> empty = {};
+    const std::array<float, 4> openness_init = {1.f, 1.f, 1.f, 0.f};
     context->ClearRenderTargetView(created->rtv.Get(), empty.data());
+    context->ClearUnorderedAccessViewFloat(created->openness_uav.Get(), openness_init.data());
     std::shared_ptr<Target> retired;
     targets.lazy_emplace_l(
         specular.Get(),
@@ -725,9 +728,13 @@ inline void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     retired = std::move(capture);
     return true;
   });
+  if (retired != nullptr) {
+    atmosphere::fog::ClearSkyOpenness(retired->openness_srv.Get());
+  }
 }
 
 inline void Reset() {
+  atmosphere::fog::ClearSkyOpenness();
   std::vector<std::shared_ptr<Target>> retired;
   targets.for_each_m([&](auto& entry) {
     auto& [native_specular, capture] = entry;

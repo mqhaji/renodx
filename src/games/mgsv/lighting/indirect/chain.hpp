@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -27,9 +28,11 @@
 
 #include "../../assets/noise/fast_noise_gr8.h"
 #include "../../atmosphere/fog/near_field.hpp"
+#include "../../atmosphere/fog/state.hpp"
 #include "../../atmosphere/sky/environment.hpp"
 #include "../../atmosphere/sky/game_light.hpp"
 #include "../../atmosphere/sky/runtime.hpp"
+#include "../../engine/frame_state.hpp"
 #include "../../engine/sky_state.hpp"
 #include "../../engine/views.hpp"
 #include "../../materials/capture.hpp"
@@ -839,6 +842,32 @@ inline void RunChain(const LightFrame& frame, reshade::api::command_list* cmd_li
                         environment != nullptr ? reshade::api::resource_view{reinterpret_cast<uintptr_t>(environment->bent_ao_uav.Get())} : fallback_outputs[5],
                     },
                     frame.width, frame.height);
+  if (environment != nullptr && environment->openness_srv != nullptr) {
+    const uint64_t cut_generation = engine::frame_state::Get().cut_generation;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> retired;
+    {
+      const std::unique_lock lock(atmosphere::fog::state.mutex);
+      retired = std::move(atmosphere::fog::state.sky_openness);
+      if (atmosphere::fog::state.history && atmosphere::fog::state.previous_scene_id == owner.scene) {
+        atmosphere::fog::state.sky_openness = environment->openness_srv;
+        atmosphere::fog::state.sky_openness_generation = environment->generation;
+        atmosphere::fog::state.sky_openness_scene = owner.scene;
+        atmosphere::fog::state.sky_openness_cut_generation = cut_generation;
+        atmosphere::fog::state.sky_openness_fog_frame = atmosphere::fog::state.frame;
+        atmosphere::fog::state.sky_openness_width = frame.width;
+        atmosphere::fog::state.sky_openness_height = frame.height;
+      } else {
+        atmosphere::fog::state.sky_openness_generation = 0u;
+        atmosphere::fog::state.sky_openness_scene = 0u;
+        atmosphere::fog::state.sky_openness_cut_generation = 0u;
+        atmosphere::fog::state.sky_openness_fog_frame = 0u;
+        atmosphere::fog::state.sky_openness_width = 0u;
+        atmosphere::fog::state.sky_openness_height = 0u;
+      }
+    }
+  } else {
+    atmosphere::fog::ClearSkyOpenness();
+  }
   change_recorded = multiple_bounces;
   recorded_camera = (camera_valid ? camera : rendering::camera_state::CameraFrame{});
   recorded_jitter_uv = temporal.current_jitter_uv;

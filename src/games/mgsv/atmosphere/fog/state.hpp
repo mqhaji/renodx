@@ -6,7 +6,9 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <shared_mutex>
+#include <utility>
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -92,6 +94,8 @@ inline constexpr uint32_t FLAG_TERRAIN_MAP = 64u;
 inline constexpr uint32_t FLAG_LOCAL_HISTORY = 128u;
 inline constexpr uint32_t FLAG_PHYSICAL_MEDIUM = 256u;
 inline constexpr uint32_t FLAG_SKY_LEVEL = 512u;
+inline constexpr uint32_t FLAG_SKY_OPENNESS = 1024u;
+inline constexpr uint32_t FLAG_INDOOR_EXPOSURE_FALLBACK = 2048u;
 // The spot shadow maps kept for the fog, as in fog_lights.hlsli: their count,
 // the atlas's tiles a side, a tile's side in texels, and a tile's record (the
 // light's position and its four shadow projection vectors).
@@ -118,6 +122,14 @@ struct State {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> shadow_map;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> cloud_shadow;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> world_shadow_mask;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sky_openness;
+  uint64_t sky_openness_generation = 0u;
+  uint64_t sky_openness_scene = 0u;
+  uint64_t sky_openness_cut_generation = 0u;
+  uint32_t sky_openness_fog_frame = 0u;
+  uint32_t sky_openness_width = 0u;
+  uint32_t sky_openness_height = 0u;
+  uint64_t previous_scene_id = 0u;
   engine::views::RecordedScenes fog_scenes;
   engine::views::RecordedScenes shadow_scenes;
 
@@ -179,6 +191,22 @@ struct State {
   bool local_history = false;
 };
 inline State state;
+
+inline void ClearSkyOpenness(ID3D11ShaderResourceView* match = nullptr) {
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> retired;
+  {
+    const std::unique_lock lock(state.mutex);
+    if (match == nullptr || state.sky_openness.Get() == match) {
+      retired = std::move(state.sky_openness);
+      state.sky_openness_generation = 0u;
+      state.sky_openness_scene = 0u;
+      state.sky_openness_cut_generation = 0u;
+      state.sky_openness_fog_frame = 0u;
+      state.sky_openness_width = 0u;
+      state.sky_openness_height = 0u;
+    }
+  }
+}
 
 }  // namespace mgsv::atmosphere::fog
 

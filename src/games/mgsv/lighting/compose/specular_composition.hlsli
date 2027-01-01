@@ -24,8 +24,9 @@ Texture2D<float4> material_palette : register(t21);
 Texture2D<float4> sky_environment : register(t22);
 Texture2D<float4> sky_environment_level : register(t23);
 // The macro share of the sky's light that reaches the surface, per color
-// channel, and the screen-space bent normal with AO (gtvbgi_add.cs_5_0.hlsl).
-Texture2D<float3> sky_openness : register(t24);
+// channel (alpha stores linear view depth, 0 for sky, for volumetric fog),
+// and the screen-space bent normal with AO (gtvbgi_add.cs_5_0.hlsl).
+Texture2D<float4> sky_openness : register(t24);
 Texture2D<float4> bent_ao : register(t25);
 Texture2D<float4> near_fog_resolved : register(t26);
 Texture2D<float4> near_fog_depth : register(t27);
@@ -122,7 +123,7 @@ bool ComposeEnhancedLighting(float2 uv, Texture2D<float4> scene_depth, float nat
       const float unoccluded = SpecularConeOverlap(acos(saturate(dot(refl, normal))), 1.57079633, cone_b);
       specular_visibility = saturate(overlap / max(unoccluded, 1.0e-4));
     }
-    environment = max(sky_openness.Load(int3(pixel, 0)) * specular_visibility * reflected * sky, cube);
+    environment = max(sky_openness.Load(int3(pixel, 0)).rgb * specular_visibility * reflected * sky, cube);
   }
   light += max(native_specular - captured.rgb, 0.0) + environment;
   if (material.albedo_known) environment_output = float4(environment, 1.0);

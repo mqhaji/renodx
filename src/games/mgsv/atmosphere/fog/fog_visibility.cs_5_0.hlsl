@@ -14,10 +14,15 @@ cbuffer SunDrawObject : register(b7) {
   FogObject sun_object;
 }
 
+cbuffer PreviousFogDrawScene : register(b9) {
+  FogScene previous_scene;
+}
+
 Texture2D<float> shadow_map : register(t0);
 Texture2D<float4> cloud_shadow : register(t1);
 Texture2D<float> cloud_shadow_map : register(t2);
 Texture2D<float> scene_depth : register(t3);
+Texture2D<float4> prev_sky_openness : register(t4);
 Texture2D<float4> world_shadow_mask : register(t5);
 Texture2D<float2> terrain_shadow_near : register(t6);
 Texture2D<float> terrain_heights : register(t7);
@@ -150,7 +155,11 @@ float SunVisibility(float3 view_position) {
 
   // Clamp visibility taps to the farthest opaque depth in the cell footprint
   // so deep froxel slices cannot sample sunny air behind a solid mountain ridge.
+  // Keep each sample's own pixel-matched ray and depth so sky_openness never
+  // mixes a corner's depth with the center ray across silhouettes.
   float max_cell_z = 1.0e9;
+  float cell_z[5] = {1.0e9, 1.0e9, 1.0e9, 1.0e9, 1.0e9};
+  float2 cell_clip[5] = {float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0), float2(0.0, 0.0)};
   uint depth_w = 0u, depth_h = 0u;
   scene_depth.GetDimensions(depth_w, depth_h);
   if (depth_w > 0u && depth_h > 0u) {
@@ -161,16 +170,50 @@ float SunVisibility(float3 view_position) {
         float2(0.0, 1.0),
         float2(1.0, 1.0),
     };
+    const float2 inv_depth_size = 1.0 / float2(depth_w, depth_h);
     float min_raw_z = 1.0;
     [unroll]
     for (uint s = 0u; s < 5u; ++s) {
       const float2 c = FogClip((cell + CELL_OFFSETS[s]) / cells) + fog_scene.m_cameraCenterOffset.xy;
       const float2 screen_uv = saturate(float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5));
       const int2 px = min(int2(screen_uv * float2(depth_w, depth_h)), int2(depth_w, depth_h) - 1);
-      min_raw_z = min(min_raw_z, scene_depth.Load(int3(px, 0)));
+      const float raw_z = scene_depth.Load(int3(px, 0));
+      min_raw_z = min(min_raw_z, raw_z);
+      const float2 px_uv = (float2(px) + 0.5) * inv_depth_size;
+      cell_clip[s] = float2(px_uv.x * 2.0 - 1.0, 1.0 - px_uv.y * 2.0) - fog_scene.m_cameraCenterOffset.xy;
+      if (raw_z > 0.0) {
+        cell_z[s] = max(fog_scene.m_projectionParam.z / max(raw_z - fog_scene.m_projectionParam.w, 1.0e-7), 0.25);
+      }
     }
     if (min_raw_z > 0.0) {
       max_cell_z = max(fog_scene.m_projectionParam.z / max(min_raw_z - fog_scene.m_projectionParam.w, 1.0e-7), 0.25);
+    }
+  }
+
+  float cell_sky_openness = 1.0;
+  if (cell_z[0] < 100.0 && (fog_flags & FOG_FLAG_SKY_OPENNESS) != 0u) {
+    bool matched = false;
+    const float3 center_surf_world = mul(float4(FogViewPosition(cell_clip[0], cell_z[0]), 1.0), fog_scene.m_view).xyz;
+    cell_sky_openness = SamplePrevSkyOpenness(prev_sky_openness, previous_scene, center_surf_world, cell_z[0], matched);
+    if (!matched) {
+      const float surface_tol = max(0.15 * cell_z[0], 0.75);
+      float corner_sum = 0.0;
+      float corner_count = 0.0;
+      [unroll]
+      for (uint s = 1u; s < 5u; ++s) {
+        if (cell_z[s] < 100.0 && abs(cell_z[s] - cell_z[0]) <= surface_tol) {
+          bool corner_matched = false;
+          const float3 corner_world = mul(float4(FogViewPosition(cell_clip[s], cell_z[s]), 1.0), fog_scene.m_view).xyz;
+          const float corner_open = SamplePrevSkyOpenness(prev_sky_openness, previous_scene, corner_world, cell_z[s], corner_matched);
+          if (corner_matched) {
+            corner_sum += corner_open;
+            corner_count += 1.0;
+          }
+        }
+      }
+      if (corner_count > 0.0) {
+        cell_sky_openness = corner_sum / corner_count;
+      }
     }
   }
 
@@ -234,7 +277,8 @@ float SunVisibility(float3 view_position) {
       v_sky_terrain = 1.0 - max_sin * max_sin;
     }
     lit += reached;
-    sky_lit += lerp(1.0, v_sky_terrain, fog_shadow_strength);
+    const float open_vis = lerp(cell_sky_openness, 1.0, smoothstep(25.0, 100.0, tap_depth));
+    sky_lit += lerp(1.0, v_sky_terrain * open_vis, fog_shadow_strength);
   }
   float lit_avg = lit / float(TAPS);
   const float3 toward_ss_light = (from_maps > 0.0) ? toward_map_light : toward_fog_light;

@@ -37,6 +37,8 @@ struct EstimateRange {
   float4 greatest;
   float sky_least;
   float sky_greatest;
+  float sky_mean;
+  float sky_m2;
   float sun_mean;
   float sun_m2;
 };
@@ -61,6 +63,8 @@ EstimateRange RangeAround(uint slice, uint2 cells, uint2 block, uint2 thread, ui
       estimates[center],
       sky_thickness_self[center].x,
       sky_thickness_self[center].x,
+      sky_thickness_self[center].x,
+      sky_thickness_self[center].x * sky_thickness_self[center].x,
       estimates[center].a,
       estimates[center].a * estimates[center].a,
   };
@@ -74,9 +78,13 @@ EstimateRange RangeAround(uint slice, uint2 cells, uint2 block, uint2 thread, ui
     range.greatest = max(range.greatest, value);
     range.sky_least = min(range.sky_least, sky_value);
     range.sky_greatest = max(range.sky_greatest, sky_value);
+    range.sky_mean += sky_value;
+    range.sky_m2 += sky_value * sky_value;
     range.sun_mean += value.a;
     range.sun_m2 += value.a * value.a;
   }
+  range.sky_mean *= (1.0 / 9.0);
+  range.sky_m2 *= (1.0 / 9.0);
   range.sun_mean *= (1.0 / 9.0);
   range.sun_m2 *= (1.0 / 9.0);
   return range;
@@ -99,7 +107,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
   FogSource source;
   FogSource mist_source = (FogSource)0;
   float direct = 1.0;
-  const float fog_adaptation = fog_exposure > 0.0 ? saturate(fog_exposure / max(fog_scene.m_exposure.z, 1e-20)) : 1.0;
+  const float indoor_fallback = ((fog_flags & FOG_FLAG_INDOOR_EXPOSURE_FALLBACK) != 0u && fog_exposure > 0.0)
+                                    ? saturate(fog_exposure / max(fog_scene.m_exposure.z, 1e-20))
+                                    : 1.0;
   if (physical) {
     const bool has_sun = (fog_flags & FOG_FLAG_SHADOW_MAPS) != 0u;
     const float3 toward_beam = has_sun ? normalize(mul(float4(sun_light_params[0].xyz, 0.0), sun_scene.m_view).xyz) : fog_object.m_localParam[1].xyz;
@@ -179,11 +189,18 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
         const float sun_hi = min(greatest.a, sun_mean + 1.5 * sun_sigma);
         const float sky_least = min(range_before.sky_least, min(range_here.sky_least, range_after.sky_least));
         const float sky_greatest = max(range_before.sky_greatest, max(range_here.sky_greatest, range_after.sky_greatest));
+        const float sky_mean = (range_before.sky_mean + range_here.sky_mean + range_after.sky_mean) * (1.0 / 3.0);
+        const float sky_m2 = (range_before.sky_m2 + range_here.sky_m2 + range_after.sky_m2) * (1.0 / 3.0);
+        const float sky_sigma = sqrt(max(sky_m2 - sky_mean * sky_mean, 0.0));
+        const float sky_lo = max(sky_least, sky_mean - 1.5 * sky_sigma);
+        const float sky_hi = min(sky_greatest, sky_mean + 1.5 * sky_sigma);
         const float2 previous = lerp(history.SampleLevel(linear_clamp, lower_uv, 0.0), history.SampleLevel(linear_clamp, upper_uv, 0.0), coordinate - lower);
         const float prev_clamped = clamp(previous.x, sun_lo, sun_hi);
         const float adaptive_weight = lerp(0.08, 0.30, saturate(abs(lit - prev_clamped) * 4.0));
         lit = lerp(prev_clamped, lit, adaptive_weight);
-        sky_lit = lerp(clamp(previous.y, sky_least, sky_greatest), sky_lit, 0.08);
+        const float prev_sky_clamped = clamp(previous.y, sky_lo, sky_hi);
+        const float sky_adaptive_weight = lerp(0.08, 0.30, saturate(abs(sky_lit - prev_sky_clamped) * 4.0));
+        sky_lit = lerp(prev_sky_clamped, sky_lit, sky_adaptive_weight);
         if (has_local_history) {
           const float3 previous_source = lerp(local_history.SampleLevel(linear_clamp, lower_uv, 0.0).rgb, local_history.SampleLevel(linear_clamp, upper_uv, 0.0).rgb, coordinate - lower)
                                          * exposure_ratio;
@@ -202,8 +219,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint thread
         tau_total += own_st.y;
         transmittance = exp(-tau_total);
         const float slab = reached_scalar - transmittance;
-        const float cell_adaptation = lerp(fog_adaptation, 1.0, smoothstep(25.0, 100.0, FogSliceDepth(float(slice) + 0.5)));
-        const float sky_vis = min(sky_lit, cell_adaptation);
+        const float sky_vis = (indoor_fallback < 1.0)
+                                  ? min(sky_lit, lerp(indoor_fallback, 1.0, smoothstep(25.0, 100.0, FogSliceDepth(float(slice) + 0.5))))
+                                  : sky_lit;
         float t_self = 1.0;
         float mist_frac = 0.0;
         UnpackSelfAndMist(own_st.z, t_self, mist_frac);
