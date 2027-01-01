@@ -48,6 +48,16 @@ FSR, DLSS and XeSS add `log2(render width / output width) - 1` to the mip level 
 
 The engine bases its level of detail on the view's width. [level_of_detail.hpp](../engine/level_of_detail.hpp) raises the main view's to what a native view at output size gets ([draw distance](../draw_distance/README.md)).
 
+For fine detail that shimmers with DLSS, try Quality or Native and compare Preset K with M. K showed less variation on the prologue doctor's beard and glasses in a held shot, but it can dim bright highlights. Check moving detail separately. The [NVIDIA DLSS programming guide](https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf) suggests easing the negative mip bias for high-frequency textures. Offsets of half a mip and one mip on the diffuse texture reduced scalp shimmer but lost visible hair and barely affected the glasses, so the surface bias stays the same.
+
+### Skin coverage
+
+The prologue doctor's fine hair uses `fox3ddf_skin_dirty` (`0x44C6EED8`) and `fox3ddf_skin` (`0x993E9F08`). These draws test diffuse alpha against an 8×8 screen-space texture (`g_tex_mesh`, t15). At Ultra Performance, one repeat spans 24 output pixels. The skin tension and lens draws in this shot bound a constant alpha threshold, so they keep their game shaders.
+
+During reconstruction, the two skin ports and masked velocity (`0x58C10658`) use [the same filter](../rendering/coverage.hlsli). The ordered alpha values at rows `y` and `7 - y` sum to 142 in every column, so two reads give the tile mean of 71/255. A flat 64/255 stays flat. The game still scales that threshold by `m_param.w` and compares vertex alpha with the original red channel for fades. Off runs the game shaders.
+
+This trades partial texture coverage for a stable cut at the mean. Changing the threshold every frame left visible crawl. Averaging the red channel turned vertex fades into hard cuts. The velocity shader is shared, so a moving non-skin cutout using ordered alpha can disagree with its unfiltered G-buffer edge. Check those silhouettes in motion.
+
 ## How a scene is reconstructed
 
 1. **Jitter.** When the engine commits a gameplay projection (`SetViewMatrixState`), the scene reserves one sample, saves its unjittered matrices, and offsets the projection. Repeated setup and worker paths reuse it.
@@ -196,3 +206,4 @@ Follow the [build notes](../README.md#build-and-deploy). These cover reconstruct
 5. Compare Performance with Native: depth edges, near and far blur, flares, the bloom crop, UI clipping and subtitles.
 6. In the log, `first cut at the engine's post-processing start` and `reconstruction inputs are complete` mean normal work; `reconstruction inputs are incomplete: <cause>` says why scenes are filled or skipped. Without frame generation, Streamline warns that it ignores `sl.dlss_g` and `sl.reflex` when their DLLs are there. Any other `MgsvStreamline` warning or error is a defect.
 7. For Enhanced DoF, check a dark silhouette against a brighter background with both surfaces behind focus. Background light should stop at the closer edge instead of filling the foreground. Move a small HDR light along the edge to check for bright spikes. Compare against aperture rays that stop at the first surface. Independent disc scatter misses occlusion.
+8. On mission 10010, compare the doctor in `Seq_Demo_FewDaysLater1` and the following look-up prompt. Hold the same pose with Enhanced DoF and compare Off, DLSS Auto and Ultra Performance at the pre-effects output. Check the scalp and beard for a repeating grid, then let the doctor move and check the glasses and hairline for trails. Verify both skin hashes and masked velocity switch back to native with reconstruction Off.

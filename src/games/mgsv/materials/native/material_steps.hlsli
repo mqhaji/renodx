@@ -2,7 +2,7 @@
 #ifndef SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_STEPS_HLSLI_
 #define SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_STEPS_HLSLI_
 
-// The steps of the game's surface materials that bake a cube map into albedo,
+// The steps of the game's surface materials,
 // after the shader graphs embedded in them (fox3ddf_blin.shdr and those that
 // extend it). blin.hlsli, metallic_bacteria.hlsli and tpp3ddf_burn_vc_vr chain
 // them. A shader's file defines its variant. Textures beyond the common ones are
@@ -30,6 +30,9 @@
 //   DECAL                   blended by alpha over the G-buffer
 
 #include "../../rendering/game_shader_common.hlsli"
+#ifdef SKIN_COVERAGE
+#include "../../rendering/coverage.hlsli"
+#endif
 
 #ifndef MATERIAL_COUNT
 #define MATERIAL_COUNT 1
@@ -239,7 +242,11 @@ float3 AddEyeReflection(float3 color, float3 normal, float specular) {
 
 // NAlphaTest2: discards by dither, by the texture's alpha and by the vertex's.
 void ClipAlpha(float alpha, float vertex_alpha, float2 position) {
+#ifdef SKIN_COVERAGE
+  float4 mask = SampleMeshCoverage(g_tex_mesh, g_samplerPoint_Wrap, position);
+#else
   float4 mask = g_tex_mesh.Sample(g_samplerPoint_Wrap, (position - 0.5) * (1.0 / 8.0));
+#endif
   mask.w *= g_psSystem.m_param.w;
   clip(float2(alpha, vertex_alpha) - mask.wx);
 }

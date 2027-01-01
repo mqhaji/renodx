@@ -477,6 +477,10 @@ inline renodx::mods::shader::CustomShaders CreateShaders(ShaderInjectData* shade
       // Native reflection trace and its composite.
       {0xD6714838, {.crc32 = 0xD6714838, .code = __0xD6714838, .on_draw = &mgsv::lighting::reflections::native_chain::OnTrace}},
       {0xDC3A84C3, {.crc32 = 0xDC3A84C3, .code = __0xDC3A84C3, .on_draw = &mgsv::lighting::reflections::BeginComposite, .on_drawn = [](auto* cmd_list) { mgsv::lighting::reflections::EndComposite(cmd_list); mgsv::lighting::reflections::native_chain::OnResetCommandList(cmd_list); }}},
+      // The two skin variants that use the ordered alpha tile on the prologue
+      // doctor share the masked velocity pass's filter (rendering/coverage.hlsli).
+      {0x993E9F08, {.crc32 = 0x993E9F08, .code = __0x993E9F08, .on_replace = &IsTemporalReconstructionOn, .on_inject = [](auto*) { return false; }}},
+      {0x44C6EED8, {.crc32 = 0x44C6EED8, .code = __0x44C6EED8, .on_replace = &IsTemporalReconstructionOn, .on_inject = [](auto*) { return false; }}},
       // Velocity shaders opt out of constant injection. Their targets are
       // created as float (engine/render_targets.hpp), and projection_jitter.hpp
       // fixes the G-buffer pair's previous-position matrices when the engine
