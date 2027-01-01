@@ -310,9 +310,9 @@ void main(uint3 id: SV_DispatchThreadID, uint3 group: SV_GroupID, uint index: SV
   if (environment_level_only < 0.5) {
     const float3 texel_direction = SkyEnvironmentDirection((float2(id.xy) + 0.5) / ENVIRONMENT_TEXELS);
     const SkyLight texel = GetSkyLight(texel_direction);
-    // The ground eases in over the first degrees under the horizon, where it
-    // is far and under the haze.
-    environment[id.xy] = float4(min(lerp(texel.passed + texel.fog, environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(0.0, 0.1, -texel_direction.y)), 65504.0), 1.0);
+    // The ground eases in evenly across the horizon, avoiding a bright-sky bias
+    // in GGX prefiltering for near-horizontal reflections.
+    environment[id.xy] = float4(min(lerp(texel.passed + texel.fog, environment_level[uint2(13, 0)].rgb * m_exposure.z, smoothstep(-0.05, 0.05, -texel_direction.y)), 65504.0), 1.0);
     return;
   }
 
