@@ -341,12 +341,16 @@ inline void Destroy() {
     runtime.tile_height = tile_h;
   }
 
-  // Keep every mip the near and far gathers can sample. The host estimate is
-  // coarser than the shader's far mip rule, so Limited Scatter can skip unused
-  // levels without leaving Full Scatter short of mip 4.
-  const float max_search = 0.5f * std::max(max_near_px / 8.f, max_far_px / 5.f);
-  const float max_mip = std::clamp(std::log2(std::max(max_search, 1.f)), 0.f, static_cast<float>(PYRAMID_MIPS - 1u));
-  const uint32_t pyramid_mips = std::min(PYRAMID_MIPS, static_cast<uint32_t>(std::floor(max_mip)) + 2u);
+  // Match the gather mip choice so unused levels stay unwritten, including a
+  // large near disc whose search radius is half the dilated tile CoC.
+  const float near_search = std::max(0.5f * max_near_px, 1.f);
+  const float far_search = std::max(0.5f * max_far_px, 1.f);
+  const int near_mip = std::max(0, static_cast<int>(std::floor(std::log2(near_search / 2.f))));
+  const float far_target = (far_search >= 8.f) ? 4.5f : 3.25f;
+  const int far_mip = (far_search >= far_target)
+                          ? std::max(1, static_cast<int>(std::floor(std::log2(far_search / far_target))))
+                          : 0;
+  const uint32_t pyramid_mips = std::min(PYRAMID_MIPS, static_cast<uint32_t>(std::max(near_mip, far_mip) + 1));
   const DofConstants constants = {
       .output_size = {output_width, output_height},
       .half_size = {runtime.half_width, runtime.half_height},
@@ -360,7 +364,9 @@ inline void Destroy() {
       .max_near_px = max_near_px,
       .max_far_px = max_far_px,
       .smallest_blur_px = smallest_blur_px,
-      .dilate_tiles = (max_near_px > smallest_blur_px) ? std::min(static_cast<uint32_t>(std::ceil(max_near_px / 16.f)), 16u) : 0u,
+      .dilate_tiles = (std::max(max_near_px, max_far_px) > smallest_blur_px)
+                          ? std::min(static_cast<uint32_t>(std::ceil(std::max(max_near_px, max_far_px) / 16.f)), 16u)
+                          : 0u,
       .jitter_uv = jitter_uv,
       .alloc_half_size = {runtime.alloc_half_width, runtime.alloc_half_height},
       .inv_alloc_half_size = {1.f / static_cast<float>(runtime.alloc_half_width), 1.f / static_cast<float>(runtime.alloc_half_height)},
@@ -409,7 +415,7 @@ inline void Destroy() {
     }
   }
 
-  // Pass 2: tile near-CoC dilation.
+  // Pass 2: tile near-CoC and far-CoC dilation.
   compute::Transition(commands, tile_coc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, tile_dilated, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   {
@@ -424,7 +430,7 @@ inline void Destroy() {
     }
   }
 
-  // Pass 3: half-res far disc grid and rotated near gather on active tiles.
+  // Pass 3: half-res circular gather for both layers on active tiles.
   compute::Transition(commands, far_half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, near_half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(commands, coc_half, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

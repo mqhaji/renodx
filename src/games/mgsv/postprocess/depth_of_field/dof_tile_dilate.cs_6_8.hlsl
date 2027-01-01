@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "dof_common.hlsli"
 
-// Pass 2: dilates each 16x16 tile's foreground (near) CoC outward so large
-// foreground bokeh bleeds cleanly across sharp backgrounds.
+// Pass 2: dilates near and far tile CoC so a disc can reach past its silhouette.
+// Dilated far lets background blur continue under a foreground edge.
 Texture2D<float4> tile_coc : register(t0);
 RWTexture2D<float4> tile_dilated : register(u0);
 
@@ -12,6 +12,7 @@ RWTexture2D<float4> tile_dilated : register(u0);
   const int2 self_coord = int2(id.xy);
   const float4 self = tile_coc.Load(int3(self_coord, 0));
   float dilated_near = self.x;
+  float dilated_far = self.y;
 
   const int radius = int(min(dilate_tiles, 16u));
   if (radius > 0) {
@@ -20,17 +21,19 @@ RWTexture2D<float4> tile_dilated : register(u0);
       for (int dx = -radius; dx <= radius; ++dx) {
         if (dx == 0 && dy == 0) continue;
         const int2 neighbor_coord = clamp(self_coord + int2(dx, dy), 0, max_tile);
-        const float neighbor_near = tile_coc.Load(int3(neighbor_coord, 0)).x;
-        if (neighbor_near <= smallest_blur_px || neighbor_near <= dilated_near) continue;
+        const float4 neighbor = tile_coc.Load(int3(neighbor_coord, 0));
         const float2 gap_tiles = float2(max(abs(int2(dx, dy)) - 1, 0));
         const float dist_px = length(gap_tiles) * 16.0;
-        if (neighbor_near > dist_px) {
-          dilated_near = max(dilated_near, neighbor_near);
+        if (neighbor.x > smallest_blur_px && neighbor.x > dilated_near && neighbor.x > dist_px) {
+          dilated_near = max(dilated_near, neighbor.x);
+        }
+        if (neighbor.y > smallest_blur_px && neighbor.y > dilated_far && neighbor.y > dist_px) {
+          dilated_far = max(dilated_far, neighbor.y);
         }
       }
     }
   }
 
-  // .x = dilated near max (px), .y = tile far max (px), .z = self near max (px), .w = min signed CoC (px)
-  tile_dilated[id.xy] = float4(dilated_near, self.y, self.x, self.z);
+  // .x = dilated near, .y = tile far, .z = tile near, .w = dilated far, in output pixels.
+  tile_dilated[id.xy] = float4(dilated_near, self.y, self.x, dilated_far);
 }
