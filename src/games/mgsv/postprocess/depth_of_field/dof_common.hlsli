@@ -23,6 +23,8 @@ cbuffer DofConstants : register(b0) {
   uint dilate_tiles;
   float simplified_near_start;
   float simplified_near_range;
+  uint2 alloc_half_size;
+  float2 inv_alloc_half_size;
 };
 
 static const float MAXIMUM_BLUR_PX = 4.0;

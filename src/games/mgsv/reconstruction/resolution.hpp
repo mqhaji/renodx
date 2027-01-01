@@ -159,8 +159,8 @@ inline DofMainExecFn dof_main_exec = nullptr;
 inline DofDraw dof_draw = nullptr;
 inline DofDimensions dof_dimensions = nullptr;
 inline DofSprites dof_sprites = nullptr;
-inline uint8_t* dof_enable_scatter = nullptr;
 inline int32_t* dof_settings_enable_filter = nullptr;
+inline int32_t* dof_settings_quality_type = nullptr;
 inline uintptr_t backend_step_entry = 0u;
 // The hooked functions, and the depth-of-field scatter constants the
 // output-size rescaling depends on.
@@ -173,8 +173,8 @@ inline constexpr std::array REQUIRED_ENTRIES = {
     engine::Entry::DEPTH_OF_FIELD_NEAR_RADIUS_CAP,
     engine::Entry::DEPTH_OF_FIELD_SCATTER_SCALE,
     engine::Entry::DEPTH_OF_FIELD_REFERENCE_WIDTH,
-    engine::Entry::DEPTH_OF_FIELD_ENABLE_SCATTER,
     engine::Entry::DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER,
+    engine::Entry::DEPTH_OF_FIELD_SETTINGS_QUALITY_TYPE,
 };
 inline constexpr std::array REQUIRED_FIELDS = {
     engine::Field::BACKEND_WANTED_SIZE,
@@ -280,34 +280,36 @@ inline void __fastcall HookBackendStep(uint8_t* backend) {
 
 inline void __fastcall HookDofMainExec(void* plugin, void* renderer, void* viewport) {
   const auto owner = engine::views::GetScope().owner;
-  const bool promote = dof_enable_scatter != nullptr && dof_settings_enable_filter != nullptr
+  const bool promote = dof_settings_enable_filter != nullptr && dof_settings_quality_type != nullptr
                        && owner.main_view && owner.active_member && owner.presentation_matches
                        && owner.renderer == reinterpret_cast<uintptr_t>(renderer)
                        && owner.viewport == reinterpret_cast<uintptr_t>(viewport)
                        && !failed.load(std::memory_order_acquire)
                        && postprocess::depth_of_field::enhanced::HasRegisteredScene(owner.scene, owner.generation);
   struct PromoteGuard {
-    uint8_t* scatter = nullptr;
     int32_t* enable_filter = nullptr;
-    uint8_t prev_scatter = 0u;
+    int32_t* quality_type = nullptr;
     int32_t prev_enable_filter = 0;
+    int32_t prev_quality_type = 0;
     explicit PromoteGuard(bool active) {
       if (!active) return;
-      scatter = dof_enable_scatter;
       enable_filter = dof_settings_enable_filter;
-      prev_scatter = *scatter;
+      quality_type = dof_settings_quality_type;
       prev_enable_filter = *enable_filter;
-      // Promote lower Post Processing tiers to Extra-High full scatter while
-      // leaving UserEnable (+0x74) untouched so in-game DoF Off is respected.
-      *scatter = 1u;
+      prev_quality_type = *quality_type;
+      // Retail Extra High Post Processing sets EnableFilter=1 and QualityType=1,
+      // preserving gameplay's 0x18 Limited Scatter adaptive aperture and CoC
+      // limits while leaving g_enableScatterDof (cutscene/camera full scatter)
+      // and UserEnable (+0x74, in-game DoF Off) untouched.
       *enable_filter = 1;
+      *quality_type = 1;
     }
     ~PromoteGuard() {
-      if (scatter != nullptr) {
-        *scatter = prev_scatter;
-      }
       if (enable_filter != nullptr) {
         *enable_filter = prev_enable_filter;
+      }
+      if (quality_type != nullptr) {
+        *quality_type = prev_quality_type;
       }
     }
     PromoteGuard(const PromoteGuard&) = delete;
@@ -409,8 +411,8 @@ inline void OnInitDevice(reshade::api::device* device) {
   dof_draw = reinterpret_cast<DofDraw>(engine::Address(engine::Entry::DEPTH_OF_FIELD_DRAW));
   dof_dimensions = reinterpret_cast<DofDimensions>(engine::Address(engine::Entry::DEPTH_OF_FIELD_SET_RENDER_AREA));
   dof_sprites = reinterpret_cast<DofSprites>(engine::Address(engine::Entry::DEPTH_OF_FIELD_DRAW_SPRITE_SUB));
-  dof_enable_scatter = reinterpret_cast<uint8_t*>(engine::Address(engine::Entry::DEPTH_OF_FIELD_ENABLE_SCATTER));
   dof_settings_enable_filter = reinterpret_cast<int32_t*>(engine::Address(engine::Entry::DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER));
+  dof_settings_quality_type = reinterpret_cast<int32_t*>(engine::Address(engine::Entry::DEPTH_OF_FIELD_SETTINGS_QUALITY_TYPE));
   HMODULE pinned = nullptr;
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                          reinterpret_cast<LPCWSTR>(&HookBackendStep), &pinned)

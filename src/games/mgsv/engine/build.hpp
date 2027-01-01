@@ -111,8 +111,8 @@ enum class Entry : uint8_t {
   DEPTH_OF_FIELD_NEAR_RADIUS_CAP,
   DEPTH_OF_FIELD_SCATTER_SCALE,
   DEPTH_OF_FIELD_REFERENCE_WIDTH,
-  DEPTH_OF_FIELD_ENABLE_SCATTER,
   DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER,
+  DEPTH_OF_FIELD_SETTINGS_QUALITY_TYPE,
 
   // Projection jitter (reconstruction/projection_jitter.hpp).
   FORWARD_RENDERING_PRE_EXEC,
@@ -330,8 +330,8 @@ inline constexpr std::array<EntryInfo, ENTRY_COUNT> ENTRIES = {{
     {.entry = Entry::DEPTH_OF_FIELD_NEAR_RADIUS_CAP, .name = "depth of field scatter: near radius cap of 6", .rva = 0x20AAE50u, .bytes = "00 00 C0 40"},
     {.entry = Entry::DEPTH_OF_FIELD_SCATTER_SCALE, .name = "depth of field scatter: blur scale of 0.85", .rva = 0x211E04Cu, .bytes = "9A 99 59 3F"},
     {.entry = Entry::DEPTH_OF_FIELD_REFERENCE_WIDTH, .name = "depth of field scatter: reciprocal of its 1920-pixel reference width", .rva = 0x211E048u, .bytes = "89 88 08 3A"},
-    {.entry = Entry::DEPTH_OF_FIELD_ENABLE_SCATTER, .name = "fox::gr::g_enableScatterDof", .rva = 0x2B74EF0u},
     {.entry = Entry::DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER, .name = "fox::gr::g_DOFSettings.EnableFilter", .rva = 0x2B74F6Cu},
+    {.entry = Entry::DEPTH_OF_FIELD_SETTINGS_QUALITY_TYPE, .name = "fox::gr::g_DOFSettings.QualityType", .rva = 0x2B74F70u},
 
     // Projection jitter (reconstruction/projection_jitter.hpp).
     {.entry = Entry::FORWARD_RENDERING_PRE_EXEC, .name = "fox::gr::PluginForwardRendering::PreExec", .rva = 0x1CD460u, .bytes = "40 53 48 83 EC 20 8B 0D 4C 7D 81 02 49 8B D8 E8"},
@@ -492,8 +492,8 @@ inline constexpr std::array REFERENCES = {
     Reference{.source = Entry::GAME_STATUS_CHECK, .instruction = 5, .displacement = 3u, .length = 7u, .target = Entry::GAME_STATUS_TABLE},
     Reference{.source = Entry::PAUSE_SYSTEM_GET, .instruction = 0, .displacement = 3u, .length = 7u, .target = Entry::PAUSE_SYSTEM},
     Reference{.source = Entry::BUILD_RENDERING_EXPOSURE_RETURN, .instruction = -5, .displacement = 1u, .length = 5u, .target = Entry::VIEWPORT_GET_EXPOSURE_PARAM},
-    Reference{.source = Entry::DEPTH_OF_FIELD_MAIN_EXEC, .instruction = 0x5F, .displacement = 3u, .length = 7u, .target = Entry::DEPTH_OF_FIELD_ENABLE_SCATTER},
     Reference{.source = Entry::DEPTH_OF_FIELD_MAIN_EXEC, .instruction = 0x20D, .displacement = 2u, .length = 7u, .target = Entry::DEPTH_OF_FIELD_SETTINGS_ENABLE_FILTER},
+    Reference{.source = Entry::DEPTH_OF_FIELD_MAIN_EXEC, .instruction = 0x21A, .displacement = 2u, .length = 6u, .target = Entry::DEPTH_OF_FIELD_SETTINGS_QUALITY_TYPE},
 };
 
 // A virtual table slot that must hold another entry's address. PluginLocalLight
