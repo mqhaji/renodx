@@ -503,8 +503,8 @@ template <typename Record>
   if (aligned_depth_d3d12 != nullptr || run_enhanced_dof) {
     if (runtime.depth_history_width != inputs.output.width || runtime.depth_history_height != inputs.output.height) {
       Drain();
-      auto prev = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_FLOAT);
-      auto next = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_FLOAT);
+      auto prev = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_UINT);
+      auto next = compute::CreateTexture(bridge.device12.Get(), inputs.output.width, inputs.output.height, DXGI_FORMAT_R32G32_UINT);
       runtime.depth_history = {std::move(prev), std::move(next)};
       runtime.native_aligned_depth.Reset();
       runtime.depth_history_width = inputs.output.width;
