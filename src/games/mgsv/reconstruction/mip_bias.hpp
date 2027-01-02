@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
-#include <optional>
 #include <shared_mutex>
 #include <type_traits>
 #include <vector>
@@ -29,24 +28,27 @@
 #include "../../../utils/hash.hpp"
 #include "../engine/draw_2d.hpp"
 #include "../engine/shader_names.hpp"
+#include "dxbc.hpp"
 #include "logging.hpp"
 #include "resolution.hpp"
 #include "state.hpp"
 
-// While FSR or DLSS is active, the textures on the scene's surfaces are read
-// with a negative mip bias (Plan::MipBias: -1 at native size, lower while
-// upscaling), so the result keeps output-resolution detail. Each pixel shader is
-// scanned once, when it is created, for the samplers it uses only at automatic
-// levels. Draws of surfaces get biased copies of the game's samplers in those
-// slots. Every other draw keeps the game's: shadow maps, depth of field and
-// reflection maps are not upscaled, and the UI is drawn at output size.
+// While FSR, DLSS or XeSS is active, the textures on the scene's surfaces are
+// read with a negative mip bias (Plan::MipBias: -1 at native size, lower while
+// upscaling) and 16x anisotropic filtering on linear/anisotropic samplers, so
+// the result keeps output-resolution detail. Point, comparison and min/max
+// samplers keep their native filter. Each pixel shader is scanned once, when it
+// is created, for the samplers it uses only at automatic levels. Draws of
+// surfaces get biased copies of the game's samplers in those slots. Every other
+// draw keeps the game's: shadow maps, depth of field and reflection maps are
+// not upscaled, and the UI is drawn at output size. Because D3D11 sampler
+// states are immutable once recorded into a command list, cached surface lists
+// replayed across a same-resolution mode switch retain their recorded mip bias
+// and 16x anisotropic filter until the game re-records them.
 namespace mgsv::reconstruction::mip_bias {
 
 inline constexpr GUID AUTOMATIC_MIP_SAMPLERS_GUID = {
     .Data1 = 0x7325E037, .Data2 = 0x0645, .Data3 = 0x4A7A, .Data4 = {0xAA, 0x72, 0x34, 0x37, 0x83, 0xD2, 0x5C, 0xBF}};
-inline constexpr uint32_t DXBC_FOURCC = 0x43425844u;
-inline constexpr uint32_t SHDR_FOURCC = 0x52444853u;
-inline constexpr uint32_t SHEX_FOURCC = 0x58454853u;
 
 // The terrain works out the automatic level from the screen derivatives itself
 // and passes it to SampleLevel.
@@ -93,129 +95,72 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
   if (device->get_api() != reshade::api::device_api::d3d11 || pipeline.handle == 0u || count != 1u || objects == nullptr
       || objects[0].type != reshade::api::pipeline_subobject_type::pixel_shader || objects[0].data == nullptr) return;
   const auto& shader = *static_cast<const reshade::api::shader_desc*>(objects[0].data);
-  // Old DXBC debug chunks can end mid-word, so only the instruction chunk must
-  // be word-aligned. Requiring that of the whole blob rejects game shaders.
-  if (shader.code == nullptr || shader.code_size < 32u) return;
-  const size_t words = shader.code_size / sizeof(uint32_t);
-  const auto read_word = [&](size_t index) {
-    uint32_t word = 0u;
-    std::memcpy(&word, static_cast<const uint8_t*>(shader.code) + (index * sizeof(word)), sizeof(word));
-    return word;
-  };
-  const auto chunk_count = read_word(7u);
-  if (read_word(0u) != DXBC_FOURCC || read_word(6u) != shader.code_size || chunk_count > words - 8u) return;
-
+  uint16_t automatic_samplers = 0u;
+  uint16_t chosen_samplers = 0u;
   // A sampler used with a level the shader chooses keeps its native bias,
   // because that level can encode roughness, blur width or another quantity.
-  for (size_t chunk = 0u; chunk < chunk_count; ++chunk) {
-    const auto byte_offset = read_word(8u + chunk);
-    if ((byte_offset % sizeof(uint32_t)) != 0u || byte_offset / sizeof(uint32_t) > words - 2u) return;
-    const size_t start = byte_offset / sizeof(uint32_t);
-    if (read_word(start) != SHDR_FOURCC && read_word(start) != SHEX_FOURCC) continue;
-    const auto byte_size = read_word(start + 1u);
-    if ((byte_size % sizeof(uint32_t)) != 0u || byte_size < 8u || byte_size / sizeof(uint32_t) > words - start - 2u) return;
-    const auto program_words = read_word(start + 3u);
-    if (program_words < 2u || program_words > byte_size / sizeof(uint32_t)) return;
-    const size_t program_end = start + 2u + program_words;
-    uint16_t automatic_samplers = 0u;
-    uint16_t chosen_samplers = 0u;
-    for (size_t instruction = start + 4u; instruction < program_end;) {
-      const auto token = read_word(instruction);
-      const auto opcode = DECODE_D3D10_SB_OPCODE_TYPE(token);
-      size_t length = DECODE_D3D10_SB_TOKENIZED_INSTRUCTION_LENGTH(token);
-      if (opcode == D3D10_SB_OPCODE_CUSTOMDATA) {
-        if (instruction + 1u >= program_end) return;
-        length = read_word(instruction + 1u);
-      }
-      if (length == 0u || length > program_end - instruction) return;
-      const size_t end = instruction + length;
-      switch (opcode) {
-        case D3D10_SB_OPCODE_SAMPLE:
-        case D3D10_SB_OPCODE_SAMPLE_B:
-        case D3D10_SB_OPCODE_SAMPLE_D:
-        case D3D10_SB_OPCODE_SAMPLE_L:
-        case D3D10_SB_OPCODE_SAMPLE_C: {
-          size_t cursor = instruction + 1u;
-          for (auto extension = token; DECODE_IS_D3D10_SB_OPCODE_EXTENDED(extension) != 0u;) {
-            if (cursor >= end) return;
-            extension = read_word(cursor++);
-          }
-          struct Operand {
-            D3D10_SB_OPERAND_TYPE type;
-            uint32_t index = 0u;
-            bool direct = false;
-          };
-          const auto read_operand = [&]() -> std::optional<Operand> {
-            if (cursor >= end) return std::nullopt;
-            const auto operand = read_word(cursor++);
-            Operand result = {.type = DECODE_D3D10_SB_OPERAND_TYPE(operand)};
-            for (auto extension = operand; DECODE_IS_D3D10_SB_OPERAND_EXTENDED(extension) != 0u;) {
-              if (cursor >= end) return std::nullopt;
-              extension = read_word(cursor++);
-            }
-            const auto dimensions = DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(operand);
-            for (uint32_t index = 0u; index < dimensions; ++index) {
-              // Each index has three representation bits, starting at bit 22.
-              // Read all three so immediate64-plus-relative is rejected too.
-              const auto representation = (operand >> (22u + (3u * index))) & 7u;
-              // Any other index form, such as a relative index, leaves the whole
-              // shader unbiased. Its words belong to a nested operand and must
-              // not be read as a register number.
-              if (representation != D3D10_SB_OPERAND_INDEX_IMMEDIATE32 || cursor >= end) return std::nullopt;
-              const auto value = read_word(cursor++);
-              if (dimensions == D3D10_SB_OPERAND_INDEX_1D) {
-                result.index = value;
-                result.direct = true;
-              }
-            }
-            if (result.type == D3D10_SB_OPERAND_TYPE_IMMEDIATE32 || result.type == D3D10_SB_OPERAND_TYPE_IMMEDIATE64) {
-              const auto components = DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(operand);
-              if (components != D3D10_SB_OPERAND_1_COMPONENT && components != D3D10_SB_OPERAND_4_COMPONENT) return std::nullopt;
-              const size_t literals = (components == D3D10_SB_OPERAND_1_COMPONENT ? 1u : 4u)
-                                      * (result.type == D3D10_SB_OPERAND_TYPE_IMMEDIATE64 ? 2u : 1u);
-              if (literals > end - cursor) return std::nullopt;
-              cursor += literals;
-            }
-            return result;
-          };
-          // Destination, coordinates and texture precede the sampler in these
-          // instructions. Decode their lengths rather than scanning literal data.
-          for (uint32_t operand = 0u; operand < 3u; ++operand) {
-            if (!read_operand()) return;
-          }
-          const auto sampler = read_operand();
-          if (!sampler || sampler->type != D3D10_SB_OPERAND_TYPE_SAMPLER || !sampler->direct || sampler->index >= 16u) return;
-          const auto bit = static_cast<uint16_t>(1u << sampler->index);
-          if (opcode == D3D10_SB_OPCODE_SAMPLE || opcode == D3D10_SB_OPCODE_SAMPLE_B || opcode == D3D10_SB_OPCODE_SAMPLE_D) {
-            automatic_samplers |= bit;
-          } else {
-            // A negative bias leaves level 0 where it is, so that level, l(0.0)
-            // here or in SAMPLE_C_LZ, does not keep a slot from being biased.
-            const bool level_zero = opcode == D3D10_SB_OPCODE_SAMPLE_L && end - cursor == 2u
-                                    && DECODE_D3D10_SB_OPERAND_TYPE(read_word(cursor)) == D3D10_SB_OPERAND_TYPE_IMMEDIATE32
-                                    && read_word(cursor + 1u) == 0u;
-            if (!level_zero) {
-              chosen_samplers |= bit;
-            }
-          }
-          break;
+  const bool parsed = dxbc::ForEachInstruction(shader.code, shader.code_size, [&](D3D10_SB_OPCODE_TYPE opcode, uint32_t token, size_t instruction, size_t end) {
+    switch (opcode) {
+      case D3D10_SB_OPCODE_SAMPLE:
+      case D3D10_SB_OPCODE_SAMPLE_B:
+      case D3D10_SB_OPCODE_SAMPLE_D:
+      case D3D10_SB_OPCODE_SAMPLE_L:
+      case D3D10_SB_OPCODE_SAMPLE_C: {
+        size_t cursor = instruction + 1u;
+        for (auto extension = token; DECODE_IS_D3D10_SB_OPCODE_EXTENDED(extension) != 0u;) {
+          if (cursor >= end) return false;
+          extension = dxbc::ReadWord(shader.code, cursor++);
         }
-        default: break;
+        // Destination, coordinates and texture precede the sampler in these
+        // instructions. Decode their lengths rather than scanning literal data.
+        for (uint32_t operand = 0u; operand < 3u; ++operand) {
+          if (!dxbc::ReadOperand(shader.code, &cursor, end)) return false;
+        }
+        const auto sampler = dxbc::ReadOperand(shader.code, &cursor, end);
+        if (!sampler || sampler->type != D3D10_SB_OPERAND_TYPE_SAMPLER || !sampler->direct || sampler->index >= 16u) return false;
+        // A negative bias leaves level 0 where it is, so that level, l(0.0)
+        // here or in SAMPLE_C_LZ, does not keep a slot from being biased.
+        const bool level_zero = opcode == D3D10_SB_OPCODE_SAMPLE_L && end - cursor == 2u
+                                && DECODE_D3D10_SB_OPERAND_TYPE(dxbc::ReadWord(shader.code, cursor)) == D3D10_SB_OPERAND_TYPE_IMMEDIATE32
+                                && dxbc::ReadWord(shader.code, cursor + 1u) == 0u;
+        size_t trailing_operands = 1u;
+        switch (opcode) {
+          case D3D10_SB_OPCODE_SAMPLE:
+            trailing_operands = 0u;
+            break;
+          case D3D10_SB_OPCODE_SAMPLE_D:
+            trailing_operands = 2u;
+            break;
+          default:
+            break;
+        }
+        for (size_t operand = 0u; operand < trailing_operands; ++operand) {
+          if (!dxbc::ReadOperand(shader.code, &cursor, end)) return false;
+        }
+        if (cursor != end) return false;
+        const auto bit = static_cast<uint16_t>(1u << sampler->index);
+        if (opcode == D3D10_SB_OPCODE_SAMPLE || opcode == D3D10_SB_OPCODE_SAMPLE_B || opcode == D3D10_SB_OPCODE_SAMPLE_D) {
+          automatic_samplers |= bit;
+        } else if (!level_zero) {
+          chosen_samplers |= bit;
+        }
+        break;
       }
-      instruction = end;
+      default: break;
     }
-    if (chosen_samplers != 0u
-        && std::ranges::find(TERRAIN_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(shader.code), shader.code_size)) != TERRAIN_SHADERS.end()) {
-      automatic_samplers |= chosen_samplers;
-      chosen_samplers = 0u;
-    }
-    // A shared sampler cannot apply two different biases in the same shader.
-    // Preserve chosen levels when both sampling styles use that sampler.
-    const auto mask = static_cast<uint16_t>(automatic_samplers & ~chosen_samplers);
-    auto* object = reinterpret_cast<ID3D11DeviceChild*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
-    object->SetPrivateData(AUTOMATIC_MIP_SAMPLERS_GUID, sizeof(mask), &mask);
-    return;
+    return true;
+  });
+  if (!parsed) return;
+  if (chosen_samplers != 0u
+      && std::ranges::find(TERRAIN_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(shader.code), shader.code_size)) != TERRAIN_SHADERS.end()) {
+    automatic_samplers |= chosen_samplers;
+    chosen_samplers = 0u;
   }
+  // A shared sampler cannot apply two different biases in the same shader.
+  // Preserve chosen levels when both sampling styles use that sampler.
+  const auto mask = static_cast<uint16_t>(automatic_samplers & ~chosen_samplers);
+  auto* object = reinterpret_cast<ID3D11DeviceChild*>(pipeline.handle);  // NOLINT(performance-no-int-to-ptr)
+  object->SetPrivateData(AUTOMATIC_MIP_SAMPLERS_GUID, sizeof(mask), &mask);
 }
 
 inline void OnBindPipeline(reshade::api::command_list* command_list, reshade::api::pipeline_stage stages,
@@ -303,6 +248,16 @@ inline void Apply(reshade::api::command_list* command_list, CommandListData* dat
       if (data->biased[index] == nullptr) {
         auto adjusted = description;
         adjusted.MipLODBias = std::clamp(description.MipLODBias + bias, D3D11_MIP_LOD_BIAS_MIN, D3D11_MIP_LOD_BIAS_MAX);
+        switch (description.Filter) {
+          case D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT:
+          case D3D11_FILTER_MIN_MAG_MIP_LINEAR:
+          case D3D11_FILTER_ANISOTROPIC:
+            adjusted.Filter = D3D11_FILTER_ANISOTROPIC;
+            adjusted.MaxAnisotropy = 16u;
+            break;
+          default:
+            break;
+        }
         auto* native_device = reinterpret_cast<ID3D11Device*>(device->get_native());  // NOLINT(performance-no-int-to-ptr)
         if (SUCCEEDED(native_device->CreateSamplerState(&adjusted, &data->biased[index]))) {
           const std::unique_lock lock(cache->mutex);

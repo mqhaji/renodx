@@ -9,7 +9,6 @@
 //   SUB_UV         the layer has its own
 //   SUB_UV_MASK    and so do the masks
 //   NO_REFLECTION  no cube on the surface, only behind a lamp's cover
-//   SKIN_COVERAGE  write only the three game targets, with filtered mask alpha
 
 #include "./material_steps.hlsli"
 
@@ -117,18 +116,6 @@ MaterialOutput EvaluateMaterial(MaterialInput input, bool with_cube) {
   return output;
 }
 
-#ifdef SKIN_COVERAGE
-void main(MaterialInput input,
-          out float4 albedo : SV_Target0,
-          out float4 normal : SV_Target1,
-          out float4 material : SV_Target2) {
-  const MaterialOutput output = EvaluateMaterial(input, false);
-  albedo = output.albedo;
-  normal = output.normal;
-  material = output.material;
-}
-#else
 #include "../material_capture.hlsli"
-#endif
 
 #endif  // SRC_GAMES_MGSV_MATERIALS_NATIVE_BLIN_HLSLI_

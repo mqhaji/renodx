@@ -36,6 +36,7 @@
 #include "dlss/model.hpp"
 #include "dlss/runtime.hpp"
 #include "logging.hpp"
+#include "mesh_coverage.hpp"
 #include "mip_bias.hpp"
 #include "projection_jitter.hpp"
 #include "provider_utils.hpp"
@@ -664,6 +665,9 @@ inline void Use(DWORD fdw_reason, const settings::State& settings_state) {
       logging::Info("DLSS startup=vendor-only; DLL inspection, Streamline and hooks are selection-driven");
       projection_jitter::Use(fdw_reason);
       resolution::Use(fdw_reason);
+      // Register before submission's execute_secondary_command_list handler so
+      // coverage proxies sync before cut prefixes and post lists execute.
+      mesh_coverage::Use(fdw_reason);
       mip_bias::Use(fdw_reason);
 
       // Until the submission bridge is installed, its handlers return before
@@ -685,6 +689,7 @@ inline void Use(DWORD fdw_reason, const settings::State& settings_state) {
       // quiescence happen in destroy_device; process detach only unregisters.
       projection_jitter::Use(fdw_reason);
       resolution::Use(fdw_reason);
+      mesh_coverage::Use(fdw_reason);
       mip_bias::Use(fdw_reason);
 
       reshade::unregister_event<reshade::addon_event::init_command_list>(rendering::submission::OnInitCommandList);

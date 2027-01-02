@@ -1,6 +1,5 @@
 // Native G-buffer variants that bake a material cube into albedo. Each port also
-// publishes its color without that cube. The skin coverage passes need no
-// material record and are registered separately in shaders.hpp.
+// publishes its color without that cube.
 #ifndef SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_SHADERS_H_
 #define SRC_GAMES_MGSV_MATERIALS_NATIVE_MATERIAL_SHADERS_H_
 
