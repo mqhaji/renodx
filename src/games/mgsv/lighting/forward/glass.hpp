@@ -53,7 +53,7 @@ inline constexpr auto GLASS_SHADERS = std::to_array<GlassShader>({
 // clouds' shadow, the cube's sky and the scene behind the glass (glass.hlsli).
 inline constexpr UINT ADDED_INPUT_SLOT = 17u;
 inline constexpr UINT ADDED_INPUTS = 5u;
-inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
+static thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 
 inline bool OnGlassDraw(reshade::api::command_list* cmd_list, UINT cube_slot) {
   if (!UsesEnhancedIndirectLighting() || !engine::views::IsPresentedMainView(engine::views::GetScope().owner)) return true;

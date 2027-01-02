@@ -105,8 +105,8 @@ inline State state;
 // The inputs that the cloud draw or sun draw in progress on this thread
 // displaced. A draw and its callbacks run in sequence on the thread that
 // records it.
-inline thread_local rendering::d3d11_resources::DisplacedInputs<SCENE_COPY_SLOT, 4u> displaced_inputs;
-inline thread_local rendering::d3d11_resources::DisplacedInputs<SHADOW_SLOT, 1u> displaced_shadow_input;
+static thread_local rendering::d3d11_resources::DisplacedInputs<SCENE_COPY_SLOT, 4u> displaced_inputs;
+static thread_local rendering::d3d11_resources::DisplacedInputs<SHADOW_SLOT, 1u> displaced_shadow_input;
 // Whether the shadow map took that sun draw's input.
 inline thread_local bool shadow_bound = false;
 

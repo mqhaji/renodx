@@ -136,9 +136,9 @@ static Runtime runtime;
 
 // The inputs that the sky draw in progress on this thread displaced. The draw
 // and its callbacks run in sequence on the thread that records it.
-inline thread_local rendering::d3d11_resources::DisplacedInputs<TABLE_SLOT, BOUND_TABLES> displaced_tables;
-inline thread_local rendering::d3d11_resources::DisplacedInputs<ENVIRONMENT_SLOT, 1u> displaced_map;
-inline thread_local rendering::d3d11_resources::DisplacedInputs<16u, 2u> displaced_near_fog;
+static thread_local rendering::d3d11_resources::DisplacedInputs<TABLE_SLOT, BOUND_TABLES> displaced_tables;
+static thread_local rendering::d3d11_resources::DisplacedInputs<ENVIRONMENT_SLOT, 1u> displaced_map;
+static thread_local rendering::d3d11_resources::DisplacedInputs<16u, 2u> displaced_near_fog;
 
 // Zeroes what lists the game replays read: the values table, whose flag the
 // sky draw and the sky change map's pass check, so they draw the game's sky

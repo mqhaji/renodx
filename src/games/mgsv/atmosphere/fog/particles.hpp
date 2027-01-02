@@ -22,7 +22,7 @@ namespace mgsv::atmosphere::fog {
 // image at (fog_particle.hlsli), and the input that the particle draw in
 // progress on this thread displaced there.
 inline constexpr UINT PARTICLE_VISIBILITY_SLOT = 22u;
-inline thread_local rendering::d3d11_resources::DisplacedInputs<PARTICLE_VISIBILITY_SLOT, 1u> displaced_particle_input;
+static thread_local rendering::d3d11_resources::DisplacedInputs<PARTICLE_VISIBILITY_SLOT, 1u> displaced_particle_input;
 
 // Draw callbacks of the lit particle shaders. In the main view, once the
 // passes have run, the draw gets the visibility image and the port that reads

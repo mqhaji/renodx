@@ -53,14 +53,14 @@ inline constexpr auto LIQUID_SHADERS = std::to_array<LiquidShader>({
 // bins (t22), fog spot-shadow records (t23), and fog spot-shadow atlas (t24).
 inline constexpr UINT ADDED_INPUT_SLOT = 17u;
 inline constexpr UINT ADDED_INPUTS = 8u;
-inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
+static thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 
 struct SavedTargets {
   std::array<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>, 2> rtvs;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> dsv;
   bool active = false;
 };
-inline thread_local SavedTargets saved_targets;
+static thread_local SavedTargets saved_targets;
 
 inline bool OnLiquidDraw(reshade::api::command_list* cmd_list, bool is_rain_streak) {
   const auto owner = engine::views::GetScope().owner;

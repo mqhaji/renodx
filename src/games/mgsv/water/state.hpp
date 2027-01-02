@@ -190,7 +190,7 @@ inline RiverFrame BuildRiverFrame(bool has_rain_cover, bool has_surface_record) 
 }
 
 // The inputs that the water draw in progress on this thread displaced.
-inline thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
+static thread_local rendering::d3d11_resources::DisplacedInputs<ADDED_INPUT_SLOT, ADDED_INPUTS> displaced_inputs;
 // Whether that draw bound the surface record.
 inline thread_local bool record_bound = false;
 
